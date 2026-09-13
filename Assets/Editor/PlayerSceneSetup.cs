@@ -1,3 +1,8 @@
+using System.IO;
+using System.Reflection;
+using Unity.Netcode;
+using Unity.Netcode.Components;
+using Unity.Netcode.Transports.UTP;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -6,7 +11,10 @@ using UnityEngine.UI;
 
 public static class PlayerSceneSetup
 {
-    [MenuItem("Tools/Set Up Walkable Player")]
+    private const string PlayerPrefabPath = "Assets/Prefabs/Player.prefab";
+    private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
+
+    [MenuItem("Tools/Set Up Multiplayer Foundation")]
     public static void SetupPlayer()
     {
         AssetDatabase.ImportAsset("Assets/InputSystem_Actions.inputactions", ImportAssetOptions.ForceUpdate);
@@ -26,12 +34,37 @@ public static class PlayerSceneSetup
             ground.transform.localScale = new Vector3(5f, 1f, 5f);
         }
 
-        GameObject existingPlayer = GameObject.Find("Player");
-        if (existingPlayer != null)
-            Object.DestroyImmediate(existingPlayer);
+        // These used to be static scene objects for single-player testing.
+        // Players are now spawned at runtime from the network prefab instead.
+        DestroyIfExists("Player");
+        DestroyIfExists("Main Camera");
 
+        SetupInteractables();
+
+        GameObject playerPrefab = BuildPlayerPrefab();
+        Transform[] spawnPoints = SetupSpawnPoints();
+        SetupNetworkManager(playerPrefab, spawnPoints);
+
+        EditorSceneManager.MarkSceneDirty(scene);
+        bool saved = EditorSceneManager.SaveScene(scene, scenePath);
+        AssetDatabase.SaveAssets();
+
+        if (!saved)
+            Debug.LogError("Scene save failed.");
+
+        Debug.Log("Multiplayer foundation setup complete.");
+    }
+
+    private static void DestroyIfExists(string name)
+    {
+        GameObject existing = GameObject.Find(name);
+        if (existing != null)
+            Object.DestroyImmediate(existing);
+    }
+
+    private static GameObject BuildPlayerPrefab()
+    {
         GameObject player = new GameObject("Player");
-        player.transform.position = new Vector3(0f, 1f, 0f);
 
         CharacterController controller = player.AddComponent<CharacterController>();
         controller.center = new Vector3(0f, 1f, 0f);
@@ -48,60 +81,75 @@ public static class PlayerSceneSetup
         cameraRig.transform.SetParent(player.transform, false);
         cameraRig.transform.localPosition = new Vector3(0f, 1.6f, 0f);
 
-        Camera existingMainCamera = Camera.main;
-        Camera cam;
-        if (existingMainCamera != null)
-        {
-            existingMainCamera.transform.SetParent(cameraRig.transform, false);
-            existingMainCamera.transform.localPosition = new Vector3(0f, 2f, -6f);
-            existingMainCamera.transform.localEulerAngles = new Vector3(15f, 0f, 0f);
-            cam = existingMainCamera;
-        }
-        else
-        {
-            GameObject camObj = new GameObject("Main Camera");
-            camObj.tag = "MainCamera";
-            cam = camObj.AddComponent<Camera>();
-            camObj.AddComponent<AudioListener>();
-            camObj.transform.SetParent(cameraRig.transform, false);
-            camObj.transform.localPosition = new Vector3(0f, 2f, -6f);
-            camObj.transform.localEulerAngles = new Vector3(15f, 0f, 0f);
-        }
+        GameObject camObj = new GameObject("Main Camera");
+        camObj.tag = "MainCamera";
+        Camera cam = camObj.AddComponent<Camera>();
+        camObj.AddComponent<AudioListener>();
+        camObj.transform.SetParent(cameraRig.transform, false);
+        camObj.transform.localPosition = new Vector3(0f, 2f, -6f);
+        camObj.transform.localEulerAngles = new Vector3(15f, 0f, 0f);
 
-        SetupInteractables();
-        GameObject promptRoot = SetupInteractionPromptUI(out Text promptText);
+        // Only the owning client's rig gets enabled at runtime (see PlayerController.OnNetworkSpawn),
+        // so remote players don't fight over Camera.main / AudioListener.
+        cameraRig.SetActive(false);
+
+        GameObject promptRoot = SetupInteractionPromptUI(player.transform, out Text promptText);
+
+        player.AddComponent<NetworkObject>();
+        NetworkTransform netTransform = player.AddComponent<NetworkTransform>();
+        netTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
 
         var playerControllerType = typeof(PlayerController);
-        if (playerControllerType != null)
-        {
-            var comp = player.AddComponent(playerControllerType);
-            var bindingFlags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+        var comp = player.AddComponent(playerControllerType);
 
-            playerControllerType.GetField("cameraTransform", bindingFlags)?.SetValue(comp, cam.transform);
-            playerControllerType.GetField("visualBody", bindingFlags)?.SetValue(comp, body.transform);
-            playerControllerType.GetField("interactionPromptRoot", bindingFlags)?.SetValue(comp, promptRoot);
-            playerControllerType.GetField("interactionPromptText", bindingFlags)?.SetValue(comp, promptText);
-        }
-        else
-        {
-            Debug.LogError("PlayerController type not found. Compilation may have failed.");
-        }
+        playerControllerType.GetField("cameraTransform", PrivateInstance)?.SetValue(comp, cam.transform);
+        playerControllerType.GetField("visualBody", PrivateInstance)?.SetValue(comp, body.transform);
+        playerControllerType.GetField("cameraRigRoot", PrivateInstance)?.SetValue(comp, cameraRig);
+        playerControllerType.GetField("interactionPromptRoot", PrivateInstance)?.SetValue(comp, promptRoot);
+        playerControllerType.GetField("interactionPromptText", PrivateInstance)?.SetValue(comp, promptText);
 
-        EditorSceneManager.MarkSceneDirty(scene);
-        bool saved = EditorSceneManager.SaveScene(scene, scenePath);
-        AssetDatabase.SaveAssets();
+        Directory.CreateDirectory("Assets/Prefabs");
+        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(player, PlayerPrefabPath, out bool success);
+        Object.DestroyImmediate(player);
 
-        if (!saved)
-            Debug.LogError("Scene save failed.");
+        if (!success)
+            Debug.LogError("Failed to save Player prefab.");
 
-        Debug.Log("Player setup complete.");
+        return prefab;
+    }
+
+    private static GameObject SetupInteractionPromptUI(Transform parent, out Text promptText)
+    {
+        GameObject canvasObj = new GameObject("InteractionPromptCanvas");
+        canvasObj.transform.SetParent(parent, false);
+        Canvas canvas = canvasObj.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvasObj.AddComponent<CanvasScaler>();
+
+        GameObject textObj = new GameObject("PromptText");
+        textObj.transform.SetParent(canvasObj.transform, false);
+
+        RectTransform rect = textObj.AddComponent<RectTransform>();
+        rect.anchorMin = new Vector2(0.5f, 0.5f);
+        rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.anchoredPosition = new Vector2(0f, -80f);
+        rect.sizeDelta = new Vector2(400f, 40f);
+
+        Text text = textObj.AddComponent<Text>();
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.fontSize = 24;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.color = Color.white;
+        text.text = "Interact";
+
+        canvasObj.SetActive(false);
+        promptText = text;
+        return canvasObj;
     }
 
     private static void SetupInteractables()
     {
-        GameObject existingInteractables = GameObject.Find("Interactables");
-        if (existingInteractables != null)
-            Object.DestroyImmediate(existingInteractables);
+        DestroyIfExists("Interactables");
 
         GameObject root = new GameObject("Interactables");
 
@@ -139,40 +187,53 @@ public static class PlayerSceneSetup
 
     private static void SetPrompt(Interactable interactable, string prompt)
     {
-        var promptField = typeof(Interactable).GetField("prompt",
-            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-        promptField?.SetValue(interactable, prompt);
+        typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(interactable, prompt);
     }
 
-    private static GameObject SetupInteractionPromptUI(out Text promptText)
+    private static Transform[] SetupSpawnPoints()
     {
-        GameObject existingCanvas = GameObject.Find("InteractionPromptCanvas");
-        if (existingCanvas != null)
-            Object.DestroyImmediate(existingCanvas);
+        DestroyIfExists("SpawnPoints");
 
-        GameObject canvasObj = new GameObject("InteractionPromptCanvas");
-        Canvas canvas = canvasObj.AddComponent<Canvas>();
-        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvasObj.AddComponent<CanvasScaler>();
+        GameObject root = new GameObject("SpawnPoints");
+        Vector3[] positions =
+        {
+            new Vector3(6f, 1f, 0f),
+            new Vector3(-6f, 1f, 0f),
+            new Vector3(0f, 1f, 6f),
+            new Vector3(0f, 1f, -6f),
+        };
 
-        GameObject textObj = new GameObject("PromptText");
-        textObj.transform.SetParent(canvasObj.transform, false);
+        var spawnPoints = new Transform[positions.Length];
+        for (int i = 0; i < positions.Length; i++)
+        {
+            GameObject spawnPoint = new GameObject($"SpawnPoint_{i}");
+            spawnPoint.transform.SetParent(root.transform, false);
+            spawnPoint.transform.position = positions[i];
+            spawnPoints[i] = spawnPoint.transform;
+        }
 
-        RectTransform rect = textObj.AddComponent<RectTransform>();
-        rect.anchorMin = new Vector2(0.5f, 0.5f);
-        rect.anchorMax = new Vector2(0.5f, 0.5f);
-        rect.anchoredPosition = new Vector2(0f, -80f);
-        rect.sizeDelta = new Vector2(400f, 40f);
+        return spawnPoints;
+    }
 
-        Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
-        text.fontSize = 24;
-        text.alignment = TextAnchor.MiddleCenter;
-        text.color = Color.white;
-        text.text = "Interact";
+    private static void SetupNetworkManager(GameObject playerPrefab, Transform[] spawnPoints)
+    {
+        DestroyIfExists("NetworkManager");
 
-        canvasObj.SetActive(false);
-        promptText = text;
-        return canvasObj;
+        GameObject nmObj = new GameObject("NetworkManager");
+        NetworkManager networkManager = nmObj.AddComponent<NetworkManager>();
+        UnityTransport transport = nmObj.AddComponent<UnityTransport>();
+        transport.SetConnectionData("127.0.0.1", 7777, "0.0.0.0");
+
+        networkManager.NetworkConfig = new NetworkConfig
+        {
+            PlayerPrefab = playerPrefab,
+            ConnectionApproval = true,
+            NetworkTransport = transport,
+        };
+
+        NetworkGameManager gameManager = nmObj.AddComponent<NetworkGameManager>();
+        typeof(NetworkGameManager).GetField("spawnPoints", PrivateInstance)?.SetValue(gameManager, spawnPoints);
+
+        nmObj.AddComponent<NetworkBootstrap>();
     }
 }

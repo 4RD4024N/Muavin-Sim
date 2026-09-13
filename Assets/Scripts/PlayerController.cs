@@ -1,9 +1,10 @@
+using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 [RequireComponent(typeof(CharacterController))]
-public class PlayerController : MonoBehaviour
+public class PlayerController : NetworkBehaviour
 {
     [SerializeField] private float moveSpeed = 5f;
     [SerializeField] private float sprintSpeed = 8f;
@@ -15,8 +16,14 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float interactRange = 3f;
     [SerializeField] private Transform cameraTransform;
     [SerializeField] private Transform visualBody;
+    [SerializeField] private GameObject cameraRigRoot;
     [SerializeField] private GameObject interactionPromptRoot;
     [SerializeField] private Text interactionPromptText;
+
+    private readonly NetworkVariable<bool> netIsCrouching = new NetworkVariable<bool>(
+        false,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Owner);
 
     private CharacterController controller;
     private InputSystem_Actions inputActions;
@@ -35,17 +42,29 @@ public class PlayerController : MonoBehaviour
         controller = GetComponent<CharacterController>();
         inputActions = new InputSystem_Actions();
 
-        if (cameraTransform == null && Camera.main != null)
-            cameraTransform = Camera.main.transform;
-
         standingHeight = controller.height;
         standingCenter = controller.center;
         if (visualBody != null)
             standingBodyScale = visualBody.localScale;
     }
 
-    private void OnEnable()
+    public override void OnNetworkSpawn()
     {
+        netIsCrouching.OnValueChanged += HandleCrouchChanged;
+        HandleCrouchChanged(netIsCrouching.Value, netIsCrouching.Value);
+
+        if (!IsOwner)
+        {
+            if (cameraRigRoot != null)
+                cameraRigRoot.SetActive(false);
+            if (interactionPromptRoot != null)
+                interactionPromptRoot.SetActive(false);
+            return;
+        }
+
+        if (cameraRigRoot != null)
+            cameraRigRoot.SetActive(true);
+
         inputActions.Player.Enable();
         inputActions.Player.Move.performed += OnMove;
         inputActions.Player.Move.canceled += OnMove;
@@ -56,8 +75,13 @@ public class PlayerController : MonoBehaviour
         inputActions.Player.Interact.performed += OnInteract;
     }
 
-    private void OnDisable()
+    public override void OnNetworkDespawn()
     {
+        netIsCrouching.OnValueChanged -= HandleCrouchChanged;
+
+        if (!IsOwner)
+            return;
+
         inputActions.Player.Move.performed -= OnMove;
         inputActions.Player.Move.canceled -= OnMove;
         inputActions.Player.Crouch.performed -= OnCrouch;
@@ -65,15 +89,14 @@ public class PlayerController : MonoBehaviour
         inputActions.Player.Disable();
     }
 
-    private void OnInteract(InputAction.CallbackContext context)
-    {
-        if (currentInteractable != null)
-            currentInteractable.Interact(gameObject);
-    }
-
     private void OnCrouch(InputAction.CallbackContext context)
     {
-        isCrouching = !isCrouching;
+        netIsCrouching.Value = !netIsCrouching.Value;
+    }
+
+    private void HandleCrouchChanged(bool previous, bool current)
+    {
+        isCrouching = current;
 
         float targetHeight = isCrouching ? crouchHeight : standingHeight;
         controller.height = targetHeight;
@@ -87,6 +110,12 @@ public class PlayerController : MonoBehaviour
         }
     }
 
+    private void OnInteract(InputAction.CallbackContext context)
+    {
+        if (currentInteractable != null)
+            currentInteractable.Interact(gameObject);
+    }
+
     private void OnMove(InputAction.CallbackContext context)
     {
         moveInput = context.ReadValue<Vector2>();
@@ -94,6 +123,9 @@ public class PlayerController : MonoBehaviour
 
     private void Update()
     {
+        if (!IsOwner)
+            return;
+
         bool isGrounded = controller.isGrounded;
         if (isGrounded && verticalVelocity.y < 0f)
             verticalVelocity.y = -2f;
