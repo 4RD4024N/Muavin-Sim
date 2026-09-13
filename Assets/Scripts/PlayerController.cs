@@ -28,6 +28,19 @@ public class PlayerController : NetworkBehaviour
     [SerializeField] private GameObject interactionPromptRoot;
     [SerializeField] private Text interactionPromptText;
 
+    [Header("Pickup / Throw (E to pick up, hold G to charge a throw, tap G to drop)")]
+    [SerializeField] private Transform holdPoint;
+    [SerializeField] private float minThrowForce = 4f;
+    [SerializeField] private float maxThrowForce = 18f;
+    [SerializeField] private float maxChargeTime = 3f;
+    [SerializeField] private float chargeFillDuration = 1.5f;
+    [SerializeField] private float maxThrowCooldown = 3f;
+    [SerializeField] private float tapDropThreshold = 0.15f;
+    [SerializeField] private float maxChargeBarShake = 8f;
+    [SerializeField] private GameObject throwChargeBarRoot;
+    [SerializeField] private Image throwChargeBarFill;
+    [SerializeField] private RectTransform throwChargeBarRect;
+
     [Header("Camera Views (V to cycle: FPS -> TPS -> Locked TPS)")]
     [SerializeField] private CameraMode cameraMode = CameraMode.LockedTps;
     [SerializeField] private float mouseSensitivity = 3f;
@@ -46,7 +59,7 @@ public class PlayerController : NetworkBehaviour
     private CharacterController controller;
     private NetworkTransform networkTransform;
     private InputSystem_Actions inputActions;
-    private Renderer visualBodyRenderer;
+    private Renderer[] visualBodyRenderers;
     private Vector3 verticalVelocity;
     private Vector2 moveInput;
     private Vector2 lookInput;
@@ -55,10 +68,16 @@ public class PlayerController : NetworkBehaviour
     private bool isCrouching;
     private float standingHeight;
     private Vector3 standingCenter;
-    private Vector3 standingBodyScale;
     private Interactable currentInteractable;
     private float yaw;
     private float pitch = 15f;
+
+    private PickupInteractable heldPickup;
+    private bool dropButtonHeld;
+    private bool throwCommitted;
+    private float chargeTime;
+    private float committedCooldownRemaining;
+    private Vector2 chargeBarRestPosition;
 
     public float MouseSensitivity
     {
@@ -75,10 +94,10 @@ public class PlayerController : NetworkBehaviour
         standingHeight = controller.height;
         standingCenter = controller.center;
         if (visualBody != null)
-        {
-            standingBodyScale = visualBody.localScale;
-            visualBodyRenderer = visualBody.GetComponent<Renderer>();
-        }
+            visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
+
+        if (throwChargeBarRect != null)
+            chargeBarRestPosition = throwChargeBarRect.anchoredPosition;
 
         yaw = transform.eulerAngles.y;
     }
@@ -94,6 +113,8 @@ public class PlayerController : NetworkBehaviour
                 cameraRigRoot.SetActive(false);
             if (interactionPromptRoot != null)
                 interactionPromptRoot.SetActive(false);
+            if (throwChargeBarRoot != null)
+                throwChargeBarRoot.SetActive(false);
             return;
         }
 
@@ -113,6 +134,11 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Crouch.performed += OnCrouch;
         inputActions.Player.Interact.performed += OnInteract;
         inputActions.Player.ChangeCameraView.performed += OnChangeCameraView;
+        inputActions.Player.Drop.started += OnDropStarted;
+        inputActions.Player.Drop.canceled += OnDropCanceled;
+
+        if (throwChargeBarRoot != null)
+            throwChargeBarRoot.SetActive(false);
     }
 
     public override void OnNetworkDespawn()
@@ -129,6 +155,8 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Crouch.performed -= OnCrouch;
         inputActions.Player.Interact.performed -= OnInteract;
         inputActions.Player.ChangeCameraView.performed -= OnChangeCameraView;
+        inputActions.Player.Drop.started -= OnDropStarted;
+        inputActions.Player.Drop.canceled -= OnDropCanceled;
         inputActions.Player.Disable();
     }
 
@@ -147,9 +175,11 @@ public class PlayerController : NetworkBehaviour
 
         if (visualBody != null)
         {
+            // visualBody's pivot sits at ground level (feet), so scaling it vertically
+            // shortens the whole rig toward the ground without distorting proportions
+            // or needing per-limb bending.
             float heightRatio = targetHeight / standingHeight;
-            visualBody.localScale = new Vector3(standingBodyScale.x, standingBodyScale.y * heightRatio, standingBodyScale.z);
-            visualBody.localPosition = new Vector3(visualBody.localPosition.x, targetHeight * 0.5f, visualBody.localPosition.z);
+            visualBody.localScale = new Vector3(1f, heightRatio, 1f);
         }
     }
 
@@ -157,6 +187,173 @@ public class PlayerController : NetworkBehaviour
     {
         if (currentInteractable != null)
             currentInteractable.Interact(gameObject);
+        else if (heldPickup != null)
+            heldPickup.Use(gameObject);
+    }
+
+    public Transform HoldPoint => holdPoint;
+
+    // Only requests the pickup here - PickupInteractable owns the actual attach/
+    // detach and physics state once the server confirms who's holding it, so every
+    // client (including this one) reacts through the same networked state change.
+    public void BeginPickUp(PickupInteractable pickup)
+    {
+        if (pickup == null || heldPickup != null)
+            return;
+
+        pickup.RequestPickUp();
+    }
+
+    public void NotifyHoldingPickup(PickupInteractable pickup)
+    {
+        heldPickup = pickup;
+    }
+
+    public void NotifyReleasedPickup(PickupInteractable pickup)
+    {
+        if (heldPickup == pickup)
+            heldPickup = null;
+    }
+
+    private void OnDropStarted(InputAction.CallbackContext context)
+    {
+        if (heldPickup == null || throwCommitted)
+            return;
+
+        dropButtonHeld = true;
+        chargeTime = 0f;
+    }
+
+    private void OnDropCanceled(InputAction.CallbackContext context)
+    {
+        dropButtonHeld = false;
+
+        if (heldPickup == null)
+            return;
+
+        if (throwCommitted)
+        {
+            // Releasing during the post-max "last chance" cooldown ends it early
+            // and throws right away, instead of waiting out the full window.
+            throwCommitted = false;
+            committedCooldownRemaining = 0f;
+            ExecuteThrow(maxThrowForce);
+            return;
+        }
+
+        ResolveChargeRelease();
+    }
+
+    private void ResolveChargeRelease()
+    {
+        float releasedChargeTime = chargeTime;
+        chargeTime = 0f;
+        HideChargeBar();
+
+        if (releasedChargeTime < tapDropThreshold)
+        {
+            DropHeldObject();
+            return;
+        }
+
+        float powerFraction = Mathf.Clamp01(releasedChargeTime / maxChargeTime);
+        ExecuteThrow(Mathf.Lerp(minThrowForce, maxThrowForce, powerFraction));
+    }
+
+    private void UpdateThrowCharge(float deltaTime)
+    {
+        if (heldPickup == null)
+        {
+            dropButtonHeld = false;
+            throwCommitted = false;
+            chargeTime = 0f;
+            HideChargeBar();
+            return;
+        }
+
+        if (throwCommitted)
+        {
+            committedCooldownRemaining -= deltaTime;
+            UpdateChargeBarVisual(1f, 1f);
+            if (committedCooldownRemaining <= 0f)
+            {
+                throwCommitted = false;
+                ExecuteThrow(maxThrowForce);
+            }
+            return;
+        }
+
+        if (!dropButtonHeld)
+        {
+            HideChargeBar();
+            return;
+        }
+
+        chargeTime += deltaTime;
+        if (chargeTime >= maxChargeTime)
+        {
+            chargeTime = maxChargeTime;
+            dropButtonHeld = false;
+            throwCommitted = true;
+            committedCooldownRemaining = maxThrowCooldown;
+            UpdateChargeBarVisual(1f, 1f);
+            return;
+        }
+
+        float fillFraction = Mathf.Clamp01(chargeTime / chargeFillDuration);
+        float redPhase = chargeFillDuration >= maxChargeTime
+            ? 0f
+            : Mathf.Clamp01((chargeTime - chargeFillDuration) / (maxChargeTime - chargeFillDuration));
+        UpdateChargeBarVisual(fillFraction, redPhase);
+    }
+
+    private void UpdateChargeBarVisual(float fillAmount, float redPhase)
+    {
+        if (throwChargeBarRoot != null && !throwChargeBarRoot.activeSelf)
+            throwChargeBarRoot.SetActive(true);
+
+        if (throwChargeBarFill != null)
+        {
+            throwChargeBarFill.fillAmount = fillAmount;
+            throwChargeBarFill.color = Color.Lerp(Color.green, Color.red, redPhase);
+        }
+
+        if (throwChargeBarRect != null)
+        {
+            Vector2 shakeOffset = redPhase > 0f
+                ? Random.insideUnitCircle * maxChargeBarShake * redPhase
+                : Vector2.zero;
+            throwChargeBarRect.anchoredPosition = chargeBarRestPosition + shakeOffset;
+        }
+    }
+
+    private void HideChargeBar()
+    {
+        if (throwChargeBarRoot != null)
+            throwChargeBarRoot.SetActive(false);
+        if (throwChargeBarRect != null)
+            throwChargeBarRect.anchoredPosition = chargeBarRestPosition;
+    }
+
+    // Only asks PickupInteractable to release - it runs the actual physics server-side
+    // (via a ServerRpc) so every client sees the identical drop/throw trajectory
+    // instead of each one simulating its own local guess.
+    private void DropHeldObject()
+    {
+        if (heldPickup == null)
+            return;
+
+        Vector3 dropDirection = cameraTransform != null ? cameraTransform.forward : transform.forward;
+        heldPickup.RequestRelease(dropDirection * 1.5f);
+    }
+
+    private void ExecuteThrow(float force)
+    {
+        if (heldPickup == null)
+            return;
+
+        Vector3 throwDirection = cameraTransform != null ? cameraTransform.forward : transform.forward;
+        heldPickup.RequestRelease(throwDirection * force);
     }
 
     public void ResetPosition()
@@ -230,8 +427,15 @@ public class PlayerController : NetworkBehaviour
         if (cameraMode == CameraMode.LockedTps && cameraRigRoot != null)
             cameraRigRoot.transform.localRotation = Quaternion.identity;
 
-        if (visualBodyRenderer != null)
-            visualBodyRenderer.enabled = cameraMode != CameraMode.Fps;
+        if (visualBodyRenderers != null)
+        {
+            bool visible = cameraMode != CameraMode.Fps;
+            foreach (Renderer renderer in visualBodyRenderers)
+            {
+                if (renderer != null)
+                    renderer.enabled = visible;
+            }
+        }
     }
 
     private void Update()
@@ -292,6 +496,7 @@ public class PlayerController : NetworkBehaviour
         controller.Move(verticalVelocity * Time.deltaTime);
 
         UpdateInteractionTarget();
+        UpdateThrowCharge(Time.deltaTime);
     }
 
     private void UpdateInteractionTarget()
