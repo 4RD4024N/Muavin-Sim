@@ -107,7 +107,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 3923991185
+  GlobalObjectIdHash: 1285622616
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0
@@ -194,6 +194,14 @@ MonoBehaviour:
   cameraRigRoot: {fileID: 1220239278217026491}
   interactionPromptRoot: {fileID: 6189881485547777709}
   interactionPromptText: {fileID: 5957106695203074029}
+  cameraMode: 2
+  mouseSensitivity: 3
+  minPitch: -60
+  maxPitch: 75
+  fpsCameraLocalPosition: {x: 0, y: 0, z: 0.15}
+  tpsCameraLocalPosition: {x: 0, y: 0.4, z: -6}
+  lockedTpsCameraLocalPosition: {x: 0, y: 2, z: -6}
+  lockedTpsCameraLocalEuler: {x: 15, y: 0, z: 0}
 --- !u!1 &2422294589827414163
 GameObject:
   m_ObjectHideFlags: 0

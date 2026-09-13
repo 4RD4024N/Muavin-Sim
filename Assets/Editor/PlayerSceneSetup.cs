@@ -6,6 +6,8 @@ using Unity.Netcode.Transports.UTP;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem.UI;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
 
@@ -44,6 +46,9 @@ public static class PlayerSceneSetup
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
         SetupNetworkManager(playerPrefab, spawnPoints);
+
+        SetupEventSystem();
+        SetupSettingsMenu();
 
         EditorSceneManager.MarkSceneDirty(scene);
         bool saved = EditorSceneManager.SaveScene(scene, scenePath);
@@ -235,5 +240,182 @@ public static class PlayerSceneSetup
         typeof(NetworkGameManager).GetField("spawnPoints", PrivateInstance)?.SetValue(gameManager, spawnPoints);
 
         nmObj.AddComponent<NetworkBootstrap>();
+    }
+
+    private static void SetupEventSystem()
+    {
+        DestroyIfExists("EventSystem");
+
+        GameObject eventSystemObj = new GameObject("EventSystem");
+        eventSystemObj.AddComponent<EventSystem>();
+        eventSystemObj.AddComponent<InputSystemUIInputModule>();
+    }
+
+    private static void SetupSettingsMenu()
+    {
+        DestroyIfExists("SettingsCanvas");
+
+        GameObject canvasObj = new GameObject("SettingsCanvas");
+        Canvas canvas = canvasObj.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvasObj.AddComponent<CanvasScaler>();
+        canvasObj.AddComponent<GraphicRaycaster>();
+
+        GameObject backdrop = new GameObject("Backdrop", typeof(RectTransform), typeof(Image));
+        backdrop.transform.SetParent(canvasObj.transform, false);
+        RectTransform backdropRect = backdrop.GetComponent<RectTransform>();
+        backdropRect.anchorMin = Vector2.zero;
+        backdropRect.anchorMax = Vector2.one;
+        backdropRect.sizeDelta = Vector2.zero;
+        backdrop.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.75f);
+
+        GameObject panel = new GameObject("Panel", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(backdrop.transform, false);
+        RectTransform panelRect = panel.GetComponent<RectTransform>();
+        panelRect.anchorMin = new Vector2(0.5f, 0.5f);
+        panelRect.anchorMax = new Vector2(0.5f, 0.5f);
+        panelRect.sizeDelta = new Vector2(420f, 460f);
+        panel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
+
+        VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(20, 20, 20, 20);
+        layout.spacing = 10f;
+        layout.childAlignment = TextAnchor.UpperCenter;
+        layout.childForceExpandHeight = false;
+        layout.childForceExpandWidth = true;
+        layout.childControlHeight = false;
+        layout.childControlWidth = true;
+
+        CreateLabel(panel.transform, "Settings", 28, FontStyle.Bold);
+        Text sensitivityLabel = CreateLabel(panel.transform, "Mouse Sensitivity", 16, FontStyle.Normal);
+        Slider sensitivitySlider = CreateSlider(panel.transform, "SensitivitySlider", 0.5f, 10f, 3f);
+        Text volumeLabel = CreateLabel(panel.transform, "Volume", 16, FontStyle.Normal);
+        Slider volumeSlider = CreateSlider(panel.transform, "VolumeSlider", 0f, 1f, 1f);
+
+        CreateLabel(panel.transform, "Dev Tools", 20, FontStyle.Bold);
+        Text fpsText = CreateLabel(panel.transform, "FPS: --", 16, FontStyle.Normal);
+        Text positionText = CreateLabel(panel.transform, "Position: (-, -, -)", 16, FontStyle.Normal);
+        Button resetPositionButton = CreateButton(panel.transform, "Reset Position");
+        Button closeButton = CreateButton(panel.transform, "Close (P)");
+
+        canvasObj.SetActive(true);
+
+        SettingsMenu menu = canvasObj.AddComponent<SettingsMenu>();
+        var menuType = typeof(SettingsMenu);
+        menuType.GetField("panelRoot", PrivateInstance)?.SetValue(menu, backdrop);
+        menuType.GetField("sensitivitySlider", PrivateInstance)?.SetValue(menu, sensitivitySlider);
+        menuType.GetField("sensitivityValueText", PrivateInstance)?.SetValue(menu, sensitivityLabel);
+        menuType.GetField("volumeSlider", PrivateInstance)?.SetValue(menu, volumeSlider);
+        menuType.GetField("volumeValueText", PrivateInstance)?.SetValue(menu, volumeLabel);
+        menuType.GetField("fpsText", PrivateInstance)?.SetValue(menu, fpsText);
+        menuType.GetField("positionText", PrivateInstance)?.SetValue(menu, positionText);
+        menuType.GetField("resetPositionButton", PrivateInstance)?.SetValue(menu, resetPositionButton);
+        menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
+    }
+
+    private static Text CreateLabel(Transform parent, string content, int fontSize, FontStyle style)
+    {
+        GameObject textObj = new GameObject("Label", typeof(RectTransform));
+        textObj.transform.SetParent(parent, false);
+
+        LayoutElement layoutElement = textObj.AddComponent<LayoutElement>();
+        layoutElement.preferredHeight = fontSize + 12f;
+
+        Text text = textObj.AddComponent<Text>();
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.fontSize = fontSize;
+        text.fontStyle = style;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.color = Color.white;
+        text.text = content;
+
+        return text;
+    }
+
+    private static Slider CreateSlider(Transform parent, string name, float minValue, float maxValue, float value)
+    {
+        GameObject sliderObj = new GameObject(name, typeof(RectTransform));
+        sliderObj.transform.SetParent(parent, false);
+
+        LayoutElement layoutElement = sliderObj.AddComponent<LayoutElement>();
+        layoutElement.preferredHeight = 24f;
+
+        GameObject background = new GameObject("Background", typeof(RectTransform), typeof(Image));
+        background.transform.SetParent(sliderObj.transform, false);
+        RectTransform bgRect = background.GetComponent<RectTransform>();
+        bgRect.anchorMin = new Vector2(0f, 0.25f);
+        bgRect.anchorMax = new Vector2(1f, 0.75f);
+        bgRect.sizeDelta = Vector2.zero;
+        background.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.2f);
+
+        GameObject fillArea = new GameObject("Fill Area", typeof(RectTransform));
+        fillArea.transform.SetParent(sliderObj.transform, false);
+        RectTransform fillAreaRect = fillArea.GetComponent<RectTransform>();
+        fillAreaRect.anchorMin = new Vector2(0f, 0.25f);
+        fillAreaRect.anchorMax = new Vector2(1f, 0.75f);
+        fillAreaRect.offsetMin = new Vector2(5f, 0f);
+        fillAreaRect.offsetMax = new Vector2(-5f, 0f);
+
+        GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+        fill.transform.SetParent(fillArea.transform, false);
+        RectTransform fillRect = fill.GetComponent<RectTransform>();
+        fillRect.anchorMin = Vector2.zero;
+        fillRect.anchorMax = new Vector2(0f, 1f);
+        fillRect.sizeDelta = new Vector2(10f, 0f);
+        fill.GetComponent<Image>().color = new Color(0.3f, 0.6f, 1f, 1f);
+
+        GameObject handleArea = new GameObject("Handle Slide Area", typeof(RectTransform));
+        handleArea.transform.SetParent(sliderObj.transform, false);
+        RectTransform handleAreaRect = handleArea.GetComponent<RectTransform>();
+        handleAreaRect.anchorMin = Vector2.zero;
+        handleAreaRect.anchorMax = Vector2.one;
+        handleAreaRect.offsetMin = new Vector2(10f, 0f);
+        handleAreaRect.offsetMax = new Vector2(-10f, 0f);
+
+        GameObject handle = new GameObject("Handle", typeof(RectTransform), typeof(Image));
+        handle.transform.SetParent(handleArea.transform, false);
+        RectTransform handleRect = handle.GetComponent<RectTransform>();
+        handleRect.sizeDelta = new Vector2(20f, 0f);
+        handle.GetComponent<Image>().color = Color.white;
+
+        Slider slider = sliderObj.AddComponent<Slider>();
+        slider.targetGraphic = handle.GetComponent<Image>();
+        slider.fillRect = fillRect;
+        slider.handleRect = handleRect;
+        slider.direction = Slider.Direction.LeftToRight;
+        slider.minValue = minValue;
+        slider.maxValue = maxValue;
+        slider.value = value;
+
+        return slider;
+    }
+
+    private static Button CreateButton(Transform parent, string label)
+    {
+        GameObject buttonObj = new GameObject(label + " Button", typeof(RectTransform), typeof(Image));
+        buttonObj.transform.SetParent(parent, false);
+
+        LayoutElement layoutElement = buttonObj.AddComponent<LayoutElement>();
+        layoutElement.preferredHeight = 36f;
+        buttonObj.GetComponent<Image>().color = new Color(0.25f, 0.25f, 0.3f, 1f);
+
+        Button button = buttonObj.AddComponent<Button>();
+        button.targetGraphic = buttonObj.GetComponent<Image>();
+
+        GameObject textObj = new GameObject("Text", typeof(RectTransform));
+        textObj.transform.SetParent(buttonObj.transform, false);
+        RectTransform textRect = textObj.GetComponent<RectTransform>();
+        textRect.anchorMin = Vector2.zero;
+        textRect.anchorMax = Vector2.one;
+        textRect.sizeDelta = Vector2.zero;
+
+        Text text = textObj.AddComponent<Text>();
+        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.fontSize = 16;
+        text.alignment = TextAnchor.MiddleCenter;
+        text.color = Color.white;
+        text.text = label;
+
+        return button;
     }
 }
