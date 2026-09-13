@@ -1,5 +1,6 @@
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.UI;
 
 [RequireComponent(typeof(CharacterController))]
 public class PlayerController : MonoBehaviour
@@ -11,8 +12,11 @@ public class PlayerController : MonoBehaviour
     [SerializeField] private float gravity = -9.81f;
     [SerializeField] private float jumpHeight = 1.2f;
     [SerializeField] private float crouchHeight = 1f;
+    [SerializeField] private float interactRange = 3f;
     [SerializeField] private Transform cameraTransform;
     [SerializeField] private Transform visualBody;
+    [SerializeField] private GameObject interactionPromptRoot;
+    [SerializeField] private Text interactionPromptText;
 
     private CharacterController controller;
     private InputSystem_Actions inputActions;
@@ -24,6 +28,7 @@ public class PlayerController : MonoBehaviour
     private float standingHeight;
     private Vector3 standingCenter;
     private Vector3 standingBodyScale;
+    private Interactable currentInteractable;
 
     private void Awake()
     {
@@ -48,6 +53,7 @@ public class PlayerController : MonoBehaviour
         inputActions.Player.Sprint.canceled += ctx => sprintHeld = false;
         inputActions.Player.Jump.performed += ctx => jumpQueued = true;
         inputActions.Player.Crouch.performed += OnCrouch;
+        inputActions.Player.Interact.performed += OnInteract;
     }
 
     private void OnDisable()
@@ -55,7 +61,14 @@ public class PlayerController : MonoBehaviour
         inputActions.Player.Move.performed -= OnMove;
         inputActions.Player.Move.canceled -= OnMove;
         inputActions.Player.Crouch.performed -= OnCrouch;
+        inputActions.Player.Interact.performed -= OnInteract;
         inputActions.Player.Disable();
+    }
+
+    private void OnInteract(InputAction.CallbackContext context)
+    {
+        if (currentInteractable != null)
+            currentInteractable.Interact(gameObject);
     }
 
     private void OnCrouch(InputAction.CallbackContext context)
@@ -115,5 +128,29 @@ public class PlayerController : MonoBehaviour
 
         verticalVelocity.y += gravity * Time.deltaTime;
         controller.Move(verticalVelocity * Time.deltaTime);
+
+        UpdateInteractionTarget();
+    }
+
+    private void UpdateInteractionTarget()
+    {
+        Interactable hitInteractable = null;
+
+        if (cameraTransform != null &&
+            Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, interactRange))
+        {
+            hitInteractable = hitInfo.collider.GetComponentInParent<Interactable>();
+        }
+
+        if (hitInteractable == currentInteractable)
+            return;
+
+        currentInteractable = hitInteractable;
+
+        if (interactionPromptRoot != null)
+            interactionPromptRoot.SetActive(currentInteractable != null);
+
+        if (currentInteractable != null && interactionPromptText != null)
+            interactionPromptText.text = currentInteractable.Prompt;
     }
 }
