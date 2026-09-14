@@ -42,6 +42,7 @@ public static class PlayerSceneSetup
         DestroyIfExists("Main Camera");
 
         SetupInteractables();
+        SetupBusModel();
 
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
@@ -338,6 +339,34 @@ public static class PlayerSceneSetup
     private static void SetPrompt(Interactable interactable, string prompt)
     {
         typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(interactable, prompt);
+    }
+
+    // Places the default bus model (Assets/Models/Otobus1.glb, imported via glTFast)
+    // as static scene decoration, well clear of spawn points and interactables.
+    // Static since it's baked into the shared scene file - every client sees the
+    // same placement with no networking needed, same as the Ground plane.
+    private static void SetupBusModel()
+    {
+        DestroyIfExists("Bus");
+
+        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Otobus1.glb");
+        if (busAsset == null)
+        {
+            Debug.LogWarning("Bus model not found at Assets/Models/Otobus1.glb - skipping placement.");
+            return;
+        }
+
+        GameObject bus = (GameObject)PrefabUtility.InstantiatePrefab(busAsset);
+        bus.name = "Bus";
+        bus.transform.position = new Vector3(0f, 0f, -14f);
+        bus.transform.rotation = Quaternion.identity;
+
+        // Bounding box measured from the imported model: ~12.23 x 3.40 x 3.09 (meters),
+        // pivot at ground level. A single box collider is enough to block players
+        // without building compound mesh colliders for the model's many sub-meshes.
+        BoxCollider collider = bus.AddComponent<BoxCollider>();
+        collider.center = new Vector3(-0.07f, 1.70f, 0f);
+        collider.size = new Vector3(12.23f, 3.40f, 3.09f);
     }
 
     private static Transform[] SetupSpawnPoints()
