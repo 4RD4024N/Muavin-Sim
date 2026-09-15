@@ -88,6 +88,14 @@ public static class BaggageSceneSetup
         SpawnBagPickup(root.transform, largeBag, compartmentPosition + new Vector3(1.2f, 0.3f, 3f));
     }
 
+    // Some of the bag glTF exports have their root node's pivot placed far from the
+    // actual mesh (observed ~20 units away on the Z axis) - a Blender export quirk. If the
+    // model were parented straight into holdPoint/the grid at localPosition zero, the pivot
+    // would sit there but the visible mesh would render tens of meters away. Wrapping the
+    // model in an empty root and offsetting the model by -boundsCenter makes the *wrapper's*
+    // origin match the mesh's visual center, so everything downstream (holding, colliders,
+    // grid placement) can treat the wrapper's transform as if it were a normal, well-behaved
+    // pivot at the object's middle.
     private static void SpawnBagPickup(Transform parent, BaggageItemData data, Vector3 position)
     {
         if (data.prefabVariants == null || data.prefabVariants.Length == 0 || data.prefabVariants[0] == null)
@@ -97,51 +105,73 @@ public static class BaggageSceneSetup
         }
 
         GameObject model = data.prefabVariants[Random.Range(0, data.prefabVariants.Length)];
-        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, parent);
-        instance.name = $"Pickup_{data.itemName}";
-        instance.transform.position = position;
+        GameObject modelInstance = (GameObject)PrefabUtility.InstantiatePrefab(model);
+        Vector3 localCenter = CalculateLocalBoundsCenter(modelInstance);
+        Vector3 localSize = CalculateLocalSize(modelInstance);
 
-        Bounds bounds = CalculateLocalBounds(instance);
-        BoxCollider collider = instance.AddComponent<BoxCollider>();
-        collider.center = bounds.center;
-        collider.size = bounds.size;
+        GameObject wrapper = new GameObject($"Pickup_{data.itemName}");
+        wrapper.transform.SetParent(parent, false);
+        wrapper.transform.position = position;
 
-        NetworkObject networkObject = instance.AddComponent<NetworkObject>();
+        modelInstance.transform.SetParent(wrapper.transform, false);
+        modelInstance.transform.localPosition = -localCenter;
+
+        BoxCollider collider = wrapper.AddComponent<BoxCollider>();
+        collider.center = Vector3.zero;
+        collider.size = localSize;
+
+        NetworkObject networkObject = wrapper.AddComponent<NetworkObject>();
         networkObject.AutoObjectParentSync = false;
 
-        NetworkTransform networkTransform = instance.AddComponent<NetworkTransform>();
+        NetworkTransform networkTransform = wrapper.AddComponent<NetworkTransform>();
         networkTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
 
-        Rigidbody body = instance.AddComponent<Rigidbody>();
+        Rigidbody body = wrapper.AddComponent<Rigidbody>();
         body.mass = Mathf.Max(1f, data.weight);
 
-        PickupInteractable pickup = instance.AddComponent<PickupInteractable>();
+        PickupInteractable pickup = wrapper.AddComponent<PickupInteractable>();
         typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(pickup, "Press E to pick up");
 
-        BaggagePickup baggagePickup = instance.AddComponent<BaggagePickup>();
+        BaggagePickup baggagePickup = wrapper.AddComponent<BaggagePickup>();
         baggagePickup.SetData(data);
     }
 
     // Imported glTF roots have no collider of their own (same situation the bus model
-    // setup already works around), so a single box from the combined renderer bounds in
-    // local space is enough for pickup raycasts and holding physics.
-    private static Bounds CalculateLocalBounds(GameObject instance)
+    // setup already works around), so a single box from the combined renderer bounds is
+    // enough for pickup raycasts and holding physics.
+    private static Vector3 CalculateLocalBoundsCenter(GameObject instance)
+    {
+        Bounds? worldBounds = CombinedWorldBounds(instance);
+        return worldBounds.HasValue
+            ? instance.transform.InverseTransformPoint(worldBounds.Value.center)
+            : Vector3.zero;
+    }
+
+    private static Vector3 CalculateLocalSize(GameObject instance)
+    {
+        Bounds? worldBounds = CombinedWorldBounds(instance);
+        if (!worldBounds.HasValue)
+            return Vector3.one * 0.3f;
+
+        Vector3 lossyScale = instance.transform.lossyScale;
+        Vector3 size = worldBounds.Value.size;
+        return new Vector3(
+            size.x / Mathf.Max(0.0001f, lossyScale.x),
+            size.y / Mathf.Max(0.0001f, lossyScale.y),
+            size.z / Mathf.Max(0.0001f, lossyScale.z));
+    }
+
+    private static Bounds? CombinedWorldBounds(GameObject instance)
     {
         Renderer[] renderers = instance.GetComponentsInChildren<Renderer>();
         if (renderers.Length == 0)
-            return new Bounds(Vector3.zero, Vector3.one * 0.3f);
+            return null;
 
         Bounds worldBounds = renderers[0].bounds;
         for (int i = 1; i < renderers.Length; i++)
             worldBounds.Encapsulate(renderers[i].bounds);
 
-        Vector3 localCenter = instance.transform.InverseTransformPoint(worldBounds.center);
-        Vector3 localSize = new Vector3(
-            worldBounds.size.x / Mathf.Max(0.0001f, instance.transform.lossyScale.x),
-            worldBounds.size.y / Mathf.Max(0.0001f, instance.transform.lossyScale.y),
-            worldBounds.size.z / Mathf.Max(0.0001f, instance.transform.lossyScale.z));
-
-        return new Bounds(localCenter, localSize);
+        return worldBounds;
     }
 
     private static void DestroyIfExists(string name)

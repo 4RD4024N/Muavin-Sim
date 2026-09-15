@@ -20,6 +20,11 @@ public class WireMeshRenderer : MonoBehaviour
         return wire;
     }
 
+    // This project renders with URP, where the built-in "Sprites/Default" shader (used by
+    // LineRenderer-style effects in the default pipeline) doesn't render correctly - it
+    // needs "Universal Render Pipeline/Unlit" and its _BaseColor property instead.
+    private static readonly int BaseColorId = Shader.PropertyToID("_BaseColor");
+
     private void Init(Color color)
     {
         mesh = new Mesh { name = "WireMesh" };
@@ -30,8 +35,13 @@ public class WireMeshRenderer : MonoBehaviour
         meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         meshRenderer.receiveShadows = false;
 
-        Material material = new Material(Shader.Find("Sprites/Default"));
-        material.color = color;
+        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
+        Material material = new Material(shader);
+        if (material.HasProperty(BaseColorId))
+            material.SetColor(BaseColorId, color);
+        else
+            material.color = color;
+
         meshRenderer.sharedMaterial = material;
     }
 
@@ -50,7 +60,11 @@ public class WireMeshRenderer : MonoBehaviour
 
     public void SetColor(Color color)
     {
-        meshRenderer.sharedMaterial.color = color;
+        Material material = meshRenderer.sharedMaterial;
+        if (material.HasProperty(BaseColorId))
+            material.SetColor(BaseColorId, color);
+        else
+            material.color = color;
     }
 
     public void SetVisible(bool visible)

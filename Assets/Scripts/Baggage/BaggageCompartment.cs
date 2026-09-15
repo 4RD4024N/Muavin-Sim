@@ -20,12 +20,14 @@ public class BaggageCompartment : MonoBehaviour
     [SerializeField] private bool drawGridGizmo = true;
     [SerializeField] private Color validPreviewColor = new Color(0.2f, 1f, 0.3f, 0.9f);
     [SerializeField] private Color invalidPreviewColor = new Color(1f, 0.25f, 0.2f, 0.9f);
-    [SerializeField] private Color gridOutlineColor = new Color(0.2f, 1f, 0.85f, 0.5f);
+    [SerializeField] private Color gridOutlineColor = new Color(0.2f, 1f, 0.85f, 0.9f);
+    [SerializeField] private Color floorColor = new Color(0.2f, 1f, 0.85f, 0.18f);
 
     private BaggageGrid3D grid;
     private readonly List<PlacedBaggage> placed = new List<PlacedBaggage>();
     private WireMeshRenderer gridOutlineRenderer;
     private WireMeshRenderer previewOutlineRenderer;
+    private GameObject floorPlane;
 
     public BusCompartmentData CompartmentData => compartmentData;
     public IReadOnlyList<PlacedBaggage> Placed => placed;
@@ -34,6 +36,56 @@ public class BaggageCompartment : MonoBehaviour
     {
         EnsureGrid();
         EnsureAimCollider();
+
+        // The grid outline and floor are permanent fixtures of the compartment, visible
+        // from the moment the scene loads - not just while a player happens to be aiming
+        // at it with a bag in hand. Only the item-fit highlight box is aim-driven.
+        EnsureGridOutline();
+        gridOutlineRenderer.SetVisible(true);
+        EnsureFloorPlane();
+    }
+
+    // A translucent solid floor is what actually makes the compartment readable from a
+    // distance - 1px wireframe lines alone are nearly invisible until the player is
+    // already standing right on top of the grid.
+    private void EnsureFloorPlane()
+    {
+        if (floorPlane != null || compartmentData == null)
+            return;
+
+        Vector3Int size = compartmentData.gridSize;
+        float cellSize = compartmentData.cellWorldSize;
+
+        floorPlane = GameObject.CreatePrimitive(PrimitiveType.Quad);
+        floorPlane.name = "FloorPlane";
+        Object.Destroy(floorPlane.GetComponent<Collider>());
+        floorPlane.transform.SetParent(transform, false);
+        floorPlane.transform.localPosition = new Vector3(size.x * cellSize / 2f, 0.01f, size.y * cellSize / 2f);
+        floorPlane.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+        floorPlane.transform.localScale = new Vector3(size.x * cellSize, size.y * cellSize, 1f);
+
+        MeshRenderer floorRenderer = floorPlane.GetComponent<MeshRenderer>();
+        floorRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        floorRenderer.receiveShadows = false;
+
+        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
+        Material material = new Material(shader);
+        if (material.HasProperty("_BaseColor"))
+            material.SetColor("_BaseColor", floorColor);
+        else
+            material.color = floorColor;
+
+        // Transparent surface mode so the floor reads as a marker, not an opaque slab
+        // blocking the ground beneath it.
+        material.SetFloat("_Surface", 1f);
+        material.SetOverrideTag("RenderType", "Transparent");
+        material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        material.SetInt("_ZWrite", 0);
+        material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+        material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+
+        floorRenderer.sharedMaterial = material;
     }
 
     private void EnsureGrid()
@@ -142,10 +194,7 @@ public class BaggageCompartment : MonoBehaviour
 
     public void ShowPreview(Vector3Int origin, Vector3Int itemSize, bool valid)
     {
-        EnsureGridOutline();
         EnsurePreviewOutline();
-
-        gridOutlineRenderer.SetVisible(true);
         previewOutlineRenderer.SetVisible(true);
 
         float cellSize = compartmentData.cellWorldSize;
@@ -157,8 +206,6 @@ public class BaggageCompartment : MonoBehaviour
 
     public void HidePreview()
     {
-        if (gridOutlineRenderer != null)
-            gridOutlineRenderer.SetVisible(false);
         if (previewOutlineRenderer != null)
             previewOutlineRenderer.SetVisible(false);
     }
