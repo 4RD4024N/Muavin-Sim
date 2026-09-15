@@ -112,3 +112,8 @@ InitTestScene*.unity*
 
 # Auto-generated cache in Assets folder
 /[Aa]ssets/[Ss]ceneDependencyCache*
+
+# Local tooling artifacts (Claude Code, graphify, neuvikon session locks)
+.claude/
+.neuvikon-session.*
+/graphify-out/

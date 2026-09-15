@@ -1,0 +1,22 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 6fa95ee212cc8b641840e250712f8e2f, type: 3}
+  m_Name: BaggageItem_CabinBag
+  m_EditorClassIdentifier: Assembly-CSharp::BaggageItemData
+  itemName: Kabin Valizi
+  gridSize: {x: 4, y: 3, z: 2}
+  overflowMargin: 0.05
+  prefabVariants:
+  - {fileID: -3408882630305258154, guid: 9b53476f74e44df4eb26ac878b0ff309, type: 3}
+  - {fileID: 2615888188669313629, guid: 13f8b8414a4fd404e9ea3c7329cba36e, type: 3}
+  - {fileID: 7025581937829602458, guid: 93e78defe0011804c8025cabcfec404b, type: 3}
+  weight: 0

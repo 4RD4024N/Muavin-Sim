@@ -20,8 +20,14 @@ public class PickupInteractable : Interactable
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Server);
 
+    private readonly NetworkVariable<bool> isPlaced = new NetworkVariable<bool>(
+        false,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server);
+
     public Rigidbody Body { get; private set; }
     public bool IsHeld => holderClientId.Value != UnheldSentinel;
+    public bool IsPlaced => isPlaced.Value;
 
     private Collider bodyCollider;
 
@@ -34,12 +40,14 @@ public class PickupInteractable : Interactable
     public override void OnNetworkSpawn()
     {
         holderClientId.OnValueChanged += HandleHolderChanged;
+        isPlaced.OnValueChanged += HandlePlacedChanged;
         ApplyHolderState(holderClientId.Value);
     }
 
     public override void OnNetworkDespawn()
     {
         holderClientId.OnValueChanged -= HandleHolderChanged;
+        isPlaced.OnValueChanged -= HandlePlacedChanged;
     }
 
     protected override void OnOwnershipChanged(ulong previous, ulong current)
@@ -50,7 +58,7 @@ public class PickupInteractable : Interactable
 
     public override void Interact(GameObject interactor)
     {
-        if (IsHeld)
+        if (IsHeld || IsPlaced)
             return;
 
         PlayerController player = interactor.GetComponent<PlayerController>();
@@ -71,6 +79,14 @@ public class PickupInteractable : Interactable
     public void RequestRelease(Vector3 impulse)
     {
         RequestReleaseServerRpc(impulse);
+    }
+
+    // Baggage placement: unlike a drop/throw, the item is meant to come to rest exactly
+    // where the grid says it fits, so no impulse is applied and it's marked placed so it
+    // can't be picked back up (matches auto-placed NPC bags, which are never held).
+    public void RequestPlace(Vector3 worldPosition, Quaternion worldRotation)
+    {
+        RequestPlaceServerRpc(worldPosition, worldRotation);
     }
 
     [Rpc(SendTo.Server)]
@@ -115,9 +131,42 @@ public class PickupInteractable : Interactable
         }
     }
 
+    [Rpc(SendTo.Server)]
+    private void RequestPlaceServerRpc(Vector3 worldPosition, Quaternion worldRotation, RpcParams rpcParams = default)
+    {
+        if (holderClientId.Value != rpcParams.Receive.SenderClientId)
+            return;
+
+        holderClientId.Value = UnheldSentinel;
+        NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+        isPlaced.Value = true;
+
+        // Parenting under the compartment (BaggageCompartment.PlaceHeldInstance, done
+        // locally by whoever placed it) is peer-local, same as the hand-attach above -
+        // AutoObjectParentSync is off, so only the world position/rotation set here is
+        // what actually replicates to every client.
+        transform.SetPositionAndRotation(worldPosition, worldRotation);
+
+        if (Body != null)
+        {
+            Body.linearVelocity = Vector3.zero;
+            Body.angularVelocity = Vector3.zero;
+            Body.isKinematic = true;
+            Body.useGravity = false;
+        }
+    }
+
     private void HandleHolderChanged(ulong previous, ulong current)
     {
         ApplyHolderState(current);
+    }
+
+    private void HandlePlacedChanged(bool previous, bool current)
+    {
+        ApplyPhysicsAuthority();
+
+        if (current && bodyCollider != null)
+            bodyCollider.enabled = true;
     }
 
     private void ApplyHolderState(ulong holder)
@@ -129,9 +178,10 @@ public class PickupInteractable : Interactable
 
         if (holder == UnheldSentinel)
         {
-            // Not held: make sure this peer's local copy isn't left dangling
-            // parented to whoever's hand last held it.
-            if (transform.parent != null)
+            // Not held: make sure this peer's local copy isn't left dangling parented to
+            // whoever's hand last held it - unless it was just placed into a baggage
+            // compartment, which intentionally reparents it there (see PlaceHeldInstance).
+            if (!IsPlaced && transform.parent != null)
                 transform.SetParent(null, true);
 
             NotifyLocalPlayerReleased();
@@ -158,6 +208,15 @@ public class PickupInteractable : Interactable
     {
         if (Body == null)
             return;
+
+        // Placed bags stay kinematic/gravity-off forever - a normal held->released
+        // transition would otherwise re-enable physics on whichever peer currently
+        // owns the object once holderClientId clears, undoing the placement freeze.
+        if (IsPlaced)
+        {
+            Body.isKinematic = true;
+            return;
+        }
 
         if (!IsOwner)
         {

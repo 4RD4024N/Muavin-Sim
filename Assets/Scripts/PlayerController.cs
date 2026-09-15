@@ -72,7 +72,14 @@ public class PlayerController : NetworkBehaviour
     private float yaw;
     private float pitch = 15f;
 
+    [Header("Baggage Placement (left click to place while holding a bag)")]
+    [SerializeField] private float placementRange = 4f;
+
     private PickupInteractable heldPickup;
+    private BaggagePickup heldBaggage;
+    private BaggageCompartment aimedCompartment;
+    private Vector3Int aimedOrigin;
+    private bool aimedPlacementValid;
     private bool dropButtonHeld;
     private bool throwCommitted;
     private float chargeTime;
@@ -136,6 +143,7 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.ChangeCameraView.performed += OnChangeCameraView;
         inputActions.Player.Drop.started += OnDropStarted;
         inputActions.Player.Drop.canceled += OnDropCanceled;
+        inputActions.Player.Attack.performed += OnPlaceBaggage;
 
         if (throwChargeBarRoot != null)
             throwChargeBarRoot.SetActive(false);
@@ -157,6 +165,7 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.ChangeCameraView.performed -= OnChangeCameraView;
         inputActions.Player.Drop.started -= OnDropStarted;
         inputActions.Player.Drop.canceled -= OnDropCanceled;
+        inputActions.Player.Attack.performed -= OnPlaceBaggage;
         inputActions.Player.Disable();
     }
 
@@ -207,12 +216,17 @@ public class PlayerController : NetworkBehaviour
     public void NotifyHoldingPickup(PickupInteractable pickup)
     {
         heldPickup = pickup;
+        heldBaggage = pickup != null ? pickup.GetComponent<BaggagePickup>() : null;
     }
 
     public void NotifyReleasedPickup(PickupInteractable pickup)
     {
-        if (heldPickup == pickup)
-            heldPickup = null;
+        if (heldPickup != pickup)
+            return;
+
+        heldPickup = null;
+        heldBaggage = null;
+        ClearAimedCompartment();
     }
 
     private void OnDropStarted(InputAction.CallbackContext context)
@@ -497,6 +511,77 @@ public class PlayerController : NetworkBehaviour
 
         UpdateInteractionTarget();
         UpdateThrowCharge(Time.deltaTime);
+        UpdateBaggagePlacementPreview();
+    }
+
+    // While holding a piece of baggage, aim resolves against BaggageCompartment colliders
+    // (not the Interactable raycast above, which only cares about pickup/toggle prompts)
+    // so the player can see the whole grid and exactly which cells the bag would occupy
+    // before committing with Attack (left click).
+    private void UpdateBaggagePlacementPreview()
+    {
+        if (heldBaggage == null || heldBaggage.Data == null)
+        {
+            ClearAimedCompartment();
+            return;
+        }
+
+        BaggageCompartment hitCompartment = null;
+        Vector3 hitPoint = default;
+
+        if (cameraTransform != null &&
+            Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, placementRange, ~0, QueryTriggerInteraction.Collide))
+        {
+            hitCompartment = hitInfo.collider.GetComponentInParent<BaggageCompartment>();
+            hitPoint = hitInfo.point;
+        }
+
+        if (hitCompartment == null)
+        {
+            ClearAimedCompartment();
+            return;
+        }
+
+        Vector3Int itemSize = heldBaggage.Data.gridSize;
+        Vector3Int column = hitCompartment.WorldToColumnOrigin(hitPoint, itemSize);
+        bool valid = hitCompartment.TryGetPlacement(column, itemSize, out Vector3Int origin);
+
+        if (!valid)
+            origin = hitCompartment.ClampColumnAsOrigin(column, itemSize);
+
+        if (aimedCompartment != null && aimedCompartment != hitCompartment)
+            aimedCompartment.HidePreview();
+
+        aimedCompartment = hitCompartment;
+        aimedOrigin = origin;
+        aimedPlacementValid = valid;
+        aimedCompartment.ShowPreview(origin, itemSize, valid);
+    }
+
+    private void ClearAimedCompartment()
+    {
+        if (aimedCompartment != null)
+            aimedCompartment.HidePreview();
+
+        aimedCompartment = null;
+        aimedPlacementValid = false;
+    }
+
+    private void OnPlaceBaggage(InputAction.CallbackContext context)
+    {
+        if (heldPickup == null || heldBaggage == null || heldBaggage.Data == null)
+            return;
+
+        if (aimedCompartment == null || !aimedPlacementValid)
+            return;
+
+        Vector3 worldPosition = aimedCompartment.GridToWorld(aimedOrigin, heldBaggage.Data.gridSize);
+        Quaternion worldRotation = aimedCompartment.transform.rotation;
+
+        aimedCompartment.PlaceHeldInstance(heldBaggage.Data, aimedOrigin, heldPickup.gameObject);
+        heldPickup.RequestPlace(worldPosition, worldRotation);
+
+        NotifyReleasedPickup(heldPickup);
     }
 
     private void UpdateInteractionTarget()

@@ -171,6 +171,13 @@ public class MultiplayerMenu : MonoBehaviour
             broadcastService.Configure(roomName, !string.IsNullOrEmpty(passwordHash), gameManager.MaxPlayers, transport.ConnectionData.Port);
             broadcastService.BeginBroadcasting();
         }
+
+        // StartHost() invokes OnClientConnectedCallback synchronously for the host's
+        // own client, but only if this component's OnEnable already subscribed to it
+        // (order relative to NetworkManager.Awake setting Singleton isn't guaranteed).
+        // Close explicitly here so the create panel always vanishes once hosting begins.
+        joinInProgress = false;
+        CloseMenuForGameplay();
     }
 
     private void RefreshRoomList()

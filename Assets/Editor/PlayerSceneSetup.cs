@@ -496,7 +496,18 @@ public static class PlayerSceneSetup
         GameObject canvasObj = new GameObject("MultiplayerCanvas");
         Canvas canvas = canvasObj.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        canvasObj.AddComponent<CanvasScaler>();
+
+        // This is the first screen every player sees, so it needs to scale with the
+        // window/monitor instead of staying a fixed pixel size (which would look tiny
+        // on a 4K display or overflow a small one). MatchWidthOrHeight at 0.5 balances
+        // scaling by width and height so panels stay proportional on both wide and
+        // narrow aspect ratios.
+        CanvasScaler scaler = canvasObj.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+        scaler.matchWidthOrHeight = 0.5f;
+
         canvasObj.AddComponent<GraphicRaycaster>();
 
         GameObject backdrop = new GameObject("Backdrop", typeof(RectTransform), typeof(Image));
