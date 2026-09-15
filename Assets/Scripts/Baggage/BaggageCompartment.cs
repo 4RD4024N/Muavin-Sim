@@ -190,6 +190,28 @@ public class BaggageCompartment : MonoBehaviour
             gridPosition = origin,
             visualInstance = instance,
         });
+
+        BaggagePickup baggagePickup = instance.GetComponent<BaggagePickup>();
+        if (baggagePickup != null)
+            baggagePickup.MarkPlaced(this, origin);
+    }
+
+    // Frees the grid cells a retrieved bag was occupying (Retrieve/R) so the space can be
+    // placed into again - the reverse of PlaceHeldInstance's grid.Place call.
+    public void RemovePlaced(Vector3Int origin, BaggageItemData data, GameObject instance)
+    {
+        EnsureGrid();
+        if (grid != null && data != null)
+            grid.Remove(origin, data.gridSize);
+
+        for (int i = placed.Count - 1; i >= 0; i--)
+        {
+            if (placed[i].visualInstance == instance)
+            {
+                placed.RemoveAt(i);
+                break;
+            }
+        }
     }
 
     public void ShowPreview(Vector3Int origin, Vector3Int itemSize, bool valid)

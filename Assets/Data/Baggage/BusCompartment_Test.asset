@@ -13,5 +13,5 @@ MonoBehaviour:
   m_Name: BusCompartment_Test
   m_EditorClassIdentifier: Assembly-CSharp::BusCompartmentData
   busModelName: "Test Otob\xFCs\xFC"
-  gridSize: {x: 8, y: 4, z: 3}
+  gridSize: {x: 12, y: 8, z: 4}
   cellWorldSize: 0.14

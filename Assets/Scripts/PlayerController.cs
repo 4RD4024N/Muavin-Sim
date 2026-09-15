@@ -144,6 +144,7 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Drop.started += OnDropStarted;
         inputActions.Player.Drop.canceled += OnDropCanceled;
         inputActions.Player.Attack.performed += OnPlaceBaggage;
+        inputActions.Player.Retrieve.performed += OnRetrieveBaggage;
 
         if (throwChargeBarRoot != null)
             throwChargeBarRoot.SetActive(false);
@@ -166,6 +167,7 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Drop.started -= OnDropStarted;
         inputActions.Player.Drop.canceled -= OnDropCanceled;
         inputActions.Player.Attack.performed -= OnPlaceBaggage;
+        inputActions.Player.Retrieve.performed -= OnRetrieveBaggage;
         inputActions.Player.Disable();
     }
 
@@ -217,6 +219,12 @@ public class PlayerController : NetworkBehaviour
     {
         heldPickup = pickup;
         heldBaggage = pickup != null ? pickup.GetComponent<BaggagePickup>() : null;
+
+        // No-ops for a fresh (never-placed) pickup - only matters when this is a bag being
+        // taken back out of a compartment via Retrieve (R), which needs to free its grid
+        // cells now that it's no longer sitting there.
+        if (heldBaggage != null && heldBaggage.IsPlacedInCompartment)
+            heldBaggage.MarkRetrieved();
     }
 
     public void NotifyReleasedPickup(PickupInteractable pickup)
@@ -584,6 +592,20 @@ public class PlayerController : NetworkBehaviour
         NotifyReleasedPickup(heldPickup);
     }
 
+    // R retrieves a placed bag back into hand - separate from E (Interact), which only
+    // ever picks up bags that were never placed, so the two never fight over the same key.
+    private void OnRetrieveBaggage(InputAction.CallbackContext context)
+    {
+        if (heldPickup != null)
+            return;
+
+        PickupInteractable target = currentInteractable as PickupInteractable;
+        if (target == null || !target.IsPlaced)
+            return;
+
+        target.RequestRetrieve();
+    }
+
     private void UpdateInteractionTarget()
     {
         Interactable hitInteractable = null;
@@ -603,6 +625,11 @@ public class PlayerController : NetworkBehaviour
             interactionPromptRoot.SetActive(currentInteractable != null);
 
         if (currentInteractable != null && interactionPromptText != null)
-            interactionPromptText.text = currentInteractable.Prompt;
+        {
+            PickupInteractable pickupTarget = currentInteractable as PickupInteractable;
+            interactionPromptText.text = pickupTarget != null && pickupTarget.IsPlaced
+                ? "Press R to retrieve"
+                : currentInteractable.Prompt;
+        }
     }
 }

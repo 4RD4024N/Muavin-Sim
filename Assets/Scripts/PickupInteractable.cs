@@ -89,6 +89,13 @@ public class PickupInteractable : Interactable
         RequestPlaceServerRpc(worldPosition, worldRotation);
     }
 
+    // Reverses a placement (Retrieve/R): clears isPlaced and hands the item back to
+    // whoever asked for it, same ownership/holder transfer as a fresh pickup.
+    public void RequestRetrieve()
+    {
+        RequestRetrieveServerRpc();
+    }
+
     [Rpc(SendTo.Server)]
     private void UseServerRpc()
     {
@@ -154,6 +161,18 @@ public class PickupInteractable : Interactable
             Body.isKinematic = true;
             Body.useGravity = false;
         }
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestRetrieveServerRpc(RpcParams rpcParams = default)
+    {
+        if (!IsPlaced || IsHeld)
+            return;
+
+        ulong requesterId = rpcParams.Receive.SenderClientId;
+        isPlaced.Value = false;
+        NetworkObject.ChangeOwnership(requesterId);
+        holderClientId.Value = requesterId;
     }
 
     private void HandleHolderChanged(ulong previous, ulong current)

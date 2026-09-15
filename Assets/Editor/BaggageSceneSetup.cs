@@ -24,6 +24,14 @@ public static class BaggageSceneSetup
         if (scene.path != ScenePath)
             scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Single);
 
+        BaggageItemData smallBag = CreateItemData(
+            "BaggageItem_SmallBag",
+            "Sırt Çantası",
+            new Vector3Int(3, 2, 1),
+            "Assets/Models/bags/Small/Bag_SmallBlue.glb",
+            "Assets/Models/bags/Small/Bag_SmallGreen.glb",
+            "Assets/Models/bags/Small/Bag_SmallRed.glb");
+
         BaggageItemData cabinBag = CreateItemData(
             "BaggageItem_CabinBag",
             "Kabin Valizi",
@@ -40,10 +48,13 @@ public static class BaggageSceneSetup
             "Assets/Models/bags/Large/Bag_LargeGreen.glb",
             "Assets/Models/bags/Large/Bag_LargeRed.glb");
 
+        // Doubled from the first pass (8x4x3) - the old grid filled up almost immediately
+        // with only 4 test bags, which made it hard to see stacking/support behavior with
+        // more items in play.
         BusCompartmentData compartmentData = CreateCompartmentData(
             "BusCompartment_Test",
             "Test Otobüsü",
-            new Vector3Int(8, 4, 3),
+            new Vector3Int(12, 8, 4),
             0.14f);
 
         AssetDatabase.SaveAssets();
@@ -62,7 +73,7 @@ public static class BaggageSceneSetup
         BaggageCompartment compartment = compartmentObj.AddComponent<BaggageCompartment>();
         typeof(BaggageCompartment).GetField("compartmentData", PrivateInstance)?.SetValue(compartment, compartmentData);
 
-        SetupPickableBags(cabinBag, largeBag, compartmentObj.transform.position);
+        SetupPickableBags(smallBag, cabinBag, largeBag, compartmentObj.transform.position);
 
         EditorSceneManager.MarkSceneDirty(scene);
         bool saved = EditorSceneManager.SaveScene(scene, ScenePath);
@@ -74,18 +85,30 @@ public static class BaggageSceneSetup
         Debug.Log("Baggage test compartment setup complete.");
     }
 
-    // Scattered a few meters in front of the grid (toward the spawn area) so the player can
-    // walk up, look at one, press E to pick it up, then look at the grid and left-click to
-    // place it - same PickupInteractable flow as the crate/ball test props.
-    private static void SetupPickableBags(BaggageItemData cabinBag, BaggageItemData largeBag, Vector3 compartmentPosition)
+    // Laid out in rows a few meters in front of the grid (toward the spawn area) so the
+    // player can walk up, look at one, press E to pick it up, then look at the grid and
+    // left-click to place it - same PickupInteractable flow as the crate/ball test props.
+    // Three of each size (9 total, up from 4) gives enough bags in play to actually see
+    // stacking/support behavior fill up a chunk of the bigger test grid.
+    private static void SetupPickableBags(BaggageItemData smallBag, BaggageItemData cabinBag, BaggageItemData largeBag, Vector3 compartmentPosition)
     {
         DestroyIfExists("BaggagePickups");
         GameObject root = new GameObject("BaggagePickups");
 
-        SpawnBagPickup(root.transform, cabinBag, compartmentPosition + new Vector3(-2f, 0.3f, 3f));
-        SpawnBagPickup(root.transform, cabinBag, compartmentPosition + new Vector3(-1f, 0.3f, 3f));
-        SpawnBagPickup(root.transform, largeBag, compartmentPosition + new Vector3(0f, 0.3f, 3f));
-        SpawnBagPickup(root.transform, largeBag, compartmentPosition + new Vector3(1.2f, 0.3f, 3f));
+        BaggageItemData[] rows = { smallBag, cabinBag, largeBag };
+        float[] rowZ = { 2f, 3f, 4f };
+        const int perRow = 3;
+        const float spacing = 1f;
+
+        for (int row = 0; row < rows.Length; row++)
+        {
+            for (int i = 0; i < perRow; i++)
+            {
+                float x = (i - (perRow - 1) / 2f) * spacing;
+                Vector3 position = compartmentPosition + new Vector3(x, 0.3f, rowZ[row]);
+                SpawnBagPickup(root.transform, rows[row], position);
+            }
+        }
     }
 
     // Some of the bag glTF exports have their root node's pivot placed far from the
