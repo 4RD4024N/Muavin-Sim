@@ -1,5 +1,5 @@
 fileFormatVersion: 2
-guid: c452af83b792e8449bbd6179eec915b5
+guid: c903871d0b39954458dc53338582fcbb
 ScriptedImporter:
   internalIDToNameTable: []
   externalObjects: {}
@@ -25,12 +25,4 @@ ScriptedImporter:
     lightIntensityFactor: 1
     sceneObjectCreation: 2
   assetDependencies: []
-  reportItems:
-  - type: 2
-    code: 20
-    messages:
-    - KHR_materials_specular
-  - type: 2
-    code: 20
-    messages:
-    - KHR_materials_ior
+  reportItems: []

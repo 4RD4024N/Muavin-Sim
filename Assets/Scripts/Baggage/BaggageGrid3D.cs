@@ -2,13 +2,16 @@ using UnityEngine;
 
 public class BaggageGrid3D
 {
-    private readonly bool[,,] occupied;
+    // Stores which item occupies each cell (null = empty) rather than a plain bool, so
+    // support checks can tell not just that a cell is covered but by what - stacking is
+    // only valid when the whole base area is covered by a single baggage type.
+    private readonly BaggageItemData[,,] occupant;
     public Vector3Int Size { get; }
 
     public BaggageGrid3D(Vector3Int size)
     {
         Size = size;
-        occupied = new bool[size.x, size.y, size.z];
+        occupant = new BaggageItemData[size.x, size.y, size.z];
     }
 
     public bool InBounds(Vector3Int origin, Vector3Int itemSize)
@@ -24,20 +27,32 @@ public class BaggageGrid3D
         for (int x = origin.x; x < origin.x + itemSize.x; x++)
             for (int y = origin.y; y < origin.y + itemSize.y; y++)
                 for (int z = origin.z; z < origin.z + itemSize.z; z++)
-                    if (occupied[x, y, z]) return true;
+                    if (occupant[x, y, z] != null) return true;
         return false;
     }
 
-    // A baggage item floating mid-air looks wrong, so every cell directly beneath it
-    // must already be occupied (or it must sit on the compartment floor at z == 0).
+    // A baggage item floating mid-air looks wrong, so every cell directly beneath it must
+    // already be occupied (or it must sit on the compartment floor at z == 0) - and every
+    // one of those supporting cells must belong to the same baggage type. A large bag
+    // resting partly on a small bag and partly on a medium bag isn't considered supported,
+    // even if together they cover the whole base area, since real mismatched bags wouldn't
+    // form a stable, flat surface to rest on.
     public bool IsSupported(Vector3Int origin, Vector3Int itemSize)
     {
         if (origin.z == 0) return true;
 
         int belowZ = origin.z - 1;
+        BaggageItemData supportType = null;
         for (int x = origin.x; x < origin.x + itemSize.x; x++)
+        {
             for (int y = origin.y; y < origin.y + itemSize.y; y++)
-                if (!occupied[x, y, belowZ]) return false;
+            {
+                BaggageItemData below = occupant[x, y, belowZ];
+                if (below == null) return false;
+                if (supportType == null) supportType = below;
+                else if (below != supportType) return false;
+            }
+        }
 
         return true;
     }
@@ -45,12 +60,12 @@ public class BaggageGrid3D
     public bool CanPlace(Vector3Int origin, Vector3Int itemSize)
         => InBounds(origin, itemSize) && !HasCollision(origin, itemSize) && IsSupported(origin, itemSize);
 
-    public void Place(Vector3Int origin, Vector3Int itemSize)
+    public void Place(Vector3Int origin, Vector3Int itemSize, BaggageItemData data)
     {
         for (int x = origin.x; x < origin.x + itemSize.x; x++)
             for (int y = origin.y; y < origin.y + itemSize.y; y++)
                 for (int z = origin.z; z < origin.z + itemSize.z; z++)
-                    occupied[x, y, z] = true;
+                    occupant[x, y, z] = data;
     }
 
     public void Remove(Vector3Int origin, Vector3Int itemSize)
@@ -58,7 +73,7 @@ public class BaggageGrid3D
         for (int x = origin.x; x < origin.x + itemSize.x; x++)
             for (int y = origin.y; y < origin.y + itemSize.y; y++)
                 for (int z = origin.z; z < origin.z + itemSize.z; z++)
-                    occupied[x, y, z] = false;
+                    occupant[x, y, z] = null;
     }
 
     public Vector3Int ClampOrigin(Vector3Int origin, Vector3Int itemSize)
@@ -92,7 +107,7 @@ public class BaggageGrid3D
 
     // z iterates outermost so the floor layer fills before any layer above it is tried,
     // matching how bags actually stack in a real compartment.
-    public bool TryAutoPlace(Vector3Int itemSize, out Vector3Int placedOrigin)
+    public bool TryAutoPlace(Vector3Int itemSize, BaggageItemData data, out Vector3Int placedOrigin)
     {
         for (int z = 0; z <= Size.z - itemSize.z; z++)
             for (int y = 0; y <= Size.y - itemSize.y; y++)
@@ -101,7 +116,7 @@ public class BaggageGrid3D
                     var origin = new Vector3Int(x, y, z);
                     if (CanPlace(origin, itemSize))
                     {
-                        Place(origin, itemSize);
+                        Place(origin, itemSize, data);
                         placedOrigin = origin;
                         return true;
                     }

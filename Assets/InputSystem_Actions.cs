@@ -211,6 +211,26 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
                     ""interactions"": """",
                     ""initialStateCheck"": false,
                     ""priority"": 0
+                },
+                {
+                    ""name"": ""RotateBaggageCW"",
+                    ""type"": ""Button"",
+                    ""id"": ""1a2b3c4d-5e6f-4a1b-9c2d-3e4f5a6b7c8d"",
+                    ""expectedControlType"": ""Button"",
+                    ""processors"": """",
+                    ""interactions"": """",
+                    ""initialStateCheck"": false,
+                    ""priority"": 0
+                },
+                {
+                    ""name"": ""RotateBaggageCCW"",
+                    ""type"": ""Button"",
+                    ""id"": ""2b3c4d5e-6f7a-4b2c-8d3e-4f5a6b7c8d9e"",
+                    ""expectedControlType"": ""Button"",
+                    ""processors"": """",
+                    ""interactions"": """",
+                    ""initialStateCheck"": false,
+                    ""priority"": 0
                 }
             ],
             ""bindings"": [
@@ -603,7 +623,7 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
                     ""name"": """",
                     ""id"": ""3e8a5c1d-6f2b-4d9e-8a4c-1f7d3b6e9c2a"",
                     ""path"": ""<Keyboard>/r"",
-                    ""interactions"": """",
+                    ""interactions"": ""Hold(duration=1)"",
                     ""processors"": """",
                     ""groups"": ""Keyboard&Mouse"",
                     ""action"": ""Retrieve"",
@@ -629,6 +649,28 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
                     ""processors"": """",
                     ""groups"": ""Keyboard&Mouse"",
                     ""action"": ""Drop"",
+                    ""isComposite"": false,
+                    ""isPartOfComposite"": false
+                },
+                {
+                    ""name"": """",
+                    ""id"": ""3c4d5e6f-7a8b-4c3d-9e4f-5a6b7c8d9e0f"",
+                    ""path"": ""<Keyboard>/pageUp"",
+                    ""interactions"": """",
+                    ""processors"": """",
+                    ""groups"": ""Keyboard&Mouse"",
+                    ""action"": ""RotateBaggageCW"",
+                    ""isComposite"": false,
+                    ""isPartOfComposite"": false
+                },
+                {
+                    ""name"": """",
+                    ""id"": ""4d5e6f7a-8b9c-4d4e-8f5a-6b7c8d9e0f1a"",
+                    ""path"": ""<Keyboard>/pageDown"",
+                    ""interactions"": """",
+                    ""processors"": """",
+                    ""groups"": ""Keyboard&Mouse"",
+                    ""action"": ""RotateBaggageCCW"",
                     ""isComposite"": false,
                     ""isPartOfComposite"": false
                 }
@@ -1238,6 +1280,8 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
         m_Player_ChangeCameraView = m_Player.FindAction("ChangeCameraView", throwIfNotFound: true);
         m_Player_Drop = m_Player.FindAction("Drop", throwIfNotFound: true);
         m_Player_Retrieve = m_Player.FindAction("Retrieve", throwIfNotFound: true);
+        m_Player_RotateBaggageCW = m_Player.FindAction("RotateBaggageCW", throwIfNotFound: true);
+        m_Player_RotateBaggageCCW = m_Player.FindAction("RotateBaggageCCW", throwIfNotFound: true);
         // UI
         m_UI = asset.FindActionMap("UI", throwIfNotFound: true);
         m_UI_Navigate = m_UI.FindAction("Navigate", throwIfNotFound: true);
@@ -1343,6 +1387,8 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
     private readonly InputAction m_Player_ChangeCameraView;
     private readonly InputAction m_Player_Drop;
     private readonly InputAction m_Player_Retrieve;
+    private readonly InputAction m_Player_RotateBaggageCW;
+    private readonly InputAction m_Player_RotateBaggageCCW;
     /// <summary>
     /// Provides access to input actions defined in input action map "Player".
     /// </summary>
@@ -1402,6 +1448,14 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
         /// Provides access to the underlying input action "Player/Retrieve".
         /// </summary>
         public InputAction @Retrieve => m_Wrapper.m_Player_Retrieve;
+        /// <summary>
+        /// Provides access to the underlying input action "Player/RotateBaggageCW".
+        /// </summary>
+        public InputAction @RotateBaggageCW => m_Wrapper.m_Player_RotateBaggageCW;
+        /// <summary>
+        /// Provides access to the underlying input action "Player/RotateBaggageCCW".
+        /// </summary>
+        public InputAction @RotateBaggageCCW => m_Wrapper.m_Player_RotateBaggageCCW;
         /// <summary>
         /// Provides access to the underlying input action map instance.
         /// </summary>
@@ -1464,6 +1518,12 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
             @Retrieve.started += instance.OnRetrieve;
             @Retrieve.performed += instance.OnRetrieve;
             @Retrieve.canceled += instance.OnRetrieve;
+            @RotateBaggageCW.started += instance.OnRotateBaggageCW;
+            @RotateBaggageCW.performed += instance.OnRotateBaggageCW;
+            @RotateBaggageCW.canceled += instance.OnRotateBaggageCW;
+            @RotateBaggageCCW.started += instance.OnRotateBaggageCCW;
+            @RotateBaggageCCW.performed += instance.OnRotateBaggageCCW;
+            @RotateBaggageCCW.canceled += instance.OnRotateBaggageCCW;
         }
 
         /// <summary>
@@ -1511,6 +1571,12 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
             @Retrieve.started -= instance.OnRetrieve;
             @Retrieve.performed -= instance.OnRetrieve;
             @Retrieve.canceled -= instance.OnRetrieve;
+            @RotateBaggageCW.started -= instance.OnRotateBaggageCW;
+            @RotateBaggageCW.performed -= instance.OnRotateBaggageCW;
+            @RotateBaggageCW.canceled -= instance.OnRotateBaggageCW;
+            @RotateBaggageCCW.started -= instance.OnRotateBaggageCCW;
+            @RotateBaggageCCW.performed -= instance.OnRotateBaggageCCW;
+            @RotateBaggageCCW.canceled -= instance.OnRotateBaggageCCW;
         }
 
         /// <summary>
@@ -1895,6 +1961,20 @@ public partial class @InputSystem_Actions: IInputActionCollection2, IDisposable
         /// <seealso cref="UnityEngine.InputSystem.InputAction.performed" />
         /// <seealso cref="UnityEngine.InputSystem.InputAction.canceled" />
         void OnRetrieve(InputAction.CallbackContext context);
+        /// <summary>
+        /// Method invoked when associated input action "RotateBaggageCW" is either <see cref="UnityEngine.InputSystem.InputAction.started" />, <see cref="UnityEngine.InputSystem.InputAction.performed" /> or <see cref="UnityEngine.InputSystem.InputAction.canceled" />.
+        /// </summary>
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.started" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.performed" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.canceled" />
+        void OnRotateBaggageCW(InputAction.CallbackContext context);
+        /// <summary>
+        /// Method invoked when associated input action "RotateBaggageCCW" is either <see cref="UnityEngine.InputSystem.InputAction.started" />, <see cref="UnityEngine.InputSystem.InputAction.performed" /> or <see cref="UnityEngine.InputSystem.InputAction.canceled" />.
+        /// </summary>
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.started" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.performed" />
+        /// <seealso cref="UnityEngine.InputSystem.InputAction.canceled" />
+        void OnRotateBaggageCCW(InputAction.CallbackContext context);
     }
     /// <summary>
     /// Interface to implement callback methods for all input action callbacks associated with input actions defined by "UI" which allows adding and removing callbacks.

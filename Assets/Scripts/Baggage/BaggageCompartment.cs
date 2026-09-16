@@ -120,7 +120,7 @@ public class BaggageCompartment : MonoBehaviour
         if (grid == null || data == null || data.prefabVariants == null || data.prefabVariants.Length == 0)
             return false;
 
-        if (!grid.TryAutoPlace(data.gridSize, out Vector3Int origin))
+        if (!grid.TryAutoPlace(data.gridSize, data, out Vector3Int origin))
             return false;
 
         GameObject prefab = data.prefabVariants[Random.Range(0, data.prefabVariants.Length)];
@@ -130,6 +130,7 @@ public class BaggageCompartment : MonoBehaviour
         {
             data = data,
             gridPosition = origin,
+            gridSize = data.gridSize,
             visualInstance = instance,
         });
 
@@ -174,35 +175,39 @@ public class BaggageCompartment : MonoBehaviour
 
     // Places an already-existing instance (the bag the player is holding) instead of
     // spawning a new prefab copy, so the exact object they picked up ends up sitting in
-    // the grid rather than being swapped for a lookalike.
-    public void PlaceHeldInstance(BaggageItemData data, Vector3Int origin, GameObject instance)
+    // the grid rather than being swapped for a lookalike. itemSize/worldRotation reflect
+    // whatever 90-degree spin (PageUp/PageDown) the player applied while holding it, which
+    // may have swapped the item's x/y footprint relative to data.gridSize.
+    public void PlaceHeldInstance(BaggageItemData data, Vector3Int itemSize, Vector3Int origin, GameObject instance, Quaternion worldRotation)
     {
         EnsureGrid();
-        grid.Place(origin, data.gridSize);
+        grid.Place(origin, itemSize, data);
 
         instance.transform.SetParent(transform, false);
-        instance.transform.position = GridToWorld(origin, data.gridSize);
-        instance.transform.rotation = transform.rotation;
+        instance.transform.position = GridToWorld(origin, itemSize);
+        instance.transform.rotation = worldRotation;
 
         placed.Add(new PlacedBaggage
         {
             data = data,
             gridPosition = origin,
+            gridSize = itemSize,
             visualInstance = instance,
         });
 
         BaggagePickup baggagePickup = instance.GetComponent<BaggagePickup>();
         if (baggagePickup != null)
-            baggagePickup.MarkPlaced(this, origin);
+            baggagePickup.MarkPlaced(this, origin, itemSize);
     }
 
     // Frees the grid cells a retrieved bag was occupying (Retrieve/R) so the space can be
-    // placed into again - the reverse of PlaceHeldInstance's grid.Place call.
-    public void RemovePlaced(Vector3Int origin, BaggageItemData data, GameObject instance)
+    // placed into again - the reverse of PlaceHeldInstance's grid.Place call. Takes the
+    // footprint actually used at placement time (which may be rotated), not data.gridSize.
+    public void RemovePlaced(Vector3Int origin, Vector3Int itemSize, GameObject instance)
     {
         EnsureGrid();
-        if (grid != null && data != null)
-            grid.Remove(origin, data.gridSize);
+        if (grid != null)
+            grid.Remove(origin, itemSize);
 
         for (int i = placed.Count - 1; i >= 0; i--)
         {

@@ -156,8 +156,11 @@ public class PickupInteractable : Interactable
 
         if (Body != null)
         {
-            Body.linearVelocity = Vector3.zero;
-            Body.angularVelocity = Vector3.zero;
+            // No linearVelocity/angularVelocity reset here - the body is already
+            // kinematic at this point (it was kinematic while held), and Unity doesn't
+            // allow setting angularVelocity on a kinematic Rigidbody ("Setting angular
+            // velocity of a kinematic body is not supported"). A kinematic body ignores
+            // velocity during simulation anyway, so there's nothing to clear.
             Body.isKinematic = true;
             Body.useGravity = false;
         }

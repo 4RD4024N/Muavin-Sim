@@ -28,13 +28,18 @@ public static class PlayerSceneSetup
         if (scene.path != scenePath)
             scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
 
-        if (GameObject.Find("Ground") == null)
+        DestroyMissingPrefabInstances(scene);
+
+        GameObject ground = GameObject.Find("Ground");
+        if (ground == null)
         {
-            GameObject ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+            ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
             ground.name = "Ground";
             ground.transform.position = Vector3.zero;
-            ground.transform.localScale = new Vector3(5f, 1f, 5f);
         }
+        // 5x the original scale (5 -> 25, i.e. a 250x250m plane) so the drivable bus has
+        // room to actually go somewhere instead of driving off the edge in a few seconds.
+        ground.transform.localScale = new Vector3(25f, 1f, 25f);
 
         // These used to be static scene objects for single-player testing.
         // Players are now spawned at runtime from the network prefab instead.
@@ -50,6 +55,7 @@ public static class PlayerSceneSetup
 
         SetupEventSystem();
         SetupSettingsMenu();
+        SetupSkillTreeMenu();
         SetupMultiplayerMenu();
 
         EditorSceneManager.MarkSceneDirty(scene);
@@ -67,6 +73,21 @@ public static class PlayerSceneSetup
         GameObject existing = GameObject.Find(name);
         if (existing != null)
             Object.DestroyImmediate(existing);
+    }
+
+    // GameObject.Find can't locate a "Missing Prefab" stub by name - Unity doesn't resolve
+    // its name override once the source prefab asset is gone, so a stale reference like this
+    // (left behind by a deleted/replaced model, e.g. the old Otobus1.glb -> Bus_Big.glb swap)
+    // survives every DestroyIfExists("Bus") call and keeps reappearing as a scene-load
+    // warning. Root-level scene objects are enumerated directly instead, since a missing
+    // prefab has no usable component to search by.
+    private static void DestroyMissingPrefabInstances(Scene scene)
+    {
+        foreach (GameObject root in scene.GetRootGameObjects())
+        {
+            if (PrefabUtility.GetPrefabInstanceStatus(root) == PrefabInstanceStatus.MissingAsset)
+                Object.DestroyImmediate(root);
+        }
     }
 
     private static GameObject BuildPlayerPrefab()
@@ -113,7 +134,13 @@ public static class PlayerSceneSetup
         holdPointObj.transform.SetParent(camObj.transform, false);
         holdPointObj.transform.localPosition = new Vector3(0f, -0.15f, 1f);
 
-        player.AddComponent<NetworkObject>();
+        NetworkObject playerNetworkObject = player.AddComponent<NetworkObject>();
+        // Lets a client reparent their own player object without the server's involvement
+        // - needed so PlayerController.EnterVehicle/ExitVehicle can seat the local player
+        // under a Vehicle's driver seat directly (see OnTransformParentChanged in Netcode's
+        // NetworkObject, which otherwise reverts any reparent attempted by a non-owner).
+        playerNetworkObject.AllowOwnerToParent = true;
+
         NetworkTransform netTransform = player.AddComponent<NetworkTransform>();
         netTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
 
@@ -345,14 +372,24 @@ public static class PlayerSceneSetup
     // as static scene decoration, well clear of spawn points and interactables.
     // Static since it's baked into the shared scene file - every client sees the
     // same placement with no networking needed, same as the Ground plane.
+    // Wheel names as authored in Bus_Big.glb - "Whell" typos and inconsistent
+    // dot/underscore separators are preserved from the source asset, not mistakes here.
+    private static readonly string[] FrontWheelNames = { "Wheel_Front_Left", "Wheel_Front.Right" };
+    private static readonly string[] AllWheelNames =
+    {
+        "Wheel_Front_Left", "Wheel_Front.Right",
+        "Wheel_Middle_Left", "Wheel_Middle.Right",
+        "Whell_Rear_Left", "Whell_Rear.Right",
+    };
+
     private static void SetupBusModel()
     {
         DestroyIfExists("Bus");
 
-        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/Otobus1.glb");
+        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/busses/Bus_Big.glb");
         if (busAsset == null)
         {
-            Debug.LogWarning("Bus model not found at Assets/Models/Otobus1.glb - skipping placement.");
+            Debug.LogWarning("Bus model not found at Assets/Models/busses/Bus_Big.glb - skipping placement.");
             return;
         }
 
@@ -361,12 +398,130 @@ public static class PlayerSceneSetup
         bus.transform.position = new Vector3(0f, 0f, -14f);
         bus.transform.rotation = Quaternion.identity;
 
-        // Bounding box measured from the imported model: ~12.23 x 3.40 x 3.09 (meters),
-        // pivot at ground level. A single box collider is enough to block players
-        // without building compound mesh colliders for the model's many sub-meshes.
+        // Wheel wrapping below needs to reparent child transforms out of the wheel nodes'
+        // place in the hierarchy, which Unity refuses on a live prefab instance connection
+        // ("Setting the parent of a transform which resides in a Prefab instance is not
+        // possible"). Unpacking fully disconnects it from the source asset - fine here
+        // since this is a one-shot scene-build tool, not something meant to stay linked
+        // and get prefab updates.
+        PrefabUtility.UnpackPrefabInstance(bus, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+
+        // Bus_Big.glb measures ~24.6m x 7.4m x 5.2m as authored (wheel radius ~1.04m) -
+        // roughly double a real bus's proportions (~12m x 3.4m x 2.6m, ~0.5m wheels).
+        // Scaling the whole hierarchy down here keeps it correctly sized next to the
+        // ~1.8m player character and the ground plane without needing to touch the
+        // source asset. Set after unpacking - UnpackPrefabInstance recreates the
+        // hierarchy to fully disconnect it from the prefab, which was silently resetting
+        // a scale applied beforehand back to the prefab's authored (1,1,1).
+        const float busScaleCorrection = 0.5f;
+        bus.transform.localScale = Vector3.one * busScaleCorrection;
+
+        // Renderer.bounds can read stale (pre-scale) values immediately after a transform
+        // change until the physics/render transform caches catch up - force a sync so the
+        // bounds computed just below actually reflect the scale set above.
+        Physics.SyncTransforms();
+
+        // A single box collider from the combined body/floor renderer bounds is enough to
+        // block players and give the vehicle Rigidbody something to rest on, without
+        // building compound mesh colliders for every sub-mesh (same approach as the bag
+        // pickups in BaggageSceneSetup - computed from actual renderer bounds rather than
+        // hand-measuring the rotated glTF node data, which is unreliable for the wheels).
+        Transform bodyTransform = bus.transform.Find("Body");
+        Transform floorTransform = bus.transform.Find("Floor");
+        Bounds hullBounds = CombinedRendererBounds(bodyTransform != null ? bodyTransform.gameObject : bus, floorTransform);
+
+        // BoxCollider.size is interpreted in local space and gets multiplied by the
+        // transform's lossy scale at collision time, but hullBounds.size is already in
+        // world space (post-scale) - dividing back out here avoids the collider ending up
+        // scaled twice (once here, once by Unity) and coming out half the correct size.
+        Vector3 lossyScale = bus.transform.lossyScale;
         BoxCollider collider = bus.AddComponent<BoxCollider>();
-        collider.center = new Vector3(-0.07f, 1.70f, 0f);
-        collider.size = new Vector3(12.23f, 3.40f, 3.09f);
+        collider.center = bus.transform.InverseTransformPoint(hullBounds.center);
+        collider.size = new Vector3(
+            hullBounds.size.x / Mathf.Max(0.0001f, lossyScale.x),
+            hullBounds.size.y / Mathf.Max(0.0001f, lossyScale.y),
+            hullBounds.size.z / Mathf.Max(0.0001f, lossyScale.z));
+
+        // Wheels are wrapped in a Steer/Spin pivot pair (VehicleWheel) so they can turn and
+        // roll around their own visual center - the same pivot-correction technique used
+        // for the baggage pickup models, needed because rotating the raw glTF node directly
+        // would swing the wheel through whatever arc its far-off original pivot describes.
+        var steerableWheels = new System.Collections.Generic.List<VehicleWheel>();
+        var allWheels = new System.Collections.Generic.List<VehicleWheel>();
+        foreach (string wheelName in AllWheelNames)
+        {
+            Transform wheelTransform = bus.transform.Find(wheelName);
+            if (wheelTransform == null)
+            {
+                Debug.LogWarning($"Bus wheel '{wheelName}' not found - skipping.");
+                continue;
+            }
+
+            bool isFront = System.Array.IndexOf(FrontWheelNames, wheelName) >= 0;
+            VehicleWheel wheel = VehicleWheel.Create(bus.transform, wheelTransform, isFront, wheelName);
+            allWheels.Add(wheel);
+            if (isFront)
+                steerableWheels.Add(wheel);
+        }
+
+        Rigidbody body = bus.AddComponent<Rigidbody>();
+        body.mass = 8000f;
+        body.linearDamping = 0.5f;
+        body.angularDamping = 3f;
+        // No WheelCollider/suspension is simulated here (see Vehicle.cs), so nothing stops
+        // the body from tipping over sideways under any lateral force or an off-center
+        // start. Freezing pitch/roll keeps the hull flat while still allowing yaw
+        // (steering) to turn it - the standard fix for a simple arcade vehicle Rigidbody.
+        body.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
+
+        NetworkObject networkObject = bus.AddComponent<NetworkObject>();
+        networkObject.AutoObjectParentSync = false;
+
+        NetworkTransform netTransform = bus.AddComponent<NetworkTransform>();
+        netTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
+
+        // Driver seat sits at the front-left seat position (nearest the wheel/dashboard);
+        // exit point is just outside the same side so leaving the bus doesn't drop the
+        // player back inside the hull or under a wheel.
+        GameObject driverSeatObj = new GameObject("DriverSeat");
+        driverSeatObj.transform.SetParent(bus.transform, false);
+        Transform frontSeat = bus.transform.Find("Seat") ?? bus.transform.Find("Seat.002");
+        if (frontSeat != null)
+        {
+            driverSeatObj.transform.localPosition = frontSeat.localPosition + new Vector3(0f, 0.5f, 0f);
+        }
+        else
+        {
+            Vector3 fallbackWorld = hullBounds.center + new Vector3(hullBounds.extents.x * 0.5f, hullBounds.extents.y, 0f);
+            driverSeatObj.transform.position = fallbackWorld;
+        }
+
+        GameObject exitPointObj = new GameObject("ExitPoint");
+        exitPointObj.transform.SetParent(bus.transform, false);
+        exitPointObj.transform.localPosition = driverSeatObj.transform.localPosition + new Vector3(0f, 0f, 2.5f);
+
+        Vehicle vehicle = bus.AddComponent<Vehicle>();
+        SetPrompt(vehicle, "Press E to drive");
+        typeof(Vehicle).GetField("driverSeat", PrivateInstance)?.SetValue(vehicle, driverSeatObj.transform);
+        typeof(Vehicle).GetField("exitPoint", PrivateInstance)?.SetValue(vehicle, exitPointObj.transform);
+        typeof(Vehicle).GetField("steerableWheels", PrivateInstance)?.SetValue(vehicle, steerableWheels.ToArray());
+        typeof(Vehicle).GetField("allWheels", PrivateInstance)?.SetValue(vehicle, allWheels.ToArray());
+    }
+
+    private static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
+    {
+        Renderer[] renderers = primary.GetComponentsInChildren<Renderer>();
+        Bounds bounds = renderers.Length > 0 ? renderers[0].bounds : new Bounds(primary.transform.position, Vector3.one);
+        foreach (Renderer r in renderers)
+            bounds.Encapsulate(r.bounds);
+
+        if (extra != null)
+        {
+            foreach (Renderer r in extra.GetComponentsInChildren<Renderer>())
+                bounds.Encapsulate(r.bounds);
+        }
+
+        return bounds;
     }
 
     private static Transform[] SetupSpawnPoints()
@@ -432,6 +587,12 @@ public static class PlayerSceneSetup
         GameObject canvasObj = new GameObject("SettingsCanvas");
         Canvas canvas = canvasObj.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        // Gameplay overlays (Settings/SkillTree) must render above the lobby screen
+        // (MultiplayerCanvas, sortingOrder 0) - otherwise, with every overlay canvas tied
+        // at the default sortingOrder, stacking falls back to creation order and whichever
+        // canvas was built last (MultiplayerCanvas) draws on top, hiding these even once
+        // their panel is toggled active.
+        canvas.sortingOrder = 10;
         canvasObj.AddComponent<CanvasScaler>();
         canvasObj.AddComponent<GraphicRaycaster>();
 
@@ -485,6 +646,135 @@ public static class PlayerSceneSetup
         menuType.GetField("positionText", PrivateInstance)?.SetValue(menu, positionText);
         menuType.GetField("resetPositionButton", PrivateInstance)?.SetValue(menu, resetPositionButton);
         menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
+    }
+
+    // Skill tree overlay (T to open) - the static chrome (backdrop/panel/title/close
+    // button/empty TreeArea) is built here, same as SettingsMenu's panel; the node buttons
+    // and connector lines themselves are data-driven and built at runtime by SkillTreeMenu
+    // from a SkillTreeData asset, the same way MultiplayerMenu builds its room rows at
+    // runtime from RoomInfo data instead of baking them into the scene.
+    private static void SetupSkillTreeMenu()
+    {
+        DestroyIfExists("SkillTreeCanvas");
+
+        GameObject canvasObj = new GameObject("SkillTreeCanvas");
+        Canvas canvas = canvasObj.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        // Same reasoning as SettingsCanvas: must draw above the lobby screen
+        // (MultiplayerCanvas, sortingOrder 0), or T would toggle the panel active while it
+        // stays hidden behind the lobby until the player hosts/joins and it closes.
+        canvas.sortingOrder = 10;
+        canvasObj.AddComponent<CanvasScaler>();
+        canvasObj.AddComponent<GraphicRaycaster>();
+
+        GameObject backdrop = new GameObject("Backdrop", typeof(RectTransform), typeof(Image));
+        backdrop.transform.SetParent(canvasObj.transform, false);
+        RectTransform backdropRect = backdrop.GetComponent<RectTransform>();
+        backdropRect.anchorMin = Vector2.zero;
+        backdropRect.anchorMax = Vector2.one;
+        backdropRect.sizeDelta = Vector2.zero;
+        backdrop.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.75f);
+
+        GameObject panel = new GameObject("Panel", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(backdrop.transform, false);
+        RectTransform panelRect = panel.GetComponent<RectTransform>();
+        panelRect.anchorMin = new Vector2(0.5f, 0.5f);
+        panelRect.anchorMax = new Vector2(0.5f, 0.5f);
+        panelRect.sizeDelta = new Vector2(920f, 700f);
+        panel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
+
+        Text title = CreateLabel(panel.transform, "Skill Tree", 28, FontStyle.Bold);
+        RectTransform titleRect = title.GetComponent<RectTransform>();
+        titleRect.anchorMin = new Vector2(0.5f, 1f);
+        titleRect.anchorMax = new Vector2(0.5f, 1f);
+        titleRect.anchoredPosition = new Vector2(0f, -30f);
+        titleRect.sizeDelta = new Vector2(400f, 40f);
+
+        Text pointsText = CreateLabel(panel.transform, "Skill Points: 0", 18, FontStyle.Normal);
+        RectTransform pointsRect = pointsText.GetComponent<RectTransform>();
+        pointsRect.anchorMin = new Vector2(0.5f, 1f);
+        pointsRect.anchorMax = new Vector2(0.5f, 1f);
+        pointsRect.anchoredPosition = new Vector2(0f, -75f);
+        pointsRect.sizeDelta = new Vector2(400f, 30f);
+
+        GameObject treeAreaObj = new GameObject("TreeArea", typeof(RectTransform));
+        treeAreaObj.transform.SetParent(panel.transform, false);
+        RectTransform treeAreaRect = treeAreaObj.GetComponent<RectTransform>();
+        treeAreaRect.anchorMin = new Vector2(0.5f, 0.5f);
+        treeAreaRect.anchorMax = new Vector2(0.5f, 0.5f);
+        treeAreaRect.anchoredPosition = new Vector2(0f, -10f);
+        treeAreaRect.sizeDelta = new Vector2(840f, 460f);
+
+        GameObject buttonRow = new GameObject("ButtonRow", typeof(RectTransform));
+        buttonRow.transform.SetParent(panel.transform, false);
+        RectTransform buttonRowRect = buttonRow.GetComponent<RectTransform>();
+        buttonRowRect.anchorMin = new Vector2(0f, 0f);
+        buttonRowRect.anchorMax = new Vector2(1f, 0f);
+        buttonRowRect.pivot = new Vector2(0.5f, 0f);
+        buttonRowRect.offsetMin = new Vector2(20f, 20f);
+        buttonRowRect.offsetMax = new Vector2(-20f, 64f);
+
+        HorizontalLayoutGroup buttonRowLayout = buttonRow.AddComponent<HorizontalLayoutGroup>();
+        buttonRowLayout.spacing = 12f;
+        buttonRowLayout.childForceExpandWidth = true;
+        buttonRowLayout.childForceExpandHeight = true;
+        buttonRowLayout.childControlWidth = true;
+        buttonRowLayout.childControlHeight = true;
+
+        Button addPointButton = CreateButton(buttonRow.transform, "Add Skill Point");
+        Button resetButton = CreateButton(buttonRow.transform, "Reset");
+        Button closeButton = CreateButton(buttonRow.transform, "Close (T)");
+
+        canvasObj.SetActive(true);
+
+        SkillTreeData treeData = CreateDefaultSkillTreeData();
+
+        SkillTreeMenu menu = canvasObj.AddComponent<SkillTreeMenu>();
+        var menuType = typeof(SkillTreeMenu);
+        menuType.GetField("panelRoot", PrivateInstance)?.SetValue(menu, backdrop);
+        menuType.GetField("treeArea", PrivateInstance)?.SetValue(menu, treeAreaRect);
+        menuType.GetField("treeData", PrivateInstance)?.SetValue(menu, treeData);
+        menuType.GetField("pointsText", PrivateInstance)?.SetValue(menu, pointsText);
+        menuType.GetField("addPointButton", PrivateInstance)?.SetValue(menu, addPointButton);
+        menuType.GetField("resetButton", PrivateInstance)?.SetValue(menu, resetButton);
+        menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
+    }
+
+    // Creates the default skill tree content - an "Orientation" root feeding three example
+    // branches (movement, baggage handling, item handling) with a converging
+    // multi-prerequisite node (Baggage Expert) to demonstrate that a node can require more
+    // than one prior unlock at once. Root is free (cost 0); everything past it costs
+    // points, spent via node clicks and earned only through the "Add Skill Point" button
+    // since there's no XP/leveling system yet.
+    //
+    // Built purely in memory (no AssetDatabase.CreateAsset/Refresh) rather than as a saved
+    // .asset - creating a brand-new folder and forcing a refresh in the middle of this
+    // setup method risked triggering a script reimport/domain reload mid-execution, which
+    // would abort SetupPlayer() partway through and leave half-built UI objects behind.
+    // Unity still serializes this instance fine as an object embedded in the scene once
+    // SkillTreeMenu references it.
+    private static SkillTreeData CreateDefaultSkillTreeData()
+    {
+        SkillTreeData data = ScriptableObject.CreateInstance<SkillTreeData>();
+
+        data.nodes = new[]
+        {
+            new SkillNodeDefinition { id = "root", displayName = "Orientation", description = "Completed onboarding as a bus attendant.", position = new Vector2(-20f, 230f), prerequisiteIds = new string[0], cost = 0 },
+
+            new SkillNodeDefinition { id = "move1", displayName = "Sprint Training", description = "Basics of moving quickly around the bus.", position = new Vector2(-320f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = "move2", displayName = "Sprinter", description = "Sustain a faster sprint for longer.", position = new Vector2(-320f, -50f), prerequisiteIds = new[] { "move1" }, cost = 1 },
+            new SkillNodeDefinition { id = "move3", displayName = "Marathoner", description = "Sprint indefinitely without tiring.", position = new Vector2(-320f, -190f), prerequisiteIds = new[] { "move2" }, cost = 2 },
+
+            new SkillNodeDefinition { id = "bag1", displayName = "Quick Hands", description = "Pick up baggage faster.", position = new Vector2(0f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = "bag2", displayName = "Heavy Lifter", description = "Carry oversized baggage with ease.", position = new Vector2(0f, -50f), prerequisiteIds = new[] { "bag1" }, cost = 1 },
+            new SkillNodeDefinition { id = "bag3", displayName = "Baggage Expert", description = "Master efficient loading of the luggage hold.", position = new Vector2(0f, -190f), prerequisiteIds = new[] { "bag2", "move2" }, cost = 2 },
+
+            new SkillNodeDefinition { id = "hand1", displayName = "Steady Grip", description = "Hold and carry items more securely.", position = new Vector2(320f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = "hand2", displayName = "Quick Throw", description = "Charge a throw faster.", position = new Vector2(320f, -50f), prerequisiteIds = new[] { "hand1" }, cost = 1 },
+            new SkillNodeDefinition { id = "hand3", displayName = "Power Throw", description = "Throw items with greater force.", position = new Vector2(320f, -190f), prerequisiteIds = new[] { "hand2" }, cost = 2 },
+        };
+
+        return data;
     }
 
     // Replaces typing a raw IP address: a LAN server list (browse / create room /

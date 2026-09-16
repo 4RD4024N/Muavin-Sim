@@ -51,6 +51,14 @@ public class PlayerController : NetworkBehaviour
     [SerializeField] private Vector3 lockedTpsCameraLocalPosition = new Vector3(0f, 2f, -6f);
     [SerializeField] private Vector3 lockedTpsCameraLocalEuler = new Vector3(15f, 0f, 0f);
 
+    // The walking-player TPS offsets above are far too close for a vehicle the size of the
+    // bus - applied at the driver seat they'd sit the camera almost inside the hull. Driving
+    // gets its own locked TPS-style offset (pulled back and up) so the whole vehicle is
+    // actually visible, restoring the player's own camera mode on exit.
+    [Header("Vehicle Driving Camera (locked TPS view, scaled for vehicle size)")]
+    [SerializeField] private Vector3 vehicleCameraLocalPosition = new Vector3(0f, 4f, -12f);
+    [SerializeField] private Vector3 vehicleCameraLocalEuler = new Vector3(18f, 0f, 0f);
+
     private readonly NetworkVariable<bool> netIsCrouching = new NetworkVariable<bool>(
         false,
         NetworkVariableReadPermission.Everyone,
@@ -68,6 +76,7 @@ public class PlayerController : NetworkBehaviour
     private bool isCrouching;
     private float standingHeight;
     private Vector3 standingCenter;
+    private float standingCameraRigLocalY;
     private Interactable currentInteractable;
     private float yaw;
     private float pitch = 15f;
@@ -77,6 +86,7 @@ public class PlayerController : NetworkBehaviour
 
     private PickupInteractable heldPickup;
     private BaggagePickup heldBaggage;
+    private int baggageRotationSteps;
     private BaggageCompartment aimedCompartment;
     private Vector3Int aimedOrigin;
     private bool aimedPlacementValid;
@@ -85,6 +95,8 @@ public class PlayerController : NetworkBehaviour
     private float chargeTime;
     private float committedCooldownRemaining;
     private Vector2 chargeBarRestPosition;
+
+    private Vehicle drivingVehicle;
 
     public float MouseSensitivity
     {
@@ -100,6 +112,8 @@ public class PlayerController : NetworkBehaviour
 
         standingHeight = controller.height;
         standingCenter = controller.center;
+        if (cameraRigRoot != null)
+            standingCameraRigLocalY = cameraRigRoot.transform.localPosition.y;
         if (visualBody != null)
             visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
 
@@ -145,6 +159,8 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Drop.canceled += OnDropCanceled;
         inputActions.Player.Attack.performed += OnPlaceBaggage;
         inputActions.Player.Retrieve.performed += OnRetrieveBaggage;
+        inputActions.Player.RotateBaggageCW.performed += OnRotateBaggageCW;
+        inputActions.Player.RotateBaggageCCW.performed += OnRotateBaggageCCW;
 
         if (throwChargeBarRoot != null)
             throwChargeBarRoot.SetActive(false);
@@ -168,6 +184,8 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Drop.canceled -= OnDropCanceled;
         inputActions.Player.Attack.performed -= OnPlaceBaggage;
         inputActions.Player.Retrieve.performed -= OnRetrieveBaggage;
+        inputActions.Player.RotateBaggageCW.performed -= OnRotateBaggageCW;
+        inputActions.Player.RotateBaggageCCW.performed -= OnRotateBaggageCCW;
         inputActions.Player.Disable();
     }
 
@@ -191,6 +209,15 @@ public class PlayerController : NetworkBehaviour
             // or needing per-limb bending.
             float heightRatio = targetHeight / standingHeight;
             visualBody.localScale = new Vector3(1f, heightRatio, 1f);
+        }
+
+        if (cameraRigRoot != null)
+        {
+            // Drop the camera by the same amount the collider shrinks, so crouching
+            // actually lowers the view instead of leaving it floating at standing height.
+            Vector3 rigLocalPosition = cameraRigRoot.transform.localPosition;
+            rigLocalPosition.y = standingCameraRigLocalY - (standingHeight - targetHeight);
+            cameraRigRoot.transform.localPosition = rigLocalPosition;
         }
     }
 
@@ -219,6 +246,7 @@ public class PlayerController : NetworkBehaviour
     {
         heldPickup = pickup;
         heldBaggage = pickup != null ? pickup.GetComponent<BaggagePickup>() : null;
+        baggageRotationSteps = 0;
 
         // No-ops for a fresh (never-placed) pickup - only matters when this is a bag being
         // taken back out of a compartment via Retrieve (R), which needs to free its grid
@@ -235,6 +263,34 @@ public class PlayerController : NetworkBehaviour
         heldPickup = null;
         heldBaggage = null;
         ClearAimedCompartment();
+    }
+
+    // PageUp/PageDown spin the held bag 90 degrees at a time around the vertical axis
+    // while it's in hand, so a long item can be turned to fit a narrower gap before placing.
+    private void OnRotateBaggageCW(InputAction.CallbackContext context) => RotateHeldBaggage(1);
+
+    private void OnRotateBaggageCCW(InputAction.CallbackContext context) => RotateHeldBaggage(-1);
+
+    private void RotateHeldBaggage(int steps)
+    {
+        if (heldPickup == null || heldBaggage == null)
+            return;
+
+        baggageRotationSteps = ((baggageRotationSteps + steps) % 4 + 4) % 4;
+        heldPickup.transform.localRotation = HeldBaggageRotation;
+    }
+
+    private Quaternion HeldBaggageRotation => Quaternion.Euler(0f, baggageRotationSteps * 90f, 0f);
+
+    // The footprint used for grid fit checks and placement - swapped on odd rotation steps
+    // since a 90-degree turn exchanges the item's x/y grid extents.
+    private Vector3Int HeldBaggageFootprint
+    {
+        get
+        {
+            Vector3Int size = heldBaggage.Data.gridSize;
+            return baggageRotationSteps % 2 == 0 ? size : new Vector3Int(size.y, size.x, size.z);
+        }
     }
 
     private void OnDropStarted(InputAction.CallbackContext context)
@@ -394,6 +450,72 @@ public class PlayerController : NetworkBehaviour
         controller.enabled = true;
     }
 
+    // Parks the player in the driver seat and hands input control to the Vehicle, which
+    // binds its own copy of the same actions - disabling this component's map here (rather
+    // than just skipping logic in Update) stops both from firing on the same E/WASD press
+    // at once.
+    //
+    // Parents to the vehicle's own root transform, not the seat child directly - Netcode's
+    // NetworkObject.OnTransformParentChanged requires the *immediate* parent to carry a
+    // NetworkObject component (it does not search up the hierarchy for one), and the seat
+    // is a plain child Transform without its own NetworkObject.
+    public void EnterVehicle(Vehicle vehicle, Transform seat)
+    {
+        if (!IsOwner || drivingVehicle != null || vehicle == null)
+            return;
+
+        drivingVehicle = vehicle;
+        verticalVelocity = Vector3.zero;
+        moveInput = Vector2.zero;
+
+        controller.enabled = false;
+        transform.SetParent(vehicle.transform, true);
+        if (seat != null)
+            transform.SetPositionAndRotation(seat.position, seat.rotation);
+
+        inputActions.Player.Disable();
+
+        // Camera rig stays active (now riding along under the vehicle via the parenting
+        // above) so the driver can still see - only movement/look input is cut, not the
+        // view. The player's own FPS/TPS/LockedTps offsets are tuned for a walking human
+        // and would sit the camera almost inside the bus's hull at the driver seat, so
+        // driving gets its own locked, pulled-back offset instead (restored on exit).
+        if (cameraRigRoot != null)
+            cameraRigRoot.transform.localRotation = Quaternion.identity;
+        if (cameraTransform != null)
+        {
+            cameraTransform.localPosition = vehicleCameraLocalPosition;
+            cameraTransform.localRotation = Quaternion.Euler(vehicleCameraLocalEuler);
+        }
+
+        if (interactionPromptRoot != null)
+            interactionPromptRoot.SetActive(false);
+    }
+
+    public void ExitVehicle(Vector3 exitWorldPosition)
+    {
+        if (!IsOwner || drivingVehicle == null)
+            return;
+
+        drivingVehicle = null;
+
+        transform.SetParent(null, true);
+        transform.position = exitWorldPosition;
+        controller.enabled = true;
+
+        inputActions.Player.Enable();
+
+        // Resync free-look yaw/pitch to the player's actual facing (same reasoning as
+        // OnChangeCameraView's LockedTps->free-look transition) before restoring whichever
+        // camera mode was active before driving, so there's no snap on the first frame out.
+        yaw = transform.eulerAngles.y;
+        pitch = 15f;
+        ApplyCameraMode();
+
+        if (interactionPromptRoot != null)
+            interactionPromptRoot.SetActive(false);
+    }
+
     private void OnMove(InputAction.CallbackContext context)
     {
         moveInput = context.ReadValue<Vector2>();
@@ -463,6 +585,13 @@ public class PlayerController : NetworkBehaviour
     private void Update()
     {
         if (!IsOwner)
+            return;
+
+        // Movement/look/interact input is disabled on this component while driving (see
+        // EnterVehicle), and the vehicle camera offset is applied once on enter rather than
+        // every frame - CharacterController.Move would also throw every frame here anyway
+        // since the controller itself is disabled while parked in the driver seat.
+        if (drivingVehicle != null)
             return;
 
         bool freeLook = cameraMode == CameraMode.Fps || cameraMode == CameraMode.Tps;
@@ -550,7 +679,7 @@ public class PlayerController : NetworkBehaviour
             return;
         }
 
-        Vector3Int itemSize = heldBaggage.Data.gridSize;
+        Vector3Int itemSize = HeldBaggageFootprint;
         Vector3Int column = hitCompartment.WorldToColumnOrigin(hitPoint, itemSize);
         bool valid = hitCompartment.TryGetPlacement(column, itemSize, out Vector3Int origin);
 
@@ -583,10 +712,11 @@ public class PlayerController : NetworkBehaviour
         if (aimedCompartment == null || !aimedPlacementValid)
             return;
 
-        Vector3 worldPosition = aimedCompartment.GridToWorld(aimedOrigin, heldBaggage.Data.gridSize);
-        Quaternion worldRotation = aimedCompartment.transform.rotation;
+        Vector3Int itemSize = HeldBaggageFootprint;
+        Vector3 worldPosition = aimedCompartment.GridToWorld(aimedOrigin, itemSize);
+        Quaternion worldRotation = aimedCompartment.transform.rotation * HeldBaggageRotation;
 
-        aimedCompartment.PlaceHeldInstance(heldBaggage.Data, aimedOrigin, heldPickup.gameObject);
+        aimedCompartment.PlaceHeldInstance(heldBaggage.Data, itemSize, aimedOrigin, heldPickup.gameObject, worldRotation);
         heldPickup.RequestPlace(worldPosition, worldRotation);
 
         NotifyReleasedPickup(heldPickup);
@@ -610,8 +740,14 @@ public class PlayerController : NetworkBehaviour
     {
         Interactable hitInteractable = null;
 
+        // Ignore triggers here - BaggageCompartment's AimCollider is a trigger spanning
+        // the whole grid volume (used only by the placement-preview raycast below, which
+        // opts into triggers explicitly), and with this project's global "Queries Hit
+        // Triggers" setting on, a default raycast would hit that outer trigger shell
+        // before ever reaching a placed bag's own collider behind it - making bags already
+        // sitting in a compartment untargetable for E/R.
         if (cameraTransform != null &&
-            Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, interactRange))
+            Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, interactRange, ~0, QueryTriggerInteraction.Ignore))
         {
             hitInteractable = hitInfo.collider.GetComponentInParent<Interactable>();
         }

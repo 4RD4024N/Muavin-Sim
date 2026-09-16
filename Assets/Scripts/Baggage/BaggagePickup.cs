@@ -10,6 +10,7 @@ public class BaggagePickup : MonoBehaviour
 
     private BaggageCompartment placedCompartment;
     private Vector3Int placedOrigin;
+    private Vector3Int placedGridSize;
 
     public BaggageItemData Data => data;
     public bool IsPlacedInCompartment => placedCompartment != null;
@@ -21,17 +22,19 @@ public class BaggagePickup : MonoBehaviour
 
     // Remembered only so Retrieve (R) can tell the grid its cells are free again - the
     // compartment doesn't track this itself since PickupInteractable, not BaggageCompartment,
-    // is the source of truth for whether the bag is still actually sitting there.
-    public void MarkPlaced(BaggageCompartment compartment, Vector3Int origin)
+    // is the source of truth for whether the bag is still actually sitting there. gridSize is
+    // the footprint actually used at placement (may be rotated 90 degrees from data.gridSize).
+    public void MarkPlaced(BaggageCompartment compartment, Vector3Int origin, Vector3Int gridSize)
     {
         placedCompartment = compartment;
         placedOrigin = origin;
+        placedGridSize = gridSize;
     }
 
     public void MarkRetrieved()
     {
         if (placedCompartment != null)
-            placedCompartment.RemovePlaced(placedOrigin, data, gameObject);
+            placedCompartment.RemovePlaced(placedOrigin, placedGridSize, gameObject);
 
         placedCompartment = null;
     }
