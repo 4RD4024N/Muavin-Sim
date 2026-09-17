@@ -450,10 +450,11 @@ public class PlayerController : NetworkBehaviour
         controller.enabled = true;
     }
 
-    // Parks the player in the driver seat and hands input control to the Vehicle, which
-    // binds its own copy of the same actions - disabling this component's map here (rather
-    // than just skipping logic in Update) stops both from firing on the same E/WASD press
-    // at once.
+    // Parks the player in the driver seat and hands driving input to the Vehicle, which
+    // binds its own copy of Move/Interact - Interact is disabled here so E doesn't fire
+    // both this component's OnInteract and the Vehicle's own exit handler on the same
+    // press. Look stays enabled (and Update() keeps applying free-look every frame while
+    // driving) so the driver can still look around with the mouse.
     //
     // Parents to the vehicle's own root transform, not the seat child directly - Netcode's
     // NetworkObject.OnTransformParentChanged requires the *immediate* parent to carry a
@@ -473,15 +474,16 @@ public class PlayerController : NetworkBehaviour
         if (seat != null)
             transform.SetPositionAndRotation(seat.position, seat.rotation);
 
-        inputActions.Player.Disable();
+        inputActions.Player.Interact.Disable();
 
-        // Camera rig stays active (now riding along under the vehicle via the parenting
-        // above) so the driver can still see - only movement/look input is cut, not the
-        // view. The player's own FPS/TPS/LockedTps offsets are tuned for a walking human
-        // and would sit the camera almost inside the bus's hull at the driver seat, so
-        // driving gets its own locked, pulled-back offset instead (restored on exit).
+        // The player's own FPS/TPS/LockedTps offsets are tuned for a walking human and
+        // would sit the camera almost inside the bus's hull at the driver seat, so driving
+        // gets its own locked, pulled-back base offset instead (restored on exit). Free-look
+        // still rotates cameraRigRoot on top of this base position every frame in Update().
+        yaw = transform.eulerAngles.y;
+        pitch = 15f;
         if (cameraRigRoot != null)
-            cameraRigRoot.transform.localRotation = Quaternion.identity;
+            cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
         if (cameraTransform != null)
         {
             cameraTransform.localPosition = vehicleCameraLocalPosition;
@@ -587,12 +589,19 @@ public class PlayerController : NetworkBehaviour
         if (!IsOwner)
             return;
 
-        // Movement/look/interact input is disabled on this component while driving (see
-        // EnterVehicle), and the vehicle camera offset is applied once on enter rather than
-        // every frame - CharacterController.Move would also throw every frame here anyway
-        // since the controller itself is disabled while parked in the driver seat.
+        // Movement/CharacterController is disabled while driving (the controller itself is
+        // disabled while parked in the driver seat - calling Move on it would throw), but
+        // the driver can still look around freely, same free-look math as Fps/Tps just
+        // applied on top of the vehicle's fixed base camera position instead of walking.
         if (drivingVehicle != null)
+        {
+            yaw += lookInput.x * mouseSensitivity;
+            pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
+
+            if (cameraRigRoot != null)
+                cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
             return;
+        }
 
         bool freeLook = cameraMode == CameraMode.Fps || cameraMode == CameraMode.Tps;
         if (freeLook)

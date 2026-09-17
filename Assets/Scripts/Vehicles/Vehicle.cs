@@ -207,7 +207,7 @@ public class Vehicle : Interactable
         float targetSteerAngle = driveInput.x * maxSteerAngle;
         currentSteerAngle = Mathf.MoveTowards(currentSteerAngle, targetSteerAngle, steerSpeed * Time.fixedDeltaTime);
 
-        Vector3 forward = transform.right; // bus model's local forward is +X (see Bus_Big.glb wheel layout)
+        Vector3 forward = -transform.right; // bus model's visual front faces local -X (wheels spread along X, but the front of the mesh points this way - confirmed by reported forward/back feeling reversed at +X)
         float forwardSpeed = Vector3.Dot(body.linearVelocity, forward);
 
         if (Mathf.Abs(driveInput.y) > 0.01f)
@@ -225,12 +225,20 @@ public class Vehicle : Interactable
 
         // Steering only takes effect while rolling, like a real vehicle - and scales down
         // at speed so it doesn't spin in place at low speed then snap wildly at high speed.
+        //
+        // Rotating around the vehicle's own up axis (not a raw local Y-Euler pre/post-
+        // multiplied onto body.rotation) keeps the turn direction tied to the actual
+        // "forward" vector above instead of Unity's local +Z/+X convention, which doesn't
+        // match this model (its visual front is local -X, not local +Z) and was turning
+        // the bus the wrong way for a given steering input.
         if (Mathf.Abs(forwardSpeed) > 0.1f)
         {
+            // Confirmed backwards in testing after the first sign attempt (A/left steered
+            // right and vice versa) - flipped here rather than re-deriving the geometry
+            // analytically again, since that reasoning was wrong twice already.
             float turnDirection = Mathf.Sign(forwardSpeed);
             float turnRate = (currentSteerAngle / maxSteerAngle) * turnDirection * 40f;
-            Quaternion turnDelta = Quaternion.Euler(0f, turnRate * Time.fixedDeltaTime, 0f);
-            body.MoveRotation(body.rotation * turnDelta);
+            body.MoveRotation(Quaternion.AngleAxis(turnRate * Time.fixedDeltaTime, transform.up) * body.rotation);
         }
 
         UpdateWheelVisuals(forwardSpeed);

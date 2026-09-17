@@ -51,7 +51,7 @@ public class VehicleWheel : MonoBehaviour
     }
 
     // The axle runs sideways across the vehicle - perpendicular to the direction of travel
-    // and to world-up - which in this bus's local space (forward = +X, see Vehicle.cs) is
+    // and to world-up - which in this bus's local space (front faces -X, see Vehicle.cs) is
     // the local Z axis, not X.
     public void Spin(float distanceDelta)
     {
