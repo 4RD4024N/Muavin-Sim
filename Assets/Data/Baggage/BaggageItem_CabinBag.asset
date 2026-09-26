@@ -15,8 +15,11 @@ MonoBehaviour:
   itemName: Kabin Valizi
   gridSize: {x: 4, y: 3, z: 2}
   overflowMargin: 0.05
-  prefabVariants:
-  - {fileID: -3408882630305258154, guid: 9b53476f74e44df4eb26ac878b0ff309, type: 3}
-  - {fileID: 2615888188669313629, guid: 13f8b8414a4fd404e9ea3c7329cba36e, type: 3}
-  - {fileID: 7025581937829602458, guid: 93e78defe0011804c8025cabcfec404b, type: 3}
+  colorVariants:
+  - colorName: Blue
+    prefab: {fileID: -3408882630305258154, guid: 9b53476f74e44df4eb26ac878b0ff309, type: 3}
+  - colorName: Green
+    prefab: {fileID: 2615888188669313629, guid: 13f8b8414a4fd404e9ea3c7329cba36e, type: 3}
+  - colorName: Red
+    prefab: {fileID: 7025581937829602458, guid: 93e78defe0011804c8025cabcfec404b, type: 3}
   weight: 0

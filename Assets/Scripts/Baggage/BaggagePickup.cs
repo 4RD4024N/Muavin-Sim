@@ -7,17 +7,26 @@ using UnityEngine;
 public class BaggagePickup : MonoBehaviour
 {
     [SerializeField] private BaggageItemData data;
+    // 0 = not tied to any passenger's ticket (e.g. the free-standing test pickups near the
+    // compartment) - real 3-digit delivery codes are always >= 100, so 0 is a safe sentinel.
+    [SerializeField] private short deliveryCode;
 
     private BaggageCompartment placedCompartment;
     private Vector3Int placedOrigin;
     private Vector3Int placedGridSize;
 
     public BaggageItemData Data => data;
+    public short DeliveryCode => deliveryCode;
     public bool IsPlacedInCompartment => placedCompartment != null;
 
     public void SetData(BaggageItemData value)
     {
         data = value;
+    }
+
+    public void SetDeliveryCode(short value)
+    {
+        deliveryCode = value;
     }
 
     // Remembered only so Retrieve (R) can tell the grid its cells are free again - the

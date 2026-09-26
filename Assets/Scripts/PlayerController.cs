@@ -97,6 +97,7 @@ public class PlayerController : NetworkBehaviour
     private Vector2 chargeBarRestPosition;
 
     private Vehicle drivingVehicle;
+    private bool uiFocusLocked;
 
     public float MouseSensitivity
     {
@@ -223,6 +224,18 @@ public class PlayerController : NetworkBehaviour
 
     private void OnInteract(InputAction.CallbackContext context)
     {
+        // Holding a coded bag and looking at the passenger it belongs to delivers it
+        // instead of opening their ticket - checked here (not inside
+        // PassengerTicketHolder.Interact) because it depends on what's in the player's
+        // hands, which only PlayerController knows.
+        if (currentInteractable is PassengerTicketHolder ticketHolder &&
+            heldPickup != null && heldBaggage != null && heldBaggage.DeliveryCode != 0 &&
+            ticketHolder.Ticket.FindUndeliveredSlot(heldBaggage.DeliveryCode) >= 0)
+        {
+            heldPickup.RequestDeliver(new NetworkObjectReference(ticketHolder.NetworkObject), heldBaggage.DeliveryCode);
+            return;
+        }
+
         if (currentInteractable != null)
             currentInteractable.Interact(gameObject);
         else if (heldPickup != null)
@@ -518,6 +531,24 @@ public class PlayerController : NetworkBehaviour
             interactionPromptRoot.SetActive(false);
     }
 
+    // Used by full-screen UI (TicketMenu) that wants the mouse to only drive the on-screen
+    // panel instead of also spinning the player's camera underneath it - lighter than
+    // EnterVehicle/ExitVehicle's full state swap since nothing about the player's position
+    // or camera mode needs to change, just movement/look input needs to stop for a moment.
+    public void SetUiFocusLocked(bool locked)
+    {
+        if (!IsOwner || uiFocusLocked == locked)
+            return;
+
+        uiFocusLocked = locked;
+        moveInput = Vector2.zero;
+
+        if (locked)
+            inputActions.Player.Disable();
+        else
+            inputActions.Player.Enable();
+    }
+
     private void OnMove(InputAction.CallbackContext context)
     {
         moveInput = context.ReadValue<Vector2>();
@@ -587,6 +618,13 @@ public class PlayerController : NetworkBehaviour
     private void Update()
     {
         if (!IsOwner)
+            return;
+
+        // A full-screen UI (TicketMenu) wants exclusive use of the mouse - freeze
+        // completely rather than falling through to the movement/look code below, which
+        // would otherwise keep reading whatever moveInput/lookInput was captured right
+        // before the input map got disabled.
+        if (uiFocusLocked)
             return;
 
         // Movement/CharacterController is disabled while driving (the controller itself is

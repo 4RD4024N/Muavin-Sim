@@ -48,6 +48,12 @@ public class PickupInteractable : Interactable
     {
         holderClientId.OnValueChanged -= HandleHolderChanged;
         isPlaced.OnValueChanged -= HandlePlacedChanged;
+
+        // A successful delivery (RequestDeliverServerRpc) despawns this object while it's
+        // still held - without this, the holder's PlayerController.heldPickup/heldBaggage
+        // would keep pointing at a now-destroyed object instead of clearing back to "empty
+        // hands".
+        NotifyLocalPlayerReleased();
     }
 
     protected override void OnOwnershipChanged(ulong previous, ulong current)
@@ -94,6 +100,15 @@ public class PickupInteractable : Interactable
     public void RequestRetrieve()
     {
         RequestRetrieveServerRpc();
+    }
+
+    // Delivering a bag to its passenger: the server (not the client) checks the code
+    // against the target's ticket before doing anything, since a client claiming "this
+    // delivery succeeded" can't be trusted - only once PassengerTicketHolder.TryDeliverBag
+    // actually flips a ticket slot does the bag get despawned.
+    public void RequestDeliver(NetworkObjectReference targetNpc, short deliveryCode)
+    {
+        RequestDeliverServerRpc(targetNpc, deliveryCode);
     }
 
     [Rpc(SendTo.Server)]
@@ -176,6 +191,26 @@ public class PickupInteractable : Interactable
         isPlaced.Value = false;
         NetworkObject.ChangeOwnership(requesterId);
         holderClientId.Value = requesterId;
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestDeliverServerRpc(NetworkObjectReference targetNpc, short deliveryCode, RpcParams rpcParams = default)
+    {
+        if (holderClientId.Value != rpcParams.Receive.SenderClientId)
+            return;
+
+        if (!targetNpc.TryGet(out NetworkObject npcObject))
+            return;
+
+        PassengerTicketHolder ticketHolder = npcObject.GetComponent<PassengerTicketHolder>();
+        if (ticketHolder == null || !ticketHolder.TryDeliverBag(deliveryCode))
+            return;
+
+        // false = deactivate rather than Destroy() the GameObject. This bag was pre-placed
+        // in the scene (an in-scene NetworkObject, not runtime-spawned), and Netcode warns
+        // against destroying those - Despawn(false) is its recommended way to make one
+        // disappear for good without the "unexpected behavior" that destroying risks.
+        NetworkObject.Despawn(false);
     }
 
     private void HandleHolderChanged(ulong previous, ulong current)

@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using Unity.Netcode;
@@ -47,7 +48,9 @@ public static class PlayerSceneSetup
         DestroyIfExists("Main Camera");
 
         SetupInteractables();
-        SetupBusModel();
+        Transform busBoardingPoint = SetupBusModel();
+        var (smallBag, cabinBag, largeBag) = BaggageSceneSetup.SetupBaggageCompartmentAndData();
+        SetupNpcFollowers(busBoardingPoint, smallBag, cabinBag, largeBag);
 
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
@@ -56,6 +59,7 @@ public static class PlayerSceneSetup
         SetupEventSystem();
         SetupSettingsMenu();
         SetupSkillTreeMenu();
+        SetupTicketMenu();
         SetupMultiplayerMenu();
 
         EditorSceneManager.MarkSceneDirty(scene);
@@ -217,6 +221,117 @@ public static class PlayerSceneSetup
         Object.DestroyImmediate(segment.GetComponent<CapsuleCollider>());
 
         return pivotObj.transform;
+    }
+
+    // Three static, pre-placed NetworkObjects (same pattern as SetupInteractables/
+    // SetupBusModel - not spawned from a prefab at runtime) so every client sees them in
+    // the same starting spots. Each one reuses BuildHumanoidVisual/HumanoidLimbAnimator for
+    // the same low-poly walk-cycle look as the player, and NpcFollower drives them toward
+    // whichever connected player is nearest, server-authoritative - until all their ticket's
+    // bags are delivered, at which point it walks to busBoardingPoint and despawns instead
+    // (real boarding isn't implemented yet).
+    //
+    // Ticket generation lives here (not BaggageSceneSetup) because it needs to assign each
+    // slot to a specific passenger; the resulting (size, color, code) list per passenger is
+    // then handed to BaggageSceneSetup.SpawnPassengerBags so the physical bags in the
+    // baggage area carry the exact same codes.
+    private static void SetupNpcFollowers(Transform busBoardingPoint, BaggageItemData smallBag, BaggageItemData cabinBag, BaggageItemData largeBag)
+    {
+        DestroyIfExists("NpcFollowers");
+
+        GameObject root = new GameObject("NpcFollowers");
+        Vector3[] positions =
+        {
+            new Vector3(10f, 1f, 10f),
+            new Vector3(-10f, 1f, 10f),
+            new Vector3(10f, 1f, -10f),
+        };
+        string[] passengerNames = { "Yolcu 1", "Yolcu 2", "Yolcu 3" };
+        BaggageItemData[] sizeTiers = { smallBag, cabinBag, largeBag };
+
+        var allBags = new List<(BaggageItemData size, byte colorIndex, short code)>();
+        var usedCodes = new HashSet<short>();
+
+        for (int i = 0; i < positions.Length; i++)
+        {
+            PassengerTicket ticket = GenerateTicket(sizeTiers, usedCodes);
+            SetupNpcFollower(root.transform, $"NpcFollower_{i}", positions[i], passengerNames[i], ticket, busBoardingPoint);
+
+            for (int slot = 0; slot < ticket.bagCount; slot++)
+                allBags.Add((sizeTiers[(int)ticket.GetSize(slot)], ticket.GetColorIndex(slot), ticket.GetCode(slot)));
+        }
+
+        BaggageSceneSetup.SpawnPassengerBags(allBags);
+    }
+
+    // 3-digit codes (100-999) unique across all 3 passengers' bags combined, so a delivered
+    // bag's code can never accidentally match a different passenger's still-open slot.
+    private static PassengerTicket GenerateTicket(BaggageItemData[] sizeTiers, HashSet<short> usedCodes)
+    {
+        var ticket = new PassengerTicket
+        {
+            bagCount = (byte)Random.Range(1, 4),
+        };
+
+        for (int slot = 0; slot < ticket.bagCount; slot++)
+        {
+            var size = (BaggageSizeCategory)Random.Range(0, sizeTiers.Length);
+            var color = (byte)Random.Range(0, 3);
+
+            short code;
+            do
+            {
+                code = (short)Random.Range(100, 1000);
+            } while (!usedCodes.Add(code));
+
+            switch (slot)
+            {
+                case 0: ticket.size0 = size; ticket.color0 = color; ticket.code0 = code; break;
+                case 1: ticket.size1 = size; ticket.color1 = color; ticket.code1 = code; break;
+                default: ticket.size2 = size; ticket.color2 = color; ticket.code2 = code; break;
+            }
+        }
+
+        return ticket;
+    }
+
+    private static void SetupNpcFollower(Transform parent, string name, Vector3 position, string passengerName, PassengerTicket ticket, Transform busBoardingPoint)
+    {
+        GameObject npc = new GameObject(name);
+        npc.transform.SetParent(parent, false);
+        npc.transform.position = position;
+
+        CharacterController controller = npc.AddComponent<CharacterController>();
+        controller.center = new Vector3(0f, 1f, 0f);
+        controller.height = 2f;
+        controller.radius = 0.5f;
+
+        GameObject humanoidRoot = BuildHumanoidVisual(npc.transform,
+            out Transform leftShoulder, out Transform rightShoulder,
+            out Transform leftHip, out Transform rightHip);
+
+        HumanoidLimbAnimator limbAnimator = humanoidRoot.AddComponent<HumanoidLimbAnimator>();
+        var animatorType = typeof(HumanoidLimbAnimator);
+        animatorType.GetField("movementRoot", PrivateInstance)?.SetValue(limbAnimator, npc.transform);
+        animatorType.GetField("leftShoulder", PrivateInstance)?.SetValue(limbAnimator, leftShoulder);
+        animatorType.GetField("rightShoulder", PrivateInstance)?.SetValue(limbAnimator, rightShoulder);
+        animatorType.GetField("leftHip", PrivateInstance)?.SetValue(limbAnimator, leftHip);
+        animatorType.GetField("rightHip", PrivateInstance)?.SetValue(limbAnimator, rightHip);
+
+        npc.AddComponent<NetworkObject>();
+
+        // Server-authoritative (no owner needed - see NpcFollower), unlike the player's
+        // own Owner-authority NetworkTransform.
+        NetworkTransform netTransform = npc.AddComponent<NetworkTransform>();
+        netTransform.AuthorityMode = NetworkTransform.AuthorityModes.Server;
+
+        NpcFollower follower = npc.AddComponent<NpcFollower>();
+        typeof(NpcFollower).GetField("boardingPoint", PrivateInstance)?.SetValue(follower, busBoardingPoint);
+
+        PassengerTicketHolder ticketHolder = npc.AddComponent<PassengerTicketHolder>();
+        typeof(PassengerTicketHolder).GetField("passengerName", PrivateInstance)?.SetValue(ticketHolder, passengerName);
+        typeof(PassengerTicketHolder).GetField("initialTicket", PrivateInstance)?.SetValue(ticketHolder, ticket);
+        SetPrompt(ticketHolder, "Press E to view ticket");
     }
 
     private static GameObject SetupInteractionPromptUI(Transform parent, out Text promptText)
@@ -382,7 +497,9 @@ public static class PlayerSceneSetup
         "Whell_Rear_Left", "Whell_Rear.Right",
     };
 
-    private static void SetupBusModel()
+    // Returns the passenger boarding point (near Stairs) so SetupNpcFollowers can send
+    // fully-delivered passengers there to board - null if the bus model wasn't found.
+    private static Transform SetupBusModel()
     {
         DestroyIfExists("Bus");
 
@@ -390,7 +507,7 @@ public static class PlayerSceneSetup
         if (busAsset == null)
         {
             Debug.LogWarning("Bus model not found at Assets/Models/busses/Bus_Big.glb - skipping placement.");
-            return;
+            return null;
         }
 
         GameObject bus = (GameObject)PrefabUtility.InstantiatePrefab(busAsset);
@@ -506,6 +623,24 @@ public static class PlayerSceneSetup
         typeof(Vehicle).GetField("exitPoint", PrivateInstance)?.SetValue(vehicle, exitPointObj.transform);
         typeof(Vehicle).GetField("steerableWheels", PrivateInstance)?.SetValue(vehicle, steerableWheels.ToArray());
         typeof(Vehicle).GetField("allWheels", PrivateInstance)?.SetValue(vehicle, allWheels.ToArray());
+
+        // Boarding passengers walk to the stairs/door area, not the driver seat - falls back
+        // to a point just outside the hull on the opposite side from the driver seat if the
+        // model has no Stairs node.
+        GameObject boardingPointObj = new GameObject("PassengerBoardingPoint");
+        boardingPointObj.transform.SetParent(bus.transform, false);
+        Transform stairs = bus.transform.Find("Stairs");
+        if (stairs != null)
+        {
+            boardingPointObj.transform.position = stairs.position;
+        }
+        else
+        {
+            Vector3 fallbackWorld = hullBounds.center + new Vector3(-hullBounds.extents.x * 0.5f, 0f, hullBounds.extents.z + 1f);
+            boardingPointObj.transform.position = fallbackWorld;
+        }
+
+        return boardingPointObj.transform;
     }
 
     private static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
@@ -645,6 +780,71 @@ public static class PlayerSceneSetup
         menuType.GetField("fpsText", PrivateInstance)?.SetValue(menu, fpsText);
         menuType.GetField("positionText", PrivateInstance)?.SetValue(menu, positionText);
         menuType.GetField("resetPositionButton", PrivateInstance)?.SetValue(menu, resetPositionButton);
+        menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
+    }
+
+    // Ticket overlay: opened by PassengerTicketHolder.Interact() (E on an NPC), not a
+    // global hotkey like Settings/SkillTree - same backdrop/panel chrome, just triggered
+    // from TicketMenu.ShowFor() instead of an Update() key check.
+    private static void SetupTicketMenu()
+    {
+        DestroyIfExists("TicketCanvas");
+
+        GameObject canvasObj = new GameObject("TicketCanvas");
+        Canvas canvas = canvasObj.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 10;
+        canvasObj.AddComponent<CanvasScaler>();
+        canvasObj.AddComponent<GraphicRaycaster>();
+
+        GameObject backdrop = new GameObject("Backdrop", typeof(RectTransform), typeof(Image));
+        backdrop.transform.SetParent(canvasObj.transform, false);
+        RectTransform backdropRect = backdrop.GetComponent<RectTransform>();
+        backdropRect.anchorMin = Vector2.zero;
+        backdropRect.anchorMax = Vector2.one;
+        backdropRect.sizeDelta = Vector2.zero;
+        backdrop.GetComponent<Image>().color = UiTheme.BackgroundDim;
+
+        GameObject panel = new GameObject("Panel", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(backdrop.transform, false);
+        RectTransform panelRect = panel.GetComponent<RectTransform>();
+        panelRect.anchorMin = new Vector2(0.5f, 0.5f);
+        panelRect.anchorMax = new Vector2(0.5f, 0.5f);
+        panelRect.sizeDelta = new Vector2(420f, 360f);
+        UiTheme.ApplyPanelStyle(panel.GetComponent<Image>(), UiTheme.Background);
+
+        VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(20, 20, 20, 20);
+        layout.spacing = 10f;
+        layout.childAlignment = TextAnchor.UpperCenter;
+        layout.childForceExpandHeight = false;
+        layout.childForceExpandWidth = true;
+        layout.childControlHeight = false;
+        layout.childControlWidth = true;
+
+        Text titleText = CreateLabel(panel.transform, "Yolcu - Uçak Bileti", 24, FontStyle.Bold);
+
+        GameObject bodyObj = new GameObject("BodyText", typeof(RectTransform));
+        bodyObj.transform.SetParent(panel.transform, false);
+        LayoutElement bodyLayout = bodyObj.AddComponent<LayoutElement>();
+        bodyLayout.preferredHeight = 220f;
+        Text bodyText = bodyObj.AddComponent<Text>();
+        bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        bodyText.fontSize = 18;
+        bodyText.alignment = TextAnchor.UpperLeft;
+        bodyText.color = UiTheme.TextPrimary;
+        bodyText.text = string.Empty;
+
+        Button closeButton = CreateButton(panel.transform, "Kapat");
+
+        canvasObj.SetActive(true);
+        backdrop.SetActive(false);
+
+        TicketMenu menu = canvasObj.AddComponent<TicketMenu>();
+        var menuType = typeof(TicketMenu);
+        menuType.GetField("panelRoot", PrivateInstance)?.SetValue(menu, backdrop);
+        menuType.GetField("titleText", PrivateInstance)?.SetValue(menu, titleText);
+        menuType.GetField("bodyText", PrivateInstance)?.SetValue(menu, bodyText);
         menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
     }
 
@@ -806,7 +1006,7 @@ public static class PlayerSceneSetup
         backdropRect.anchorMin = Vector2.zero;
         backdropRect.anchorMax = Vector2.one;
         backdropRect.sizeDelta = Vector2.zero;
-        backdrop.GetComponent<Image>().color = new Color(0.05f, 0.05f, 0.07f, 0.95f);
+        backdrop.GetComponent<Image>().color = UiTheme.BackgroundDim;
 
         RoomDiscoveryClient discoveryClient = backdrop.AddComponent<RoomDiscoveryClient>();
 
@@ -816,7 +1016,7 @@ public static class PlayerSceneSetup
         browseRect.anchorMin = new Vector2(0.5f, 0.5f);
         browseRect.anchorMax = new Vector2(0.5f, 0.5f);
         browseRect.sizeDelta = new Vector2(460f, 480f);
-        browsePanel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
+        UiTheme.ApplyPanelStyle(browsePanel.GetComponent<Image>(), UiTheme.Background);
 
         VerticalLayoutGroup browseLayout = browsePanel.AddComponent<VerticalLayoutGroup>();
         browseLayout.padding = new RectOffset(20, 20, 20, 20);
@@ -834,7 +1034,7 @@ public static class PlayerSceneSetup
         scrollViewObj.transform.SetParent(browsePanel.transform, false);
         LayoutElement scrollLayoutElement = scrollViewObj.AddComponent<LayoutElement>();
         scrollLayoutElement.preferredHeight = 300f;
-        scrollViewObj.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.25f);
+        UiTheme.ApplyFieldStyle(scrollViewObj.GetComponent<Image>(), UiTheme.BackgroundDim);
 
         GameObject viewport = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(Mask));
         viewport.transform.SetParent(scrollViewObj.transform, false);
@@ -888,7 +1088,7 @@ public static class PlayerSceneSetup
         createRect.anchorMin = new Vector2(0.5f, 0.5f);
         createRect.anchorMax = new Vector2(0.5f, 0.5f);
         createRect.sizeDelta = new Vector2(420f, 400f);
-        createPanel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
+        UiTheme.ApplyPanelStyle(createPanel.GetComponent<Image>(), UiTheme.Background);
 
         VerticalLayoutGroup createLayout = createPanel.AddComponent<VerticalLayoutGroup>();
         createLayout.padding = new RectOffset(20, 20, 20, 20);
@@ -915,7 +1115,7 @@ public static class PlayerSceneSetup
         promptRect.anchorMin = new Vector2(0.5f, 0.5f);
         promptRect.anchorMax = new Vector2(0.5f, 0.5f);
         promptRect.sizeDelta = new Vector2(360f, 220f);
-        passwordPromptPanel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
+        UiTheme.ApplyPanelStyle(passwordPromptPanel.GetComponent<Image>(), UiTheme.Background);
 
         VerticalLayoutGroup promptLayout = passwordPromptPanel.AddComponent<VerticalLayoutGroup>();
         promptLayout.padding = new RectOffset(20, 20, 20, 20);
@@ -959,8 +1159,8 @@ public static class PlayerSceneSetup
         fieldObj.transform.SetParent(parent, false);
 
         LayoutElement layoutElement = fieldObj.AddComponent<LayoutElement>();
-        layoutElement.preferredHeight = 32f;
-        fieldObj.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.15f);
+        layoutElement.preferredHeight = 36f;
+        UiTheme.ApplyFieldStyle(fieldObj.GetComponent<Image>(), UiTheme.SurfaceRaised);
 
         GameObject textArea = new GameObject("Text", typeof(RectTransform));
         textArea.transform.SetParent(fieldObj.transform, false);
@@ -974,7 +1174,7 @@ public static class PlayerSceneSetup
         text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         text.fontSize = 16;
         text.alignment = TextAnchor.MiddleLeft;
-        text.color = Color.white;
+        text.color = UiTheme.TextPrimary;
 
         GameObject placeholderObj = new GameObject("Placeholder", typeof(RectTransform));
         placeholderObj.transform.SetParent(fieldObj.transform, false);
@@ -989,7 +1189,7 @@ public static class PlayerSceneSetup
         placeholderText.fontSize = 16;
         placeholderText.fontStyle = FontStyle.Italic;
         placeholderText.alignment = TextAnchor.MiddleLeft;
-        placeholderText.color = new Color(1f, 1f, 1f, 0.5f);
+        placeholderText.color = UiTheme.TextMuted;
         placeholderText.text = placeholder;
 
         InputField inputField = fieldObj.AddComponent<InputField>();
@@ -1017,7 +1217,7 @@ public static class PlayerSceneSetup
         bgRect.anchorMax = new Vector2(0f, 0.5f);
         bgRect.anchoredPosition = new Vector2(12f, 0f);
         bgRect.sizeDelta = new Vector2(20f, 20f);
-        background.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.2f);
+        UiTheme.ApplyFieldStyle(background.GetComponent<Image>(), UiTheme.SurfaceRaised);
 
         GameObject checkmark = new GameObject("Checkmark", typeof(RectTransform), typeof(Image));
         checkmark.transform.SetParent(background.transform, false);
@@ -1026,7 +1226,7 @@ public static class PlayerSceneSetup
         checkRect.anchorMax = Vector2.one;
         checkRect.offsetMin = new Vector2(3f, 3f);
         checkRect.offsetMax = new Vector2(-3f, -3f);
-        checkmark.GetComponent<Image>().color = new Color(0.3f, 0.8f, 0.4f, 1f);
+        UiTheme.ApplyFieldStyle(checkmark.GetComponent<Image>(), UiTheme.Accent);
 
         GameObject labelObj = new GameObject("Label", typeof(RectTransform));
         labelObj.transform.SetParent(toggleObj.transform, false);
@@ -1040,7 +1240,7 @@ public static class PlayerSceneSetup
         labelText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         labelText.fontSize = 16;
         labelText.alignment = TextAnchor.MiddleLeft;
-        labelText.color = Color.white;
+        labelText.color = UiTheme.TextPrimary;
         labelText.text = label;
 
         Toggle toggle = toggleObj.AddComponent<Toggle>();
@@ -1064,7 +1264,10 @@ public static class PlayerSceneSetup
         text.fontSize = fontSize;
         text.fontStyle = style;
         text.alignment = TextAnchor.MiddleCenter;
-        text.color = Color.white;
+        // Bold labels are headers/titles; non-bold ones are secondary info (status lines,
+        // field captions) - dimming only the latter keeps a clear visual hierarchy without
+        // needing every call site to specify its own color.
+        text.color = style == FontStyle.Bold ? UiTheme.TextPrimary : UiTheme.TextMuted;
         text.text = content;
 
         return text;
@@ -1134,11 +1337,11 @@ public static class PlayerSceneSetup
         buttonObj.transform.SetParent(parent, false);
 
         LayoutElement layoutElement = buttonObj.AddComponent<LayoutElement>();
-        layoutElement.preferredHeight = 36f;
-        buttonObj.GetComponent<Image>().color = new Color(0.25f, 0.25f, 0.3f, 1f);
+        layoutElement.preferredHeight = 40f;
 
         Button button = buttonObj.AddComponent<Button>();
         button.targetGraphic = buttonObj.GetComponent<Image>();
+        UiTheme.ApplyButtonStyle(button, buttonObj.GetComponent<Image>());
 
         GameObject textObj = new GameObject("Text", typeof(RectTransform));
         textObj.transform.SetParent(buttonObj.transform, false);
@@ -1150,6 +1353,7 @@ public static class PlayerSceneSetup
         Text text = textObj.AddComponent<Text>();
         text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         text.fontSize = 16;
+        text.fontStyle = FontStyle.Bold;
         text.alignment = TextAnchor.MiddleCenter;
         text.color = Color.white;
         text.text = label;

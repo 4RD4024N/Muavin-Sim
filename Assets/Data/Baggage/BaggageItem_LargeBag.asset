@@ -15,8 +15,11 @@ MonoBehaviour:
   itemName: "B\xFCy\xFCk Valiz"
   gridSize: {x: 5, y: 4, z: 2}
   overflowMargin: 0.05
-  prefabVariants:
-  - {fileID: 8771091787928289351, guid: 0afb3042dc718824fa1de3b123f70ebd, type: 3}
-  - {fileID: 8771091787928289351, guid: 04f6763e93f472441bd3718f844c043c, type: 3}
-  - {fileID: 8771091787928289351, guid: 7f364cde87970d945b089669902df175, type: 3}
+  colorVariants:
+  - colorName: Blue
+    prefab: {fileID: 8771091787928289351, guid: 0afb3042dc718824fa1de3b123f70ebd, type: 3}
+  - colorName: Green
+    prefab: {fileID: 8771091787928289351, guid: 04f6763e93f472441bd3718f844c043c, type: 3}
+  - colorName: Red
+    prefab: {fileID: 8771091787928289351, guid: 7f364cde87970d945b089669902df175, type: 3}
   weight: 0

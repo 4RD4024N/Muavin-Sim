@@ -15,8 +15,11 @@ MonoBehaviour:
   itemName: "S\u0131rt \xC7antas\u0131"
   gridSize: {x: 3, y: 2, z: 1}
   overflowMargin: 0.05
-  prefabVariants:
-  - {fileID: 8771091787928289351, guid: cbb5c35550b304a4facfe10d41a0a75a, type: 3}
-  - {fileID: 8771091787928289351, guid: 6d108179df2cc1641b009b6ffab0422a, type: 3}
-  - {fileID: 8771091787928289351, guid: 3b8ef9c938a36b04691d973242d38d28, type: 3}
+  colorVariants:
+  - colorName: Blue
+    prefab: {fileID: 8771091787928289351, guid: cbb5c35550b304a4facfe10d41a0a75a, type: 3}
+  - colorName: Green
+    prefab: {fileID: 8771091787928289351, guid: 6d108179df2cc1641b009b6ffab0422a, type: 3}
+  - colorName: Red
+    prefab: {fileID: 8771091787928289351, guid: 3b8ef9c938a36b04691d973242d38d28, type: 3}
   weight: 0

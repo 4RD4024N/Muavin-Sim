@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using System.Reflection;
 using Unity.Netcode;
 using Unity.Netcode.Components;
@@ -8,14 +9,20 @@ using UnityEngine.SceneManagement;
 
 // One-shot editor tool (Tools > Set Up Baggage Test Compartment) that creates the
 // BaggageItemData/BusCompartmentData test assets from the Medium/Large bag models under
-// Assets/Models/bags, drops an open-air BaggageCompartment grid next to the bus, and scatters
-// pickable bag instances in front of it so E-to-pickup / left-click-to-place can be tested
-// without real NPC boarding logic yet.
+// Assets/Models/bags, drops an open-air BaggageCompartment grid next to the bus, and spawns
+// one coded BaggagePickup per ticket slot for each of the 3 passengers (see
+// PlayerSceneSetup.SetupNpcFollowers, which generates the tickets and calls back into
+// SpawnPassengerBags here) so every physical bag in the baggage area matches a real
+// passenger's ticket instead of being an arbitrary test scatter.
 public static class BaggageSceneSetup
 {
     private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
     private const string DataFolder = "Assets/Data/Baggage";
     private const string ScenePath = "Assets/Scenes/SampleScene.unity";
+
+    // Baggage area position - shared with PlayerSceneSetup so it can lay out passenger bags
+    // in the same spot without needing to find the BaggageCompartment GameObject at runtime.
+    public static readonly Vector3 CompartmentPosition = new Vector3(12f, 0f, 0f);
 
     [MenuItem("Tools/Set Up Baggage Test Compartment")]
     public static void SetupBaggageTestCompartment()
@@ -24,6 +31,24 @@ public static class BaggageSceneSetup
         if (scene.path != ScenePath)
             scene = EditorSceneManager.OpenScene(ScenePath, OpenSceneMode.Single);
 
+        SetupBaggageCompartmentAndData();
+
+        EditorSceneManager.MarkSceneDirty(scene);
+        bool saved = EditorSceneManager.SaveScene(scene, ScenePath);
+        AssetDatabase.SaveAssets();
+
+        if (!saved)
+            Debug.LogError("Scene save failed.");
+
+        Debug.Log("Baggage test compartment setup complete.");
+    }
+
+    // Callable from PlayerSceneSetup so a single "Set Up Multiplayer Foundation" run builds
+    // the compartment/data assets too, without requiring the two menu commands to be run in
+    // a specific order by hand. Returns the 3 size tiers so SetupNpcFollowers can build
+    // matching tickets from them.
+    public static (BaggageItemData small, BaggageItemData cabin, BaggageItemData large) SetupBaggageCompartmentAndData()
+    {
         BaggageItemData smallBag = CreateItemData(
             "BaggageItem_SmallBag",
             "Sırt Çantası",
@@ -68,46 +93,35 @@ public static class BaggageSceneSetup
         // Off to the side of the bus (bus at z=-14, ~12m long/3m wide) and clear of spawn
         // points (+-6, 1, 0) / (0, 1, +-6) and the interactable props near the origin, so
         // it's an open-air test rig rather than sitting inside the bus model.
-        compartmentObj.transform.position = new Vector3(12f, 0f, 0f);
+        compartmentObj.transform.position = CompartmentPosition;
 
         BaggageCompartment compartment = compartmentObj.AddComponent<BaggageCompartment>();
         typeof(BaggageCompartment).GetField("compartmentData", PrivateInstance)?.SetValue(compartment, compartmentData);
 
-        SetupPickableBags(smallBag, cabinBag, largeBag, compartmentObj.transform.position);
-
-        EditorSceneManager.MarkSceneDirty(scene);
-        bool saved = EditorSceneManager.SaveScene(scene, ScenePath);
-        AssetDatabase.SaveAssets();
-
-        if (!saved)
-            Debug.LogError("Scene save failed.");
-
-        Debug.Log("Baggage test compartment setup complete.");
+        return (smallBag, cabinBag, largeBag);
     }
 
-    // Laid out in rows a few meters in front of the grid (toward the spawn area) so the
-    // player can walk up, look at one, press E to pick it up, then look at the grid and
-    // left-click to place it - same PickupInteractable flow as the crate/ball test props.
-    // Three of each size (9 total, up from 4) gives enough bags in play to actually see
-    // stacking/support behavior fill up a chunk of the bigger test grid.
-    private static void SetupPickableBags(BaggageItemData smallBag, BaggageItemData cabinBag, BaggageItemData largeBag, Vector3 compartmentPosition)
+    // One coded BaggagePickup per (passengerIndex, slotIndex, size, colorIndex, code) tuple,
+    // laid out in a grid in front of the compartment - called by
+    // PlayerSceneSetup.SetupNpcFollowers once it has generated each passenger's ticket, so
+    // the code baked into each physical bag always matches a real ticket slot.
+    public static void SpawnPassengerBags(IReadOnlyList<(BaggageItemData size, byte colorIndex, short code)> bags)
     {
         DestroyIfExists("BaggagePickups");
         GameObject root = new GameObject("BaggagePickups");
 
-        BaggageItemData[] rows = { smallBag, cabinBag, largeBag };
-        float[] rowZ = { 2f, 3f, 4f };
         const int perRow = 3;
         const float spacing = 1f;
+        const float rowSpacing = 1f;
 
-        for (int row = 0; row < rows.Length; row++)
+        for (int i = 0; i < bags.Count; i++)
         {
-            for (int i = 0; i < perRow; i++)
-            {
-                float x = (i - (perRow - 1) / 2f) * spacing;
-                Vector3 position = compartmentPosition + new Vector3(x, 0.3f, rowZ[row]);
-                SpawnBagPickup(root.transform, rows[row], position);
-            }
+            int row = i / perRow;
+            int col = i % perRow;
+            float x = (col - (perRow - 1) / 2f) * spacing;
+            float z = 2f + row * rowSpacing;
+            Vector3 position = CompartmentPosition + new Vector3(x, 0.3f, z);
+            SpawnBagPickup(root.transform, bags[i].size, bags[i].colorIndex, bags[i].code, position);
         }
     }
 
@@ -119,20 +133,20 @@ public static class BaggageSceneSetup
     // origin match the mesh's visual center, so everything downstream (holding, colliders,
     // grid placement) can treat the wrapper's transform as if it were a normal, well-behaved
     // pivot at the object's middle.
-    private static void SpawnBagPickup(Transform parent, BaggageItemData data, Vector3 position)
+    private static void SpawnBagPickup(Transform parent, BaggageItemData data, byte colorIndex, short deliveryCode, Vector3 position)
     {
-        if (data.prefabVariants == null || data.prefabVariants.Length == 0 || data.prefabVariants[0] == null)
+        if (data.colorVariants == null || colorIndex >= data.colorVariants.Length || data.colorVariants[colorIndex].prefab == null)
         {
-            Debug.LogWarning($"Skipping pickup spawn for {data.itemName} - no prefab variant available.");
+            Debug.LogWarning($"Skipping pickup spawn for {data.itemName} - no prefab for color index {colorIndex}.");
             return;
         }
 
-        GameObject model = data.prefabVariants[Random.Range(0, data.prefabVariants.Length)];
+        GameObject model = data.colorVariants[colorIndex].prefab;
         GameObject modelInstance = (GameObject)PrefabUtility.InstantiatePrefab(model);
         Vector3 localCenter = CalculateLocalBoundsCenter(modelInstance);
         Vector3 localSize = CalculateLocalSize(modelInstance);
 
-        GameObject wrapper = new GameObject($"Pickup_{data.itemName}");
+        GameObject wrapper = new GameObject($"Pickup_{data.itemName}_{deliveryCode}");
         wrapper.transform.SetParent(parent, false);
         wrapper.transform.position = position;
 
@@ -153,10 +167,11 @@ public static class BaggageSceneSetup
         body.mass = Mathf.Max(1f, data.weight);
 
         PickupInteractable pickup = wrapper.AddComponent<PickupInteractable>();
-        typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(pickup, "Press E to pick up");
+        typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(pickup, $"Press E to pick up (Kod: {deliveryCode})");
 
         BaggagePickup baggagePickup = wrapper.AddComponent<BaggagePickup>();
         baggagePickup.SetData(data);
+        baggagePickup.SetDeliveryCode(deliveryCode);
     }
 
     // Imported glTF roots have no collider of their own (same situation the bus model
@@ -219,18 +234,41 @@ public static class BaggageSceneSetup
         data.overflowMargin = 0.05f;
         data.weight = 0f;
 
-        var variants = new GameObject[modelPaths.Length];
+        var variants = new BaggageColorVariant[modelPaths.Length];
         for (int i = 0; i < modelPaths.Length; i++)
         {
             GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(modelPaths[i]);
             if (model == null)
                 Debug.LogWarning($"Bag model not found at {modelPaths[i]} - leaving that variant slot empty.");
-            variants[i] = model;
+
+            variants[i] = new BaggageColorVariant
+            {
+                colorName = ColorNameFromModelPath(modelPaths[i]),
+                prefab = model,
+            };
         }
-        data.prefabVariants = variants;
+        data.colorVariants = variants;
 
         EditorUtility.SetDirty(data);
         return data;
+    }
+
+    // Model filenames follow Bag_<Size><Color>.glb (e.g. Bag_SmallBlue.glb) - checking
+    // which known color name the filename ends with is more robust than assuming a fixed
+    // array position always means the same color across every size's file list.
+    private static readonly string[] KnownBagColors = { "Blue", "Green", "Red" };
+
+    private static string ColorNameFromModelPath(string modelPath)
+    {
+        string fileName = System.IO.Path.GetFileNameWithoutExtension(modelPath);
+        foreach (string color in KnownBagColors)
+        {
+            if (fileName.EndsWith(color, System.StringComparison.OrdinalIgnoreCase))
+                return color;
+        }
+
+        Debug.LogWarning($"Could not determine bag color from '{modelPath}' - defaulting to 'Unknown'.");
+        return "Unknown";
     }
 
     private static BusCompartmentData CreateCompartmentData(string assetName, string busModelName, Vector3Int gridSize, float cellWorldSize)

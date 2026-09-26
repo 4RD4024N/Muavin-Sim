@@ -196,7 +196,7 @@ public class MultiplayerMenu : MonoBehaviour
     {
         GameObject row = new GameObject(room.Name + "Row", typeof(RectTransform), typeof(Image));
         row.transform.SetParent(roomListContent, false);
-        row.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.06f);
+        UiTheme.ApplyFieldStyle(row.GetComponent<Image>(), UiTheme.SurfaceRaised);
 
         LayoutElement rowLayout = row.AddComponent<LayoutElement>();
         rowLayout.preferredHeight = 36f;
@@ -324,7 +324,7 @@ public class MultiplayerMenu : MonoBehaviour
         text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         text.fontSize = 14;
         text.alignment = TextAnchor.MiddleLeft;
-        text.color = Color.white;
+        text.color = UiTheme.TextPrimary;
         text.text = content;
 
         return text;
@@ -337,10 +337,10 @@ public class MultiplayerMenu : MonoBehaviour
 
         LayoutElement layoutElement = buttonObj.AddComponent<LayoutElement>();
         layoutElement.preferredWidth = width;
-        buttonObj.GetComponent<Image>().color = new Color(0.25f, 0.5f, 0.3f, 1f);
 
         Button button = buttonObj.AddComponent<Button>();
         button.targetGraphic = buttonObj.GetComponent<Image>();
+        UiTheme.ApplyButtonStyle(button, buttonObj.GetComponent<Image>());
 
         GameObject textObj = new GameObject("Text", typeof(RectTransform));
         textObj.transform.SetParent(buttonObj.transform, false);
