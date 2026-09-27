@@ -7,10 +7,10 @@ public enum BaggageSizeCategory
     Large,
 }
 
-// Fixed 3-slot struct (not a NetworkList<T> of a custom type) so it can go straight into a
+// Fixed 4-slot struct (not a NetworkList<T> of a custom type) so it can go straight into a
 // NetworkVariable<T> as a plain blittable value - enums, bytes and a slot count are all
 // Netcode can serialize automatically without writing per-field wire logic for what is, at
-// most, 3 small entries. Each slot's code is a 3-digit number (100-999) rather than a
+// most, 4 small entries. Each slot's code is a 3-digit number (100-999) rather than a
 // string, so the whole struct stays blittable and doesn't need Unity.Collections'
 // FixedString just to hand a passenger's bag a label.
 // [System.Serializable] is needed separately from INetworkSerializable - the former is
@@ -34,6 +34,10 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
     public byte color2;
     public short code2;
     public bool delivered2;
+    public BaggageSizeCategory size3;
+    public byte color3;
+    public short code3;
+    public bool delivered3;
 
     public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
     {
@@ -50,34 +54,42 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
         serializer.SerializeValue(ref color2);
         serializer.SerializeValue(ref code2);
         serializer.SerializeValue(ref delivered2);
+        serializer.SerializeValue(ref size3);
+        serializer.SerializeValue(ref color3);
+        serializer.SerializeValue(ref code3);
+        serializer.SerializeValue(ref delivered3);
     }
 
     public BaggageSizeCategory GetSize(int index) => index switch
     {
         0 => size0,
         1 => size1,
-        _ => size2,
+        2 => size2,
+        _ => size3,
     };
 
     public byte GetColorIndex(int index) => index switch
     {
         0 => color0,
         1 => color1,
-        _ => color2,
+        2 => color2,
+        _ => color3,
     };
 
     public short GetCode(int index) => index switch
     {
         0 => code0,
         1 => code1,
-        _ => code2,
+        2 => code2,
+        _ => code3,
     };
 
     public bool GetDelivered(int index) => index switch
     {
         0 => delivered0,
         1 => delivered1,
-        _ => delivered2,
+        2 => delivered2,
+        _ => delivered3,
     };
 
     private void SetDelivered(int index, bool value)
@@ -86,7 +98,8 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
         {
             case 0: delivered0 = value; break;
             case 1: delivered1 = value; break;
-            default: delivered2 = value; break;
+            case 2: delivered2 = value; break;
+            default: delivered3 = value; break;
         }
     }
 
@@ -130,6 +143,7 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
         return bagCount == other.bagCount
             && size0 == other.size0 && color0 == other.color0 && code0 == other.code0 && delivered0 == other.delivered0
             && size1 == other.size1 && color1 == other.color1 && code1 == other.code1 && delivered1 == other.delivered1
-            && size2 == other.size2 && color2 == other.color2 && code2 == other.code2 && delivered2 == other.delivered2;
+            && size2 == other.size2 && color2 == other.color2 && code2 == other.code2 && delivered2 == other.delivered2
+            && size3 == other.size3 && color3 == other.color3 && code3 == other.code3 && delivered3 == other.delivered3;
     }
 }

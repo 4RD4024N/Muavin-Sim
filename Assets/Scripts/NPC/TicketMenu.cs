@@ -68,7 +68,34 @@ public class TicketMenu : MonoBehaviour
             titleText.text = $"{shownHolder.PassengerName} - Uçak Bileti";
 
         if (bodyText != null)
-            bodyText.text = FormatTicketBody(shownHolder.Ticket);
+            bodyText.text = FormatPassengerLine(shownHolder.GetComponent<Passenger>()) + FormatTicketBody(shownHolder.Ticket);
+    }
+
+    // Satisfaction keeps changing while the ticket is open, unlike the ticket itself.
+    private void Update()
+    {
+        if (shownHolder == null || panelRoot == null || !panelRoot.activeSelf)
+            return;
+
+        refreshTimer -= Time.unscaledDeltaTime;
+        if (refreshTimer <= 0f)
+        {
+            refreshTimer = 0.25f;
+            Refresh();
+        }
+    }
+
+    private float refreshTimer;
+
+    private static string FormatPassengerLine(Passenger passenger)
+    {
+        if (passenger == null)
+            return "";
+
+        string line = $"Memnuniyet: %{passenger.Satisfaction:0}";
+        if (passenger.WantedDrink != DrinkType.None)
+            line += $"  -  {DrinkTypes.DisplayName(passenger.WantedDrink)} istiyor";
+        return line + "\n";
     }
 
     private void Close()

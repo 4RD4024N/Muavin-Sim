@@ -206,11 +206,29 @@ public class PickupInteractable : Interactable
         if (ticketHolder == null || !ticketHolder.TryDeliverBag(deliveryCode))
             return;
 
-        // false = deactivate rather than Destroy() the GameObject. This bag was pre-placed
-        // in the scene (an in-scene NetworkObject, not runtime-spawned), and Netcode warns
-        // against destroying those - Despawn(false) is its recommended way to make one
-        // disappear for good without the "unexpected behavior" that destroying risks.
+        // Deactivate the GameObject on every peer BEFORE clearing holderClientId. Clearing
+        // holderClientId first (as release/place do) fires ApplyHolderState on the
+        // holder's own client while the object is still active, which unparents it from
+        // HoldPoint with worldPositionStays true - since nothing then repositions it, it
+        // was left floating in mid-air right where the hand had been, for however long
+        // remained before despawn actually landed (occasionally never, if that
+        // replication got lost). Deactivating first means ApplyHolderState's unparent (and
+        // the despawn itself) both happen to an already-invisible object, so there's never
+        // a visible floating-bag frame. This has to be a ClientRpc broadcast from here -
+        // simply calling gameObject.SetActive(false) locally would only affect the server's
+        // own copy, not the object every client is currently rendering.
+        HideBeforeDeliveryClientRpc();
+
+        holderClientId.Value = UnheldSentinel;
+        NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+
         NetworkObject.Despawn(false);
+    }
+
+    [ClientRpc]
+    private void HideBeforeDeliveryClientRpc()
+    {
+        gameObject.SetActive(false);
     }
 
     private void HandleHolderChanged(ulong previous, ulong current)

@@ -1,65 +1,287 @@
 using UnityEngine;
 
-// Wraps one wheel mesh so it can be steered/spun around its own visual center regardless of
-// where the imported model's pivot actually sits. The bus wheel meshes (Wheel_FL/ML/RL) have
-// their pivot far from the visible geometry - rotating the raw node directly would swing the
-// whole wheel through a wide arc instead of spinning or turning in place, the same pivot-offset
-// problem the baggage models had (see BaggageSceneSetup.SpawnBagPickup). Working entirely in
-// world space here sidesteps needing to reason about the mesh's own weird local coordinates.
+// Raycast wheel: finds the ground with a ray straight down from its suspension anchor, then
+// pushes the hull up with a spring/damper and applies drive, brake and sideways grip forces at
+// the tire's contact point. All driving force comes from the wheels touching the ground - the
+// hull is never pushed or rotated directly.
+//
+// The CapsuleCollider is only a bump stop: it lies along the axle, is smaller than the tire,
+// and sits clear of the ground while the suspension holds the bus up. A collider sitting in
+// the ground at rest makes the physics engine push the hull out every step, which launches it.
+//
+// Hierarchy: WheelRoot (this, fixed to the hull at the wheel's rest center)
+//              -> Steer pivot (moves with suspension, turns with steering) -> wheel mesh
+//              -> Collider
 public class VehicleWheel : MonoBehaviour
 {
+    private static readonly RaycastHit[] HitBuffer = new RaycastHit[8];
+
+    [SerializeField] private CapsuleCollider wheelCollider;
     [SerializeField] private Transform steerPivot;
-    [SerializeField] private Transform spinPivot;
+    [SerializeField] private Transform visualMesh;
     [SerializeField] private bool isSteerable;
-    [SerializeField] private float radius = 0.5f;
+    [SerializeField] private float radius;
+    [SerializeField] private float suspensionTravel = 0.3f;
+    [SerializeField] private float springStrength;
+    [SerializeField] private float damperStrength;
+
+    private float springLength = -1f;
+    private float currentSteer;
+    private float rollingSpeed;
 
     public bool IsSteerable => isSteerable;
-    public float Radius => radius;
+    public bool IsGrounded { get; private set; }
+    // How far the spring is squeezed right now (0 = hanging fully extended).
+    public float Compression { get; private set; }
+    public Vector3 SuspensionAnchor { get; private set; }
 
-    public static VehicleWheel Create(Transform parent, Transform wheelMesh, bool steerable, string wheelName)
+    // Re-tunes the spring at runtime from a ride frequency (Hz) and damping ratio - lower
+    // frequency = softer and bouncier. Travel is derived so the bus still rests exactly at
+    // the modeled ride height, and the bump stop shrinks to stay clear of the ground through
+    // that travel (a soft spring dips further under braking before the stop would catch it).
+    public void ConfigureSuspension(float supportedMass, float frequencyHz, float dampingRatio)
+    {
+        float omega = 2f * Mathf.PI * Mathf.Max(0.1f, frequencyHz);
+        springStrength = supportedMass * omega * omega;
+        damperStrength = 2f * dampingRatio * Mathf.Sqrt(springStrength * supportedMass);
+        suspensionTravel = Physics.gravity.magnitude / (omega * omega);
+        springLength = suspensionTravel;
+
+        if (wheelCollider != null)
+        {
+            float bumpRadius = radius * 0.55f;
+            float scale = Mathf.Max(0.0001f, wheelCollider.transform.lossyScale.x);
+            wheelCollider.radius = bumpRadius / scale;
+            wheelCollider.height = Mathf.Min(wheelCollider.height, bumpRadius * 2f / scale);
+        }
+    }
+
+    public static VehicleWheel Create(Transform parent, Transform wheelMesh, bool steerable, string wheelName,
+        Vector3 hullUp, float suspensionTravel, float supportedMass)
     {
         Bounds worldBounds = CalculateWorldBounds(wheelMesh);
+        float radius = WorldExtentAlongAxis(worldBounds, hullUp) * 0.5f;
+        Vector3 axle = MeasureWorldAxleAxis(worldBounds, wheelMesh, hullUp);
+        float thickness = WorldExtentAlongAxis(worldBounds, axle);
+
+        GameObject rootObj = new GameObject(wheelName);
+        rootObj.transform.SetParent(parent, true);
+        rootObj.transform.position = worldBounds.center;
+        rootObj.transform.rotation = parent.rotation;
 
         GameObject steerObj = new GameObject($"{wheelName}_Steer");
-        steerObj.transform.SetParent(parent, true);
+        steerObj.transform.SetParent(rootObj.transform, true);
         steerObj.transform.position = worldBounds.center;
         steerObj.transform.rotation = parent.rotation;
 
-        GameObject spinObj = new GameObject($"{wheelName}_Spin");
-        spinObj.transform.SetParent(steerObj.transform, true);
-        spinObj.transform.position = worldBounds.center;
-        spinObj.transform.rotation = parent.rotation;
+        wheelMesh.SetParent(steerObj.transform, true);
 
-        // worldPositionStays keeps the mesh exactly where it visually is - only its
-        // reported localPosition changes, becoming the (small, correct) offset from the
-        // new pivot at the mesh's own visual center instead of the model's far-off pivot.
-        wheelMesh.SetParent(spinObj.transform, true);
+        // local X of this object = the axle, so direction 0 lays the capsule along it.
+        GameObject colliderObj = new GameObject($"{wheelName}_Collider");
+        colliderObj.transform.SetParent(rootObj.transform, true);
+        colliderObj.transform.position = worldBounds.center;
+        colliderObj.transform.rotation = Quaternion.LookRotation(Vector3.Cross(axle, hullUp).normalized, hullUp);
 
-        VehicleWheel wheel = steerObj.AddComponent<VehicleWheel>();
+        CapsuleCollider capsule = colliderObj.AddComponent<CapsuleCollider>();
+        float bumpRadius = radius * 0.8f;
+        capsule.direction = 0;
+        capsule.radius = bumpRadius / Mathf.Max(0.0001f, colliderObj.transform.lossyScale.x);
+        capsule.height = Mathf.Max(thickness, bumpRadius * 2f) / Mathf.Max(0.0001f, colliderObj.transform.lossyScale.x);
+
+        // Spring sized so this wheel carries its share of the weight exactly at the modeled
+        // ride height (compression == suspensionTravel), damped to ~60% of critical.
+        float gravity = Physics.gravity.magnitude;
+        float spring = supportedMass * gravity / suspensionTravel;
+
+        VehicleWheel wheel = rootObj.AddComponent<VehicleWheel>();
+        wheel.wheelCollider = capsule;
         wheel.steerPivot = steerObj.transform;
-        wheel.spinPivot = spinObj.transform;
+        wheel.visualMesh = wheelMesh;
         wheel.isSteerable = steerable;
-        wheel.radius = worldBounds.extents.y;
-
+        wheel.radius = radius;
+        wheel.suspensionTravel = suspensionTravel;
+        wheel.springStrength = spring;
+        wheel.damperStrength = 2f * 0.6f * Mathf.Sqrt(spring * supportedMass);
         return wheel;
     }
 
-    public void SetSteerAngle(float degrees)
+    // Filled in by UpdateContact, consumed by ApplyTireForces the same physics step.
+    private Vector3 contactPoint;
+    private Vector3 contactForward;
+    private Vector3 contactRight;
+    private float pendingLateral;
+
+    // Speed of the ground under this tire along its rolling direction.
+    public float ForwardSpeed { get; private set; }
+    // How much drive/brake force this tire can still take after its sideways grip.
+    public float LongitudinalLimit { get; private set; }
+
+    // Step 1 of 2: find the ground, apply the suspension, and work out sideways grip and the
+    // traction left for driving. Vehicle then splits engine force across each axle's
+    // differential using LongitudinalLimit/ForwardSpeed before calling ApplyTireForces.
+    public void UpdateContact(Rigidbody body, Vector3 hullForward, Vector3 hullUp, float steerAngle,
+        float lateralGrip, float tireFriction, float massShare, float dt)
     {
-        if (steerPivot != null)
-            steerPivot.localRotation = Quaternion.Euler(0f, degrees, 0f);
+        currentSteer = isSteerable ? steerAngle : 0f;
+        LongitudinalLimit = 0f;
+        pendingLateral = 0f;
+        Compression = 0f;
+
+        float maxSpring = suspensionTravel * 2f;
+        Vector3 anchor = transform.position + hullUp * suspensionTravel;
+        SuspensionAnchor = anchor;
+
+        IsGrounded = FindGround(anchor, -hullUp, maxSpring + radius, body, out RaycastHit hit);
+        if (!IsGrounded)
+        {
+            springLength = maxSpring;
+            ForwardSpeed = Vector3.Dot(body.GetPointVelocity(transform.position), hullForward);
+            rollingSpeed = ForwardSpeed;
+            return;
+        }
+
+        springLength = Mathf.Clamp(hit.distance - radius, 0f, maxSpring);
+        float compression = maxSpring - springLength;
+        Compression = compression;
+        // Compression rate straight from the hull's velocity at the anchor - no spikes when a
+        // wheel lands after being airborne, unlike differencing spring lengths frame to frame.
+        float compressionSpeed = -Vector3.Dot(body.GetPointVelocity(anchor), hullUp);
+        float suspensionForce = springStrength * compression + damperStrength * compressionSpeed;
+        suspensionForce = Mathf.Clamp(suspensionForce, 0f, massShare * Physics.gravity.magnitude * 6f);
+        body.AddForceAtPosition(hullUp * suspensionForce, anchor, ForceMode.Force);
+
+        Vector3 wheelForward = Quaternion.AngleAxis(currentSteer, hullUp) * hullForward;
+        wheelForward = Vector3.ProjectOnPlane(wheelForward, hit.normal).normalized;
+        Vector3 wheelRight = Vector3.Cross(hit.normal, wheelForward).normalized;
+
+        Vector3 contactVelocity = body.GetPointVelocity(hit.point);
+        ForwardSpeed = Vector3.Dot(contactVelocity, wheelForward);
+        float sideSpeed = Vector3.Dot(contactVelocity, wheelRight);
+        rollingSpeed = ForwardSpeed;
+
+        // Grip below 1 removes only part of the sideways slip each step: removing all of it at
+        // once over-corrects yaw and makes the hull oscillate.
+        float lateral = -sideSpeed * massShare / dt * lateralGrip;
+
+        // Friction circle: a lightly loaded wheel can't grip hard, an unloaded one not at all.
+        // Sideways grip gets first claim and drive/brake only the remainder - scaling both
+        // down together let full throttle eat the rear wheels' cornering grip, so the bus
+        // stopped turning under power.
+        float maxTire = tireFriction * suspensionForce;
+        pendingLateral = Mathf.Clamp(lateral, -maxTire, maxTire);
+        LongitudinalLimit = Mathf.Sqrt(Mathf.Max(0f, maxTire * maxTire - pendingLateral * pendingLateral));
+
+        contactPoint = hit.point;
+        contactForward = wheelForward;
+        contactRight = wheelRight;
     }
 
-    // The axle runs sideways across the vehicle - perpendicular to the direction of travel
-    // and to world-up - which in this bus's local space (front faces -X, see Vehicle.cs) is
-    // the local Z axis, not X.
-    public void Spin(float distanceDelta)
+    // Step 2 of 2: driveForce is what this tire's differential handed it; brakes act on each
+    // wheel directly, not through the differential.
+    // pitchTransfer/rollTransfer (0..1): how much of a real tire's weight transfer to let
+    // through. 1 = forces act at the ground, so braking dives the nose and cornering leans
+    // the body fully; 0 = forces act at the center of mass's height, no dive or lean at all.
+    public void ApplyTireForces(Rigidbody body, Vector3 hullUp, float driveForce, float brakeForce, float massShare, float dt,
+        float pitchTransfer, float rollTransfer)
     {
-        if (spinPivot == null || radius <= 0.0001f)
+        if (!IsGrounded)
             return;
 
-        float degrees = (distanceDelta / (radius * Mathf.PI * 2f)) * 360f;
-        spinPivot.Rotate(Vector3.forward, degrees, Space.Self);
+        float longitudinal = driveForce;
+        if (brakeForce > 0f)
+        {
+            float stopForce = Mathf.Abs(ForwardSpeed) * massShare / dt;
+            longitudinal -= Mathf.Sign(ForwardSpeed) * Mathf.Min(brakeForce, stopForce);
+        }
+        longitudinal = Mathf.Clamp(longitudinal, -LongitudinalLimit, LongitudinalLimit);
+
+        // Turning torque comes from the horizontal offset of the contact and is always kept;
+        // only the height the force acts at changes, which sets how much dive and lean a
+        // tall, heavy bus gets (full ground-level forces would tip it over in hard corners).
+        float heightToCenterOfMass = Vector3.Dot(body.worldCenterOfMass - contactPoint, hullUp);
+        Vector3 longitudinalPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(pitchTransfer));
+        Vector3 lateralPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(rollTransfer));
+        body.AddForceAtPosition(contactForward * longitudinal, longitudinalPoint, ForceMode.Force);
+        body.AddForceAtPosition(contactRight * pendingLateral, lateralPoint, ForceMode.Force);
+    }
+
+    public void SetRemoteState(float forwardSpeed)
+    {
+        springLength = suspensionTravel;
+        currentSteer = 0f;
+        rollingSpeed = forwardSpeed;
+    }
+
+    public void UpdateVisual(Vector3 hullForward, Vector3 hullUp, float dt)
+    {
+        if (steerPivot == null || visualMesh == null)
+            return;
+
+        if (springLength < 0f)
+            springLength = suspensionTravel;
+
+        steerPivot.position = transform.position + hullUp * (suspensionTravel - springLength);
+        if (isSteerable)
+            steerPivot.localRotation = Quaternion.Euler(0f, currentSteer, 0f);
+
+        // Rolling forward at v spins around up x forward at v/r - rotated around the wheel's
+        // visual center, not the mesh's own pivot, which sits far away in this model.
+        Vector3 wheelForward = Quaternion.AngleAxis(currentSteer, hullUp) * hullForward;
+        Vector3 spinAxis = Vector3.Cross(hullUp, wheelForward);
+        float degrees = rollingSpeed / Mathf.Max(0.01f, radius) * Mathf.Rad2Deg * dt;
+        visualMesh.RotateAround(steerPivot.position, spinAxis, degrees);
+    }
+
+    private static bool FindGround(Vector3 origin, Vector3 direction, float distance, Rigidbody self, out RaycastHit best)
+    {
+        int count = Physics.RaycastNonAlloc(origin, direction, HitBuffer, distance, ~0, QueryTriggerInteraction.Ignore);
+        best = default;
+        float bestDistance = float.MaxValue;
+        bool found = false;
+
+        for (int i = 0; i < count; i++)
+        {
+            Collider hitCollider = HitBuffer[i].collider;
+            if (hitCollider.attachedRigidbody == self || hitCollider.transform.IsChildOf(self.transform))
+                continue;
+
+            if (HitBuffer[i].distance < bestDistance)
+            {
+                bestDistance = HitBuffer[i].distance;
+                best = HitBuffer[i];
+                found = true;
+            }
+        }
+
+        return found;
+    }
+
+    // A wheel is a thin disc, so of the two horizontal candidates the mesh is thinnest along
+    // is its axle.
+    private static Vector3 MeasureWorldAxleAxis(Bounds worldBounds, Transform wheelMesh, Vector3 hullUp)
+    {
+        Vector3 candidateA = Vector3.ProjectOnPlane(wheelMesh.right, hullUp).normalized;
+        Vector3 candidateB = Vector3.ProjectOnPlane(wheelMesh.forward, hullUp).normalized;
+        return WorldExtentAlongAxis(worldBounds, candidateA) < WorldExtentAlongAxis(worldBounds, candidateB) ? candidateA : candidateB;
+    }
+
+    private static float WorldExtentAlongAxis(Bounds worldBounds, Vector3 axis)
+    {
+        Vector3 center = worldBounds.center;
+        Vector3 extents = worldBounds.extents;
+        float min = float.MaxValue;
+        float max = float.MinValue;
+
+        for (int x = -1; x <= 1; x += 2)
+        for (int y = -1; y <= 1; y += 2)
+        for (int z = -1; z <= 1; z += 2)
+        {
+            float projection = Vector3.Dot(center + new Vector3(extents.x * x, extents.y * y, extents.z * z), axis);
+            min = Mathf.Min(min, projection);
+            max = Mathf.Max(max, projection);
+        }
+
+        return max - min;
     }
 
     private static Bounds CalculateWorldBounds(Transform wheelMesh)

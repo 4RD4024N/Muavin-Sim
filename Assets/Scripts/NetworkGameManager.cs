@@ -11,7 +11,14 @@ public class NetworkGameManager : MonoBehaviour
 
     public int MaxPlayers => maxPlayers;
 
-    private void Awake()
+    // Start (not Awake): this and NetworkManager are components on the same GameObject, and
+    // Unity only guarantees Awake() runs before Start() across all components - not that
+    // sibling components' Awake() methods run in Add order. When Unity happened to run
+    // NetworkManager's own Awake() (which sets Singleton) after this one, Singleton was
+    // still null here and threw a NullReferenceException on startup. Every component's
+    // Awake() is guaranteed to have already run by the time any Start() runs, so this is
+    // the first point where NetworkManager.Singleton is reliably non-null.
+    private void Start()
     {
         NetworkManager.Singleton.ConnectionApprovalCallback = ApprovalCheck;
     }

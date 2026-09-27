@@ -14,6 +14,7 @@ public class HumanoidLimbAnimator : MonoBehaviour
     private Vector3 lastPosition;
     private float phase;
     private bool hasLastPosition;
+    private bool seated;
 
     private void OnEnable()
     {
@@ -21,9 +22,33 @@ public class HumanoidLimbAnimator : MonoBehaviour
         phase = 0f;
     }
 
+    // Seated: legs swing forward from the hips (shortened so they don't poke through the
+    // seat ahead), arms rest. The walk cycle stays off while seated.
+    public void SetSeated(bool value)
+    {
+        seated = value;
+        Vector3 legScale = value ? new Vector3(1f, 0.55f, 1f) : Vector3.one;
+        Quaternion legRotation = value ? Quaternion.Euler(-90f, 0f, 0f) : Quaternion.identity;
+
+        if (leftHip != null)
+        {
+            leftHip.localRotation = legRotation;
+            leftHip.localScale = legScale;
+        }
+        if (rightHip != null)
+        {
+            rightHip.localRotation = legRotation;
+            rightHip.localScale = legScale;
+        }
+        if (leftShoulder != null)
+            leftShoulder.localRotation = Quaternion.identity;
+        if (rightShoulder != null)
+            rightShoulder.localRotation = Quaternion.identity;
+    }
+
     private void Update()
     {
-        if (movementRoot == null)
+        if (movementRoot == null || seated)
             return;
 
         Vector3 currentPosition = movementRoot.position;

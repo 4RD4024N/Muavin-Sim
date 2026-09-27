@@ -240,11 +240,14 @@ public static class PlayerSceneSetup
         DestroyIfExists("NpcFollowers");
 
         GameObject root = new GameObject("NpcFollowers");
+        // Lined up just beside the passenger bag grid (see BaggageSceneSetup.SpawnPassengerBags),
+        // where they wait for their bags.
+        Vector3 baggageArea = BaggageSceneSetup.CompartmentPosition;
         Vector3[] positions =
         {
-            new Vector3(10f, 1f, 10f),
-            new Vector3(-10f, 1f, 10f),
-            new Vector3(10f, 1f, -10f),
+            baggageArea + new Vector3(3.5f, 1f, 2.5f),
+            baggageArea + new Vector3(3.5f, 1f, 4f),
+            baggageArea + new Vector3(3.5f, 1f, 5.5f),
         };
         string[] passengerNames = { "Yolcu 1", "Yolcu 2", "Yolcu 3" };
         BaggageItemData[] sizeTiers = { smallBag, cabinBag, largeBag };
@@ -270,7 +273,7 @@ public static class PlayerSceneSetup
     {
         var ticket = new PassengerTicket
         {
-            bagCount = (byte)Random.Range(1, 4),
+            bagCount = (byte)Random.Range(1, 5), // 1-4 bags inclusive
         };
 
         for (int slot = 0; slot < ticket.bagCount; slot++)
@@ -288,7 +291,8 @@ public static class PlayerSceneSetup
             {
                 case 0: ticket.size0 = size; ticket.color0 = color; ticket.code0 = code; break;
                 case 1: ticket.size1 = size; ticket.color1 = color; ticket.code1 = code; break;
-                default: ticket.size2 = size; ticket.color2 = color; ticket.code2 = code; break;
+                case 2: ticket.size2 = size; ticket.color2 = color; ticket.code2 = code; break;
+                default: ticket.size3 = size; ticket.color3 = color; ticket.code3 = code; break;
             }
         }
 
@@ -332,6 +336,16 @@ public static class PlayerSceneSetup
         typeof(PassengerTicketHolder).GetField("passengerName", PrivateInstance)?.SetValue(ticketHolder, passengerName);
         typeof(PassengerTicketHolder).GetField("initialTicket", PrivateInstance)?.SetValue(ticketHolder, ticket);
         SetPrompt(ticketHolder, "Press E to view ticket");
+
+        npc.AddComponent<Passenger>();
+
+        // Keeps a seated passenger aimable (their CharacterController is switched off in the
+        // seat); thin enough that the conductor's camera in the aisle stays outside it.
+        CapsuleCollider aimCapsule = npc.AddComponent<CapsuleCollider>();
+        aimCapsule.isTrigger = true;
+        aimCapsule.center = new Vector3(0f, 1f, 0f);
+        aimCapsule.height = 2f;
+        aimCapsule.radius = 0.3f;
     }
 
     private static GameObject SetupInteractionPromptUI(Transform parent, out Text promptText)
@@ -551,18 +565,58 @@ public static class PlayerSceneSetup
         // transform's lossy scale at collision time, but hullBounds.size is already in
         // world space (post-scale) - dividing back out here avoids the collider ending up
         // scaled twice (once here, once by Unity) and coming out half the correct size.
+        // The hull box starts at wheel-center height, not at the floor mesh's bottom: the
+        // wheel suspension holds the bus up, and a hull collider resting in the ground at ride
+        // height makes the physics engine shove it out of the ground every step (launch).
+        float wheelCenterHeight = float.MinValue;
+        foreach (string wheelName in AllWheelNames)
+        {
+            Transform wheelNode = bus.transform.Find(wheelName);
+            if (wheelNode != null)
+                wheelCenterHeight = Mathf.Max(wheelCenterHeight, CombinedRendererBounds(wheelNode.gameObject, null).center.y);
+        }
+        Bounds colliderBounds = hullBounds;
+        if (wheelCenterHeight > colliderBounds.min.y && wheelCenterHeight < colliderBounds.max.y)
+            colliderBounds.SetMinMax(new Vector3(colliderBounds.min.x, wheelCenterHeight, colliderBounds.min.z), colliderBounds.max);
+
         Vector3 lossyScale = bus.transform.lossyScale;
         BoxCollider collider = bus.AddComponent<BoxCollider>();
-        collider.center = bus.transform.InverseTransformPoint(hullBounds.center);
+        collider.center = bus.transform.InverseTransformPoint(colliderBounds.center);
         collider.size = new Vector3(
-            hullBounds.size.x / Mathf.Max(0.0001f, lossyScale.x),
-            hullBounds.size.y / Mathf.Max(0.0001f, lossyScale.y),
-            hullBounds.size.z / Mathf.Max(0.0001f, lossyScale.z));
+            colliderBounds.size.x / Mathf.Max(0.0001f, lossyScale.x),
+            colliderBounds.size.y / Mathf.Max(0.0001f, lossyScale.y),
+            colliderBounds.size.z / Mathf.Max(0.0001f, lossyScale.z));
 
-        // Wheels are wrapped in a Steer/Spin pivot pair (VehicleWheel) so they can turn and
-        // roll around their own visual center - the same pivot-correction technique used
-        // for the baggage pickup models, needed because rotating the raw glTF node directly
-        // would swing the wheel through whatever arc its far-off original pivot describes.
+        Rigidbody body = bus.AddComponent<Rigidbody>();
+        body.mass = 8000f;
+        body.linearDamping = 0.05f;
+        body.angularDamping = 0.5f; // tire grip does the real yaw damping now
+        body.useGravity = true;
+        // No rotation locks: the wheels' springs and anti-roll bars keep it level (see
+        // Vehicle.cs), which is what lets it dive under braking and lean in corners.
+        body.constraints = RigidbodyConstraints.None;
+        // Continuous (not Discrete) collision detection + interpolation: a big, fast, heavy
+        // box moving at speed on Discrete detection can tunnel a few centimeters into
+        // whatever it hits before the next physics step notices, and the resulting
+        // penetration-correction impulse is what was launching the bus into the air on
+        // impact. Continuous checks for that overlap mid-sweep instead of after the fact,
+        // so collisions resolve with a normal, small contact response. Interpolation just
+        // smooths the visual result between fixed steps.
+        body.collisionDetectionMode = CollisionDetectionMode.ContinuousDynamic;
+        body.interpolation = RigidbodyInterpolation.Interpolate;
+
+        // Raycast wheels (see VehicleWheel): suspension, drive and grip all come from each
+        // wheel's ground contact. Each wheel's spring is sized for an equal share of the mass.
+        const float suspensionTravel = 0.3f;
+        Vector3 hullUp = bus.transform.up;
+        int wheelCount = 0;
+        foreach (string wheelName in AllWheelNames)
+        {
+            if (bus.transform.Find(wheelName) != null)
+                wheelCount++;
+        }
+        float massPerWheel = body.mass / Mathf.Max(1, wheelCount);
+
         var steerableWheels = new System.Collections.Generic.List<VehicleWheel>();
         var allWheels = new System.Collections.Generic.List<VehicleWheel>();
         foreach (string wheelName in AllWheelNames)
@@ -575,21 +629,12 @@ public static class PlayerSceneSetup
             }
 
             bool isFront = System.Array.IndexOf(FrontWheelNames, wheelName) >= 0;
-            VehicleWheel wheel = VehicleWheel.Create(bus.transform, wheelTransform, isFront, wheelName);
+            VehicleWheel wheel = VehicleWheel.Create(bus.transform, wheelTransform, isFront, wheelName,
+                hullUp, suspensionTravel, massPerWheel);
             allWheels.Add(wheel);
             if (isFront)
                 steerableWheels.Add(wheel);
         }
-
-        Rigidbody body = bus.AddComponent<Rigidbody>();
-        body.mass = 8000f;
-        body.linearDamping = 0.5f;
-        body.angularDamping = 3f;
-        // No WheelCollider/suspension is simulated here (see Vehicle.cs), so nothing stops
-        // the body from tipping over sideways under any lateral force or an off-center
-        // start. Freezing pitch/roll keeps the hull flat while still allowing yaw
-        // (steering) to turn it - the standard fix for a simple arcade vehicle Rigidbody.
-        body.constraints = RigidbodyConstraints.FreezeRotationX | RigidbodyConstraints.FreezeRotationZ;
 
         NetworkObject networkObject = bus.AddComponent<NetworkObject>();
         networkObject.AutoObjectParentSync = false;
@@ -624,23 +669,211 @@ public static class PlayerSceneSetup
         typeof(Vehicle).GetField("steerableWheels", PrivateInstance)?.SetValue(vehicle, steerableWheels.ToArray());
         typeof(Vehicle).GetField("allWheels", PrivateInstance)?.SetValue(vehicle, allWheels.ToArray());
 
-        // Boarding passengers walk to the stairs/door area, not the driver seat - falls back
-        // to a point just outside the hull on the opposite side from the driver seat if the
-        // model has no Stairs node.
-        GameObject boardingPointObj = new GameObject("PassengerBoardingPoint");
-        boardingPointObj.transform.SetParent(bus.transform, false);
-        Transform stairs = bus.transform.Find("Stairs");
-        if (stairs != null)
+        // Purely local/visual, no networking needed (see RoadGenerator's own comment) -
+        // every client independently lays road segments under the bus's replicated path.
+        bus.AddComponent<RoadGenerator>();
+
+        return SetupBusInterior(bus, hullBounds, driverSeatObj.transform);
+    }
+
+    // Seats, walkable aisle/door area, the door and the tea/water stands, all measured from
+    // the model's renderer bounds. The bus is unrotated here, so world axes are its axes:
+    // length along X (front at -X), width along Z. Returns the passenger boarding point just
+    // outside the door.
+    private static Transform SetupBusInterior(GameObject bus, Bounds hullBounds, Transform driverSeat)
+    {
+        Transform busTransform = bus.transform;
+        Vector3 lossyScale = busTransform.lossyScale;
+
+        float groundY = float.MaxValue;
+        foreach (string wheelName in AllWheelNames)
         {
-            boardingPointObj.transform.position = stairs.position;
+            Transform wheelNode = busTransform.Find(wheelName);
+            if (wheelNode != null)
+                groundY = Mathf.Min(groundY, CombinedRendererBounds(wheelNode.gameObject, null).min.y);
         }
-        else
+        if (groundY == float.MaxValue)
+            groundY = busTransform.position.y;
+
+        Transform floor = busTransform.Find("Floor");
+        float floorY = floor != null
+            ? CombinedRendererBounds(floor.gameObject, null).max.y
+            : hullBounds.min.y + 0.6f;
+
+        // Seat rows: each Seat node is a row of double seats along the bus length.
+        var rowBounds = new List<Bounds>();
+        foreach (string seatName in new[] { "Seat", "Seat.001", "Seat.002", "Seat.003" })
         {
-            Vector3 fallbackWorld = hullBounds.center + new Vector3(-hullBounds.extents.x * 0.5f, 0f, hullBounds.extents.z + 1f);
-            boardingPointObj.transform.position = fallbackWorld;
+            Transform row = busTransform.Find(seatName);
+            if (row != null)
+                rowBounds.Add(CombinedRendererBounds(row.gameObject, null));
         }
 
-        return boardingPointObj.transform;
+        float centerZ = hullBounds.center.z;
+        float leftInner = float.MinValue;  // aisle edge of the -Z side rows
+        float rightInner = float.MaxValue; // aisle edge of the +Z side rows
+        float seatingFront = float.MaxValue;
+        float seatingBack = float.MinValue;
+        foreach (Bounds row in rowBounds)
+        {
+            if (row.center.z < centerZ)
+                leftInner = Mathf.Max(leftInner, row.max.z);
+            else
+                rightInner = Mathf.Min(rightInner, row.min.z);
+            seatingFront = Mathf.Min(seatingFront, row.min.x);
+            seatingBack = Mathf.Max(seatingBack, row.max.x);
+        }
+        if (leftInner == float.MinValue || rightInner == float.MaxValue || rightInner - leftInner < 0.2f)
+        {
+            leftInner = centerZ - 0.25f;
+            rightInner = centerZ + 0.25f;
+        }
+        if (seatingFront == float.MaxValue)
+        {
+            seatingFront = hullBounds.min.x + 2f;
+            seatingBack = hullBounds.max.x - 1f;
+        }
+        float aisleZ = (leftInner + rightInner) * 0.5f;
+        float aisleHalfWidth = Mathf.Max(0.05f, (rightInner - leftInner) * 0.5f - 0.1f);
+
+        GameObject seatsRoot = new GameObject("PassengerSeats");
+        seatsRoot.transform.SetParent(busTransform, false);
+        var seats = new List<Transform>();
+        Quaternion facingFront = Quaternion.LookRotation(Vector3.left, Vector3.up);
+        foreach (Bounds row in rowBounds)
+        {
+            int count = Mathf.Max(1, Mathf.FloorToInt(row.size.x / 0.8f));
+            float pitch = row.size.x / count;
+            float hipY = row.min.y + row.size.y * 0.5f;
+            for (int i = 0; i < count; i++)
+            {
+                for (int side = 0; side < 2; side++)
+                {
+                    Vector3 position = new Vector3(
+                        row.min.x + pitch * (i + 0.5f),
+                        hipY,
+                        row.min.z + row.size.z * (side == 0 ? 0.25f : 0.75f));
+
+                    Vector3 toDriver = position - driverSeat.position;
+                    toDriver.y = 0f;
+                    if (toDriver.magnitude < 0.8f)
+                        continue;
+
+                    GameObject seat = new GameObject($"Seat_{seats.Count}");
+                    seat.transform.SetParent(seatsRoot.transform, false);
+                    seat.transform.SetPositionAndRotation(position, facingFront);
+                    seats.Add(seat.transform);
+                }
+            }
+        }
+
+        // Door side and position from the Stairs node (fallback: -Z side, middle of the bus).
+        Transform stairs = busTransform.Find("Stairs");
+        Bounds stairsBounds = stairs != null
+            ? CombinedRendererBounds(stairs.gameObject, null)
+            : new Bounds(new Vector3(hullBounds.center.x, floorY, hullBounds.min.z + 0.5f), new Vector3(1f, 0.5f, 1f));
+        float doorSide = stairsBounds.center.z < centerZ ? -1f : 1f;
+        float hullFaceZ = doorSide < 0f ? hullBounds.min.z : hullBounds.max.z;
+        float doorX = stairsBounds.center.x;
+        float doorHalfLength = Mathf.Max(0.5f, stairsBounds.extents.x);
+
+        // Walkable areas (bus-local): the aisle along the seating (plus room at the front for
+        // the drink stands), and the door area from the aisle out to just inside the hull
+        // face - short of the door's trigger, so it can still be aimed at from inside.
+        float aisleFront = seatingFront - 1f;
+        float doorInnerZ = hullFaceZ - doorSide * 0.4f;
+        var walkZones = new[]
+        {
+            LocalBounds(busTransform,
+                new Vector3(aisleFront, floorY, aisleZ - aisleHalfWidth),
+                new Vector3(seatingBack - 0.3f, floorY, aisleZ + aisleHalfWidth)),
+            LocalBounds(busTransform,
+                new Vector3(doorX - doorHalfLength * 0.6f, floorY, Mathf.Min(aisleZ, doorInnerZ)),
+                new Vector3(doorX + doorHalfLength * 0.6f, floorY, Mathf.Max(aisleZ, doorInnerZ))),
+        };
+
+        Transform entryPoint = CreateBusPoint(busTransform, "InteriorEntryPoint",
+            new Vector3(doorX, floorY, hullFaceZ - doorSide * 0.8f));
+        Transform exitPoint = CreateBusPoint(busTransform, "InteriorExitPoint",
+            new Vector3(doorX, groundY + 0.1f, hullFaceZ + doorSide * 1.2f));
+        Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
+            new Vector3(hullBounds.center.x, floorY, aisleZ));
+
+        BusInterior interior = bus.AddComponent<BusInterior>();
+        var interiorType = typeof(BusInterior);
+        interiorType.GetField("seats", PrivateInstance)?.SetValue(interior, seats.ToArray());
+        interiorType.GetField("walkZones", PrivateInstance)?.SetValue(interior, walkZones);
+        interiorType.GetField("floorLocalY", PrivateInstance)?.SetValue(interior, busTransform.InverseTransformPoint(new Vector3(0f, floorY, 0f)).y);
+        interiorType.GetField("entryPoint", PrivateInstance)?.SetValue(interior, entryPoint);
+        interiorType.GetField("exitPoint", PrivateInstance)?.SetValue(interior, exitPoint);
+        interiorType.GetField("rideCenter", PrivateInstance)?.SetValue(interior, rideCenter);
+
+        // Door: a trigger box sticking 1m out of the hull so it's aimed at before the hull
+        // (which offers "drive"), and reaching 15cm inside so it's reachable from the aisle.
+        GameObject doorObj = new GameObject("BusDoor");
+        doorObj.transform.SetParent(busTransform, false);
+        float doorOuterZ = hullFaceZ + doorSide * 1f;
+        float doorInsideZ = hullFaceZ - doorSide * 0.15f;
+        Vector3 doorMin = new Vector3(doorX - doorHalfLength, groundY, Mathf.Min(doorOuterZ, doorInsideZ));
+        Vector3 doorMax = new Vector3(doorX + doorHalfLength, floorY + 2f, Mathf.Max(doorOuterZ, doorInsideZ));
+        doorObj.transform.position = (doorMin + doorMax) * 0.5f;
+        BoxCollider doorTrigger = doorObj.AddComponent<BoxCollider>();
+        doorTrigger.isTrigger = true;
+        doorTrigger.size = Vector3.Scale(doorMax - doorMin, new Vector3(1f / lossyScale.x, 1f / lossyScale.y, 1f / lossyScale.z));
+        BusDoor door = doorObj.AddComponent<BusDoor>();
+        typeof(BusDoor).GetField("interior", PrivateInstance)?.SetValue(door, interior);
+        SetPrompt(door, "E - Otobüse bin / in");
+
+        // Tea urn and water cooler at the front end of the aisle, one on each side.
+        float standX = aisleFront - 0.1f;
+        CreateDispenser(busTransform, "TeaDispenser", PrimitiveType.Cylinder, DrinkType.Tea,
+            new Vector3(standX, floorY, aisleZ - aisleHalfWidth - 0.3f), "E - Çay al");
+        CreateDispenser(busTransform, "WaterDispenser", PrimitiveType.Cube, DrinkType.Water,
+            new Vector3(standX, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Su al");
+
+        Debug.Log($"[BusInterior] {seats.Count} seats, aisle z={aisleZ:0.00} (±{aisleHalfWidth:0.00}), floor y={floorY:0.00}, door on {(doorSide < 0f ? "-Z" : "+Z")} side at x={doorX:0.00}.");
+
+        // Passengers queue outside the door; NpcFollower seats them once the bus stands still.
+        return CreateBusPoint(busTransform, "PassengerBoardingPoint",
+            new Vector3(doorX, groundY, hullFaceZ + doorSide * 1.5f));
+    }
+
+    private static Bounds LocalBounds(Transform space, Vector3 worldMin, Vector3 worldMax)
+    {
+        Bounds bounds = new Bounds(space.InverseTransformPoint(worldMin), Vector3.zero);
+        bounds.Encapsulate(space.InverseTransformPoint(worldMax));
+        return bounds;
+    }
+
+    private static Transform CreateBusPoint(Transform bus, string name, Vector3 worldPosition)
+    {
+        GameObject point = new GameObject(name);
+        point.transform.SetParent(bus, false);
+        point.transform.position = worldPosition;
+        return point.transform;
+    }
+
+    // Trigger collider (not solid): solid colliders under the bus Rigidbody would join its
+    // compound collider. Triggers carrying an Interactable are still aimable.
+    private static void CreateDispenser(Transform bus, string name, PrimitiveType shape, DrinkType drink, Vector3 floorPosition, string prompt)
+    {
+        GameObject dispenser = GameObject.CreatePrimitive(shape);
+        dispenser.name = name;
+        dispenser.transform.SetParent(bus, false);
+        Vector3 worldSize = new Vector3(0.35f, 1f, 0.35f);
+        Vector3 lossy = bus.lossyScale;
+        // Unity's cylinder primitive is 2 units tall, the cube 1.
+        float heightUnits = shape == PrimitiveType.Cylinder ? 2f : 1f;
+        dispenser.transform.localScale = new Vector3(worldSize.x / lossy.x, worldSize.y / heightUnits / lossy.y, worldSize.z / lossy.z);
+        dispenser.transform.position = floorPosition + Vector3.up * worldSize.y * 0.5f;
+        dispenser.GetComponent<Collider>().isTrigger = true;
+
+        Renderer renderer = dispenser.GetComponent<Renderer>();
+        renderer.sharedMaterial = new Material(renderer.sharedMaterial) { color = DrinkTypes.DisplayColor(drink) };
+
+        RefreshmentDispenser refreshment = dispenser.AddComponent<RefreshmentDispenser>();
+        typeof(RefreshmentDispenser).GetField("drinkType", PrivateInstance)?.SetValue(refreshment, drink);
+        SetPrompt(refreshment, prompt);
     }
 
     private static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
@@ -810,7 +1043,9 @@ public static class PlayerSceneSetup
         RectTransform panelRect = panel.GetComponent<RectTransform>();
         panelRect.anchorMin = new Vector2(0.5f, 0.5f);
         panelRect.anchorMax = new Vector2(0.5f, 0.5f);
-        panelRect.sizeDelta = new Vector2(420f, 360f);
+        // Tall enough for the worst case (4 bags, the max a passenger can now have) without
+        // the body text area needing to shrink below what fits all of them at once.
+        panelRect.sizeDelta = new Vector2(420f, 420f);
         UiTheme.ApplyPanelStyle(panel.GetComponent<Image>(), UiTheme.Background);
 
         VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
@@ -826,8 +1061,18 @@ public static class PlayerSceneSetup
 
         GameObject bodyObj = new GameObject("BodyText", typeof(RectTransform));
         bodyObj.transform.SetParent(panel.transform, false);
+        // The layout group above has childControlHeight = false (title/body/button all
+        // need their own explicit sizes, not layout-stretched ones), so LayoutElement's
+        // preferredHeight alone is only a hint the layout never actually applies to this
+        // RectTransform - it was silently staying at RectTransform's default 100x100
+        // sizeDelta, which cut the body text off after roughly one line. Setting
+        // sizeDelta directly gives it the real height up front, matching what
+        // preferredHeight already declared, so 2-3 bag entries render in full instead of
+        // only the first one being visible.
+        RectTransform bodyRect = bodyObj.GetComponent<RectTransform>();
+        bodyRect.sizeDelta = new Vector2(0f, 280f);
         LayoutElement bodyLayout = bodyObj.AddComponent<LayoutElement>();
-        bodyLayout.preferredHeight = 220f;
+        bodyLayout.preferredHeight = 280f;
         Text bodyText = bodyObj.AddComponent<Text>();
         bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         bodyText.fontSize = 18;
