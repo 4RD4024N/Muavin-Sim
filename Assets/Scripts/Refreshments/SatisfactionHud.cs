@@ -86,7 +86,17 @@ public class SatisfactionHud : MonoBehaviour
             ? networkManager.LocalClient.PlayerObject.GetComponent<PlayerController>()
             : null;
         if (localPlayer != null && localPlayer.HeldDrink != DrinkType.None)
-            lines.AppendLine($"Elinde: {DrinkTypes.DisplayName(localPlayer.HeldDrink)} (G: dök)");
+        {
+            DrinkType held = localPlayer.HeldDrink;
+            string fill = "";
+            if (DrinkTypes.CanSpill(held))
+            {
+                float amount = localPlayer.DrinkFill;
+                string color = amount >= 0.7f ? "#7CE07C" : amount >= 0.35f ? "#F2D24B" : "#F07070";
+                fill = $" <color={color}>%{amount * 100f:0} dolu</color>";
+            }
+            lines.AppendLine($"Elinde: {DrinkTypes.DisplayName(held)}{fill} (G: dök)");
+        }
 
         text.text = lines.ToString();
     }

@@ -1,45 +1,147 @@
+using System.Collections.Generic;
 using UnityEngine;
 
-// Everything about the inside of the bus: passenger seats, where the conductor can walk,
-// and how the ride feels. Lives on the bus root (next to its NetworkObject) because the
-// player parents to it while inside, and Netcode needs the direct parent to be a
-// NetworkObject.
+// Everything about the inside of the bus: passenger seats, the cabin volume and how the
+// ride feels. Lives on the bus root (next to its NetworkObject and Rigidbody).
 //
-// The hull collider is one solid box, so nobody physically walks inside. The conductor is
-// parented to the bus and moved in its local space, clamped to walkZones (aisle + door
-// area); passengers are snapped onto seat points. Both simply ride along as the bus drives.
+// The bus colliders follow the model (walls with door openings, floor, roof, seats, stair
+// ramps), so the conductor walks in through a door with their normal CharacterController.
+// While their feet are inside cabinVolume the player parents to the bus so it carries them
+// along (PlayerController). Passengers are snapped onto seat points.
 public class BusInterior : MonoBehaviour
 {
+    public static readonly List<BusInterior> All = new List<BusInterior>();
+
     [SerializeField] private Transform[] seats;
-    [SerializeField] private Bounds[] walkZones; // in this transform's local space
-    [SerializeField] private float floorLocalY;
-    [SerializeField] private Transform entryPoint;
-    [SerializeField] private Transform exitPoint;
+    [SerializeField] private Bounds cabinVolume; // in this transform's local space
     [SerializeField] private Transform rideCenter; // mid-floor point used to measure the ride
+
+    [Header("Boarding path (local space)")]
+    // Where passengers line up outside the door (on the ground), then the walk in: bottom
+    // of the stairs, top of the stairs, into the aisle. Seats are reached along the aisle.
+    [SerializeField] private Vector3 doorOutside;
+    [SerializeField] private Vector3[] doorToAisle;
+    [SerializeField] private float aisleZ;
+    // The hull's floor plan, for walking around the bus to the door instead of into it.
+    [SerializeField] private Rect footprint;
+
+    [Header("Doors")]
+    // Placeholder door leaves filling the door openings; hidden (and walk-through) while
+    // the doors are open. Vehicle drives this from its replicated door state.
+    [SerializeField] private GameObject[] doorPanels;
 
     // Server-only bookkeeping: which seat indices are taken.
     private bool[] occupied;
+    private Rigidbody body;
+    private TextMesh[] seatLabels;
 
     private Vector3 lastRidePosition;
     private Vector3 lastRideVelocity;
     private bool hasRideSample;
 
     public int SeatCount => seats != null ? seats.Length : 0;
-    public Vector3 EntryWorldPosition => entryPoint != null ? entryPoint.position : transform.position;
-    public Vector3 ExitWorldPosition => exitPoint != null ? exitPoint.position : transform.position;
     public float Speed { get; private set; }
     // Horizontal acceleration passengers feel (braking, cornering, crashes), smoothed.
     public float RideAcceleration { get; private set; }
+    // Kinematic on peers that don't drive it (moved by NetworkTransform in Update).
+    public bool IsKinematic => body != null && body.isKinematic;
 
     public Transform GetSeat(int index) => seats != null && index >= 0 && index < seats.Length ? seats[index] : null;
 
-    // Server only. Random free seat so passengers spread out; -1 when the bus is full.
-    public int ClaimSeat()
+    private void Awake()
+    {
+        body = GetComponent<Rigidbody>();
+        CreateSeatLabels();
+    }
+
+    private void OnEnable() => All.Add(this);
+    private void OnDisable() => All.Remove(this);
+
+    public void ApplyDoors(bool open)
+    {
+        if (doorPanels == null)
+            return;
+        foreach (GameObject panel in doorPanels)
+        {
+            if (panel != null)
+                panel.SetActive(!open);
+        }
+    }
+
+    // Seat numbers above each backrest (what the ticket's seat refers to), turned to face
+    // whoever is looking.
+    private void CreateSeatLabels()
+    {
+        if (seats == null)
+            return;
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        seatLabels = new TextMesh[seats.Length];
+        for (int i = 0; i < seats.Length; i++)
+        {
+            if (seats[i] == null)
+                continue;
+            GameObject labelObj = new GameObject($"SeatNumber_{i + 1}");
+            labelObj.transform.SetParent(seats[i], false);
+            labelObj.transform.position = seats[i].position + Vector3.up * 0.75f;
+            TextMesh text = labelObj.AddComponent<TextMesh>();
+            text.font = font;
+            text.text = (i + 1).ToString();
+            text.fontSize = 40;
+            text.characterSize = 0.02f / Mathf.Max(0.0001f, labelObj.transform.lossyScale.x);
+            text.anchor = TextAnchor.MiddleCenter;
+            text.color = new Color(1f, 0.9f, 0.4f);
+            labelObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            seatLabels[i] = text;
+        }
+    }
+
+    private void LateUpdate()
+    {
+        if (seatLabels == null)
+            return;
+        Camera viewer = Camera.main;
+        if (viewer == null)
+            return;
+        Vector3 eye = viewer.transform.position;
+        foreach (TextMesh label in seatLabels)
+        {
+            if (label == null)
+                continue;
+            Vector3 away = label.transform.position - eye;
+            // Only nearby ones are worth turning (and readable).
+            bool near = away.sqrMagnitude < 64f;
+            label.gameObject.SetActive(near);
+            if (near && away.sqrMagnitude > 0.0001f)
+                label.transform.rotation = Quaternion.LookRotation(away);
+        }
+    }
+
+    public bool Contains(Vector3 worldPosition) => cabinVolume.Contains(transform.InverseTransformPoint(worldPosition));
+
+    public static BusInterior FindContaining(Vector3 worldPosition)
+    {
+        foreach (BusInterior interior in All)
+        {
+            if (interior.Contains(worldPosition))
+                return interior;
+        }
+        return null;
+    }
+
+    // Server only. The ticket's seat if it's free, otherwise a random free one; -1 when the
+    // bus is full. The claim is kept through a rest stop, so they come back to the same seat.
+    public int ClaimSeat(int preferred = -1)
     {
         if (seats == null || seats.Length == 0)
             return -1;
         if (occupied == null || occupied.Length != seats.Length)
             occupied = new bool[seats.Length];
+
+        if (preferred >= 0 && preferred < seats.Length && !occupied[preferred])
+        {
+            occupied[preferred] = true;
+            return preferred;
+        }
 
         int start = Random.Range(0, seats.Length);
         for (int i = 0; i < seats.Length; i++)
@@ -54,29 +156,151 @@ public class BusInterior : MonoBehaviour
         return -1;
     }
 
-    // Nearest point inside the walkable area, on the floor.
-    public Vector3 ClampToWalkable(Vector3 worldPosition)
-    {
-        Vector3 local = transform.InverseTransformPoint(worldPosition);
-        Vector3 best = local;
-        float bestDistance = float.MaxValue;
+    public Vector3 DoorOutsideWorld => transform.TransformPoint(doorOutside);
 
-        if (walkZones != null)
+    // Walk from the door to a seat, in local space (the bus may move while they walk):
+    // up the stairs, along the aisle, then sideways into the seat.
+    public List<Vector3> BoardingPathLocal(int seat)
+    {
+        var path = new List<Vector3>();
+        if (doorToAisle != null)
+            path.AddRange(doorToAisle);
+
+        Transform seatTransform = GetSeat(seat);
+        if (seatTransform != null && path.Count > 0)
         {
-            foreach (Bounds zone in walkZones)
+            float floorY = path[path.Count - 1].y;
+            Vector3 seatLocal = transform.InverseTransformPoint(seatTransform.position);
+            path.Add(new Vector3(seatLocal.x, floorY, aisleZ));
+            path.Add(new Vector3(seatLocal.x, floorY, seatLocal.z));
+        }
+        return path;
+    }
+
+    // The same walk backwards, from the seat out to the ground outside the door.
+    public List<Vector3> AlightingPathLocal(int seat)
+    {
+        List<Vector3> path = BoardingPathLocal(seat);
+        path.Reverse();
+        path.Add(doorOutside);
+        return path;
+    }
+
+    // Unit vector from the bus toward its door side, flat - where stops go.
+    public Vector3 DoorSideWorld
+    {
+        get
+        {
+            Vector3 side = DoorOutsideWorld - transform.TransformPoint(new Vector3(doorOutside.x, doorOutside.y, aisleZ));
+            side.y = 0f;
+            return side.sqrMagnitude > 0.0001f ? side.normalized : transform.right;
+        }
+    }
+
+    // Route (world waypoints, ending at 'to') from 'from' around the bus: straight if the
+    // bus isn't in the way, otherwise via the corners of the floor plan widened by
+    // marginWorld - the shortest way round (visibility graph over the four corners).
+    public List<Vector3> RouteAround(Vector3 from, Vector3 to, float marginWorld)
+    {
+        float scale = Mathf.Max(0.0001f, Mathf.Abs(transform.lossyScale.x));
+        float margin = marginWorld / scale;
+        Rect obstacle = Expand(footprint, 0.35f / scale); // hull plus a body width
+        Rect around = Expand(footprint, margin);
+
+        Vector3 fromLocal = transform.InverseTransformPoint(from);
+        Vector3 toLocal = transform.InverseTransformPoint(to);
+        var nodes = new List<Vector2>
+        {
+            new Vector2(fromLocal.x, fromLocal.z),
+            new Vector2(toLocal.x, toLocal.z),
+            new Vector2(around.xMin, around.yMin), new Vector2(around.xMax, around.yMin),
+            new Vector2(around.xMax, around.yMax), new Vector2(around.xMin, around.yMax),
+        };
+
+        var route = new List<Vector3>();
+        if (!SegmentCrosses(nodes[0], nodes[1], obstacle) || obstacle.Contains(nodes[0]))
+        {
+            route.Add(to);
+            return route;
+        }
+
+        // Dijkstra over 6 nodes.
+        int count = nodes.Count;
+        float[] distance = new float[count];
+        int[] previous = new int[count];
+        bool[] done = new bool[count];
+        for (int i = 0; i < count; i++)
+        {
+            distance[i] = float.MaxValue;
+            previous[i] = -1;
+        }
+        distance[0] = 0f;
+        for (int step = 0; step < count; step++)
+        {
+            int current = -1;
+            for (int i = 0; i < count; i++)
             {
-                Vector3 candidate = zone.ClosestPoint(local);
-                float distance = (candidate - local).sqrMagnitude;
-                if (distance < bestDistance)
+                if (!done[i] && (current < 0 || distance[i] < distance[current]))
+                    current = i;
+            }
+            if (current < 0 || distance[current] == float.MaxValue)
+                break;
+            done[current] = true;
+            for (int next = 0; next < count; next++)
+            {
+                if (done[next] || SegmentCrosses(nodes[current], nodes[next], obstacle))
+                    continue;
+                float candidate = distance[current] + Vector2.Distance(nodes[current], nodes[next]);
+                if (candidate < distance[next])
                 {
-                    bestDistance = distance;
-                    best = candidate;
+                    distance[next] = candidate;
+                    previous[next] = current;
                 }
             }
         }
 
-        best.y = floorLocalY;
-        return transform.TransformPoint(best);
+        if (previous[1] < 0)
+        {
+            route.Add(to);
+            return route;
+        }
+        for (int node = 1; node != 0; node = previous[node])
+        {
+            Vector3 local = new Vector3(nodes[node].x, toLocal.y, nodes[node].y);
+            route.Insert(0, node == 1 ? to : transform.TransformPoint(local));
+        }
+        return route;
+    }
+
+    private static Rect Expand(Rect rect, float amount) =>
+        Rect.MinMaxRect(rect.xMin - amount, rect.yMin - amount, rect.xMax + amount, rect.yMax + amount);
+
+    // Liang-Barsky: does segment a-b pass through the rectangle's interior?
+    private static bool SegmentCrosses(Vector2 a, Vector2 b, Rect rect)
+    {
+        const float inset = 0.01f; // corners of the widened rect lie outside; edges don't count
+        Rect inner = Rect.MinMaxRect(rect.xMin + inset, rect.yMin + inset, rect.xMax - inset, rect.yMax - inset);
+        Vector2 d = b - a;
+        float t0 = 0f, t1 = 1f;
+        float[] p = { -d.x, d.x, -d.y, d.y };
+        float[] q = { a.x - inner.xMin, inner.xMax - a.x, a.y - inner.yMin, inner.yMax - a.y };
+        for (int i = 0; i < 4; i++)
+        {
+            if (Mathf.Approximately(p[i], 0f))
+            {
+                if (q[i] < 0f)
+                    return false;
+                continue;
+            }
+            float r = q[i] / p[i];
+            if (p[i] < 0f)
+                t0 = Mathf.Max(t0, r);
+            else
+                t1 = Mathf.Min(t1, r);
+            if (t0 > t1)
+                return false;
+        }
+        return true;
     }
 
     // Measured from positions rather than the Rigidbody, so it works on every peer - the bus

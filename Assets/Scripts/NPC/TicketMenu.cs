@@ -92,9 +92,13 @@ public class TicketMenu : MonoBehaviour
         if (passenger == null)
             return "";
 
-        string line = $"Memnuniyet: %{passenger.Satisfaction:0}";
+        string seat = $"Koltuk No: {passenger.TicketSeat + 1}";
+        if (passenger.IsSeated && passenger.SeatIndex != passenger.TicketSeat)
+            seat += $" <color=#F2D24B>(şu an {passenger.SeatIndex + 1} numarada)</color>";
+        string check = passenger.TicketChecked ? "<color=#7CE07C>Kontrol edildi</color>" : "<color=#9FD3FF>Kontrol edilmedi</color>";
+        string line = $"{seat}  -  {check}\nMemnuniyet: %{passenger.Satisfaction:0}";
         if (passenger.WantedDrink != DrinkType.None)
-            line += $"  -  {DrinkTypes.DisplayName(passenger.WantedDrink)} istiyor";
+            line += $"  -  {DrinkTypes.DisplayName(passenger.WantedDrink)} istiyor ({passenger.RequestSecondsLeft:0} sn)";
         return line + "\n";
     }
 

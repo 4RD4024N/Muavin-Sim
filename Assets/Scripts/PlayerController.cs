@@ -99,12 +99,9 @@ public class PlayerController : NetworkBehaviour
     private Vehicle drivingVehicle;
     private bool uiFocusLocked;
 
-    // Inside the bus (conductor mode): parented to the bus, first-person, walking clamped to
-    // the aisle/door area by BusInterior. yaw is relative to the bus while inside, so the
-    // view turns with it through corners.
-    [Header("Bus Interior (E at the door to step in / out)")]
-    [SerializeField] private float interiorWalkSpeed = 2.5f;
-
+    // Inside the bus: walked into through a door (the bus colliders follow the model). While
+    // the feet are inside the cabin the player is parented to the bus so it carries them;
+    // first-person only, and yaw is kept relative to the bus so the view turns with it.
     private BusInterior currentInterior;
 
     // Tea/water cup in hand. Server-written so every peer sees the cup and the server can
@@ -116,7 +113,21 @@ public class PlayerController : NetworkBehaviour
 
     private GameObject cupVisual;
 
-    public bool IsInBusInterior => currentInterior != null;
+    // How full the cup still is (owner only; sent along when serving). The bus lurching,
+    // sudden starts/stops, sprinting and jumping slosh it out.
+    [Header("Carrying drinks")]
+    [SerializeField] private float rideSpillThreshold = 1.8f;   // m/s² the bus can do without a spill
+    [SerializeField] private float rideSpillRate = 0.1f;        // fill lost per second per m/s² above it
+    [SerializeField] private float stepSpillThreshold = 3.5f;   // instant speed change (m/s) without a spill
+    [SerializeField] private float stepSpillRate = 0.05f;       // fill lost per m/s above it
+    [SerializeField] private float sprintSpillRate = 0.04f;     // per second while sprinting
+    [SerializeField] private float jumpSpill = 0.25f;
+
+    private float drinkFill = 1f;
+    private Vector3 lastWalkVelocity;
+
+    public float DrinkFill => drinkFill;
+
     public DrinkType HeldDrink => (DrinkType)heldDrink.Value;
 
     public float MouseSensitivity
@@ -254,7 +265,7 @@ public class PlayerController : NetworkBehaviour
             Passenger passenger = drinkTarget.GetComponent<Passenger>();
             if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
             {
-                ServeDrinkServerRpc(new NetworkObjectReference(drinkTarget.NetworkObject));
+                ServeDrinkServerRpc(new NetworkObjectReference(drinkTarget.NetworkObject), drinkFill);
                 return;
             }
         }
@@ -285,7 +296,7 @@ public class PlayerController : NetworkBehaviour
     public void BeginPickUp(PickupInteractable pickup)
     {
         // Hands are full with a cup - G throws the drink away first.
-        if (pickup == null || heldPickup != null || HeldDrink != DrinkType.None || currentInterior != null)
+        if (pickup == null || heldPickup != null || HeldDrink != DrinkType.None)
             return;
 
         pickup.RequestPickUp();
@@ -310,7 +321,7 @@ public class PlayerController : NetworkBehaviour
     }
 
     [Rpc(SendTo.Server)]
-    private void ServeDrinkServerRpc(NetworkObjectReference passengerReference, RpcParams rpcParams = default)
+    private void ServeDrinkServerRpc(NetworkObjectReference passengerReference, float cupFill, RpcParams rpcParams = default)
     {
         if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value == 0)
             return;
@@ -321,7 +332,7 @@ public class PlayerController : NetworkBehaviour
         if (passenger == null || Vector3.Distance(passengerObject.transform.position, transform.position) > interactRange + 2f)
             return;
 
-        if (passenger.TryServe((DrinkType)heldDrink.Value))
+        if (passenger.TryServe((DrinkType)heldDrink.Value, Mathf.Clamp01(cupFill)))
             heldDrink.Value = 0;
     }
 
@@ -355,8 +366,49 @@ public class PlayerController : NetworkBehaviour
             cupVisual.transform.localScale = new Vector3(0.08f, 0.06f, 0.08f);
         }
 
+        if (previous != current)
+            drinkFill = 1f; // a fresh cup
         cupVisual.GetComponent<Renderer>().material.color = DrinkTypes.DisplayColor(drink);
         cupVisual.SetActive(true);
+        UpdateCupVisual();
+    }
+
+    // Owner only: slosh the drink based on how the bus and the player move.
+    private void UpdateDrinkSpill(float deltaTime, bool jumped)
+    {
+        Vector3 velocity = controller.enabled ? controller.velocity : Vector3.zero;
+        velocity.y = 0f;
+        Vector3 change = velocity - lastWalkVelocity;
+        lastWalkVelocity = velocity;
+
+        DrinkType drink = HeldDrink;
+        if (drink == DrinkType.None || !DrinkTypes.CanSpill(drink) || drinkFill <= 0f || deltaTime <= 0f)
+            return;
+
+        float lost = 0f;
+        float ride = currentInterior != null ? currentInterior.RideAcceleration : 0f;
+        lost += Mathf.Max(0f, ride - rideSpillThreshold) * rideSpillRate * deltaTime;
+        lost += Mathf.Max(0f, change.magnitude - stepSpillThreshold) * stepSpillRate;
+        if (sprintHeld && velocity.sqrMagnitude > 0.5f)
+            lost += sprintSpillRate * deltaTime;
+        if (jumped)
+            lost += jumpSpill;
+
+        if (lost <= 0f)
+            return;
+        float before = drinkFill;
+        drinkFill = Mathf.Clamp01(drinkFill - lost);
+        if (before >= 0.35f && drinkFill < 0.35f)
+            TripHud.Toast("Bardak neredeyse boşaldı - G ile dök, yenisini al.");
+        UpdateCupVisual();
+    }
+
+    private void UpdateCupVisual()
+    {
+        if (cupVisual == null || !IsOwner)
+            return;
+        float fill = DrinkTypes.CanSpill(HeldDrink) ? Mathf.Max(0.1f, drinkFill) : 1f;
+        cupVisual.transform.localScale = new Vector3(0.08f, 0.06f * fill, 0.08f);
     }
 
     public void NotifyHoldingPickup(PickupInteractable pickup)
@@ -564,12 +616,7 @@ public class PlayerController : NetworkBehaviour
 
         Vector3 resetPosition = new Vector3(0f, 2f, 0f);
 
-        if (currentInterior != null)
-        {
-            currentInterior = null;
-            transform.SetParent(null, true);
-            ApplyCameraMode();
-        }
+        LeaveBusInterior();
 
         controller.enabled = false;
         if (networkTransform != null)
@@ -596,6 +643,7 @@ public class PlayerController : NetworkBehaviour
             return;
 
         drivingVehicle = vehicle;
+        currentInterior = null; // the driver seat takes over parenting and the camera
         verticalVelocity = Vector3.zero;
         moveInput = Vector2.zero;
 
@@ -648,46 +696,39 @@ public class PlayerController : NetworkBehaviour
             interactionPromptRoot.SetActive(false);
     }
 
-    // Steps inside through the door. Same parenting rule as EnterVehicle: the bus root
-    // (where BusInterior lives) carries the NetworkObject. Bags stay outside - they belong in
-    // the compartment, and there's no dropping/throwing inside.
-    public void EnterBusInterior(BusInterior interior)
+    // Walking in/out through a door: parent to the bus while the feet are inside its cabin,
+    // so a moving bus carries the player instead of driving out from under them. The parent
+    // is local only (the player's NetworkObject doesn't sync parenting; NetworkTransform
+    // sends world positions), so this needs no server round trip.
+    private void UpdateBusInterior()
     {
-        if (!IsOwner || interior == null || drivingVehicle != null || currentInterior != null || heldPickup != null)
+        BusInterior containing = BusInterior.FindContaining(transform.position + Vector3.up * 0.1f);
+        if (containing == currentInterior)
             return;
 
-        currentInterior = interior;
-        verticalVelocity = Vector3.zero;
-        jumpQueued = false;
+        LeaveBusInterior();
+        if (containing == null)
+            return;
 
-        controller.enabled = false;
-        transform.SetParent(interior.transform, true);
-        transform.position = interior.ClampToWalkable(interior.EntryWorldPosition);
-
-        // Face into the bus (away from the door), yaw kept relative to the bus from here on.
-        Vector3 inward = interior.transform.InverseTransformDirection(interior.EntryWorldPosition - interior.ExitWorldPosition);
-        yaw = inward.sqrMagnitude > 0.0001f ? Mathf.Atan2(inward.x, inward.z) * Mathf.Rad2Deg : 0f;
-        pitch = 0f;
+        currentInterior = containing;
+        transform.SetParent(containing.transform, true);
+        yaw -= BusYaw; // relative to the bus from here on
         ApplyCameraMode();
     }
 
-    public void ExitBusInterior()
+    private void LeaveBusInterior()
     {
-        if (!IsOwner || currentInterior == null)
+        if (currentInterior == null)
             return;
 
-        Vector3 exitPosition = currentInterior.ExitWorldPosition;
+        yaw += BusYaw;
         currentInterior = null;
-
         transform.SetParent(null, true);
-        transform.SetPositionAndRotation(exitPosition, Quaternion.Euler(0f, transform.eulerAngles.y, 0f));
-        verticalVelocity = Vector3.zero;
-        controller.enabled = true;
-
-        yaw = transform.eulerAngles.y;
-        pitch = 15f;
+        transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y, 0f);
         ApplyCameraMode();
     }
+
+    private float BusYaw => currentInterior != null ? currentInterior.transform.eulerAngles.y : 0f;
 
     // Used by full-screen UI (TicketMenu) that wants the mouse to only drive the on-screen
     // panel instead of also spinning the player's camera underneath it - lighter than
@@ -795,6 +836,7 @@ public class PlayerController : NetworkBehaviour
         // applied on top of the vehicle's fixed base camera position instead of walking.
         if (drivingVehicle != null)
         {
+            jumpQueued = false; // Space is the handbrake while driving - no jump on getting out
             yaw += lookInput.x * mouseSensitivity;
             pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
 
@@ -803,21 +845,18 @@ public class PlayerController : NetworkBehaviour
             return;
         }
 
-        if (currentInterior != null)
-        {
-            UpdateInteriorWalking(Time.deltaTime);
-            UpdateInteractionTarget();
-            return;
-        }
+        UpdateBusInterior();
 
-        bool freeLook = cameraMode == CameraMode.Fps || cameraMode == CameraMode.Tps;
+        // Always first person inside the bus (see ApplyCameraMode).
+        bool firstPerson = cameraMode == CameraMode.Fps || currentInterior != null;
+        bool freeLook = firstPerson || cameraMode == CameraMode.Tps;
         if (freeLook)
         {
             yaw += lookInput.x * mouseSensitivity;
             pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
 
             if (cameraRigRoot != null)
-                cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+                cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw + BusYaw, 0f);
         }
 
         bool isGrounded = controller.isGrounded;
@@ -840,9 +879,9 @@ public class PlayerController : NetworkBehaviour
             moveDirection = forward * inputDirection.z + right * inputDirection.x;
         }
 
-        if (cameraMode == CameraMode.Fps)
+        if (firstPerson)
         {
-            transform.rotation = Quaternion.Euler(0f, yaw, 0f);
+            transform.rotation = Quaternion.Euler(0f, yaw + BusYaw, 0f);
         }
         else if (moveDirection.sqrMagnitude > 0.0001f)
         {
@@ -850,40 +889,29 @@ public class PlayerController : NetworkBehaviour
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, rotationSpeed * Time.deltaTime);
         }
 
+        // A bus driven from another machine is moved by NetworkTransform in Update; push its
+        // colliders to where it's drawn this frame, or the walls/floor collide a frame behind.
+        if (currentInterior != null && currentInterior.IsKinematic)
+            Physics.SyncTransforms();
+
         float currentSpeed = isCrouching ? crouchSpeed : (sprintHeld ? sprintSpeed : moveSpeed);
         controller.Move(moveDirection * currentSpeed * Time.deltaTime);
 
+        bool jumped = false;
         if (jumpQueued && isGrounded)
         {
             verticalVelocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
+            jumped = true;
         }
         jumpQueued = false;
 
         verticalVelocity.y += gravity * Time.deltaTime;
         controller.Move(verticalVelocity * Time.deltaTime);
+        UpdateDrinkSpill(Time.deltaTime, jumped);
 
         UpdateInteractionTarget();
         UpdateThrowCharge(Time.deltaTime);
         UpdateBaggagePlacementPreview();
-    }
-
-    // First-person walking in the bus's own frame: yaw/pitch relative to the bus, the move
-    // clamped to the aisle and door area. No gravity/jumping - the feet stay on the floor.
-    private void UpdateInteriorWalking(float deltaTime)
-    {
-        jumpQueued = false;
-
-        yaw += lookInput.x * mouseSensitivity;
-        pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
-
-        Quaternion busRotation = currentInterior.transform.rotation;
-        transform.rotation = busRotation * Quaternion.Euler(0f, yaw, 0f);
-        if (cameraRigRoot != null)
-            cameraRigRoot.transform.rotation = transform.rotation * Quaternion.Euler(pitch, 0f, 0f);
-
-        Vector3 input = Vector3.ClampMagnitude(new Vector3(moveInput.x, 0f, moveInput.y), 1f);
-        Vector3 move = transform.forward * input.z + transform.right * input.x;
-        transform.position = currentInterior.ClampToWalkable(transform.position + move * interiorWalkSpeed * deltaTime);
     }
 
     // While holding a piece of baggage, aim resolves against BaggageCompartment colliders
@@ -992,8 +1020,8 @@ public class PlayerController : NetworkBehaviour
 
     // Nearest solid hit wins. Triggers are skipped - BaggageCompartment's AimCollider is a
     // trigger spanning the whole grid (it would hide placed bags behind it) - except triggers
-    // that are themselves interactables: the bus door, and seated passengers (whose
-    // CharacterController is off while seated, leaving only a trigger capsule).
+    // that are themselves interactables, like seated passengers (whose CharacterController is
+    // off while seated, leaving only a trigger capsule).
     private Interactable FindAimedInteractable(Vector3 origin, Vector3 direction)
     {
         RaycastHit[] hits = Physics.RaycastAll(origin, direction, interactRange, ~0, QueryTriggerInteraction.Collide);
@@ -1013,7 +1041,14 @@ public class PlayerController : NetworkBehaviour
                 continue;
             }
 
-            return collider.GetComponentInParent<Interactable>();
+            Interactable interactable = collider.GetComponentInParent<Interactable>();
+
+            // Every bus collider (walls, seats, floor) belongs to the Vehicle. Outside, any of
+            // them offers driving; inside, only the driver seat does.
+            if (interactable is Vehicle vehicle && currentInterior != null && !vehicle.IsDriverSeatCollider(collider))
+                return null;
+
+            return interactable;
         }
 
         return null;
@@ -1025,19 +1060,17 @@ public class PlayerController : NetworkBehaviour
         {
             case PickupInteractable pickup when pickup.IsPlaced:
                 return "Press R to retrieve";
-            case BusDoor:
-                if (currentInterior != null)
-                    return "E - Otobüsten in";
-                return heldPickup != null ? "Önce bavulu bırak (G)" : "E - Otobüse bin";
             case PassengerTicketHolder holder:
                 Passenger passenger = holder.GetComponent<Passenger>();
-                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
+                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && HeldDrink != DrinkType.None)
                 {
                     string wanted = DrinkTypes.DisplayName(passenger.WantedDrink);
-                    return HeldDrink != DrinkType.None
-                        ? $"E - {DrinkTypes.DisplayName(HeldDrink)} ver ({wanted} istiyor)"
-                        : $"{wanted} istiyor - E: bilet";
+                    return $"E - {DrinkTypes.DisplayName(HeldDrink)} ver ({wanted} istiyor)";
                 }
+                if (passenger != null && passenger.IsSeated && !passenger.TicketChecked)
+                    return "E - Bileti kontrol et";
+                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
+                    return $"{DrinkTypes.DisplayName(passenger.WantedDrink)} istiyor - E: bilet";
                 return holder.Prompt;
             default:
                 return target.Prompt;

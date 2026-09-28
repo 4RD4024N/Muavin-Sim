@@ -30,6 +30,7 @@ public class VehicleWheel : MonoBehaviour
     private float rollingSpeed;
 
     public bool IsSteerable => isSteerable;
+    public float Radius => radius; // world meters
     public bool IsGrounded { get; private set; }
     // How far the spring is squeezed right now (0 = hanging fully extended).
     public float Compression { get; private set; }
@@ -45,7 +46,10 @@ public class VehicleWheel : MonoBehaviour
         springStrength = supportedMass * omega * omega;
         damperStrength = 2f * dampingRatio * Mathf.Sqrt(springStrength * supportedMass);
         suspensionTravel = Physics.gravity.magnitude / (omega * omega);
-        springLength = suspensionTravel;
+        // Only the first time: re-sizing for a new load (passengers boarding) mustn't reset
+        // the spring's current length and jolt the bus.
+        if (springLength < 0f)
+            springLength = suspensionTravel;
 
         if (wheelCollider != null)
         {

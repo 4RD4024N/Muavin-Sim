@@ -1,0 +1,139 @@
+using UnityEngine;
+using UnityEngine.UI;
+
+// Bottom-right dashboard while the local player drives: speed, engine rpm (with a bar that
+// turns red toward the governor) and the gear. Builds itself at startup, like SatisfactionHud.
+public class VehicleHud : MonoBehaviour
+{
+    private GameObject panel;
+    private Text speedText;
+    private Text detailText;
+    private Text handbrakeText;
+    private RectTransform rpmFill;
+    private Image rpmFillImage;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Create()
+    {
+        GameObject root = new GameObject("VehicleHud");
+        DontDestroyOnLoad(root);
+        root.AddComponent<VehicleHud>();
+    }
+
+    private void Awake()
+    {
+        Canvas canvas = gameObject.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 50;
+        CanvasScaler scaler = gameObject.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+        panel = new GameObject("Dashboard", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(transform, false);
+        RectTransform panelRect = (RectTransform)panel.transform;
+        panelRect.anchorMin = panelRect.anchorMax = panelRect.pivot = new Vector2(1f, 0f);
+        panelRect.anchoredPosition = new Vector2(-30f, 30f);
+        panelRect.sizeDelta = new Vector2(320f, 170f);
+        Image panelImage = panel.GetComponent<Image>();
+        panelImage.color = new Color(0f, 0f, 0f, 0.55f);
+        panelImage.raycastTarget = false;
+
+        speedText = CreateText(panelRect, font, 64, TextAnchor.UpperRight, new Vector2(-20f, -10f), new Vector2(280f, 70f));
+        detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(280f, 40f));
+        Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(320f, 24f));
+        hint.text = "Shift/Ctrl: vites   M: otomatik   Space: el freni   F: kapı";
+        hint.color = new Color(1f, 1f, 1f, 0.7f);
+
+        handbrakeText = CreateText(panelRect, font, 22, TextAnchor.LowerRight, new Vector2(0f, 56f), new Vector2(520f, 30f));
+        handbrakeText.text = "<b>(P) EL FRENİ</b>";
+        handbrakeText.color = new Color(0.95f, 0.3f, 0.25f);
+
+        // Rpm bar along the bottom.
+        GameObject barBack = new GameObject("RpmBar", typeof(RectTransform), typeof(Image));
+        barBack.transform.SetParent(panelRect, false);
+        RectTransform backRect = (RectTransform)barBack.transform;
+        backRect.anchorMin = new Vector2(0f, 0f);
+        backRect.anchorMax = new Vector2(1f, 0f);
+        backRect.pivot = new Vector2(0.5f, 0f);
+        backRect.offsetMin = new Vector2(20f, 18f);
+        backRect.offsetMax = new Vector2(-20f, 34f);
+        barBack.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.15f);
+        barBack.GetComponent<Image>().raycastTarget = false;
+
+        GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+        fill.transform.SetParent(backRect, false);
+        rpmFill = (RectTransform)fill.transform;
+        rpmFill.anchorMin = Vector2.zero;
+        rpmFill.anchorMax = new Vector2(0f, 1f);
+        rpmFill.offsetMin = rpmFill.offsetMax = Vector2.zero;
+        rpmFillImage = fill.GetComponent<Image>();
+        rpmFillImage.raycastTarget = false;
+
+        panel.SetActive(false);
+    }
+
+    private static Text CreateText(RectTransform parent, Font font, int size, TextAnchor anchor, Vector2 position, Vector2 box)
+    {
+        GameObject obj = new GameObject("Text", typeof(RectTransform));
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = (RectTransform)obj.transform;
+        rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(1f, 1f);
+        rect.anchoredPosition = position;
+        rect.sizeDelta = box;
+        Text text = obj.AddComponent<Text>();
+        text.font = font;
+        text.fontSize = size;
+        text.alignment = anchor;
+        text.supportRichText = true;
+        text.raycastTarget = false;
+        text.color = Color.white;
+        return text;
+    }
+
+    private void Update()
+    {
+        Vehicle vehicle = null;
+        foreach (Vehicle candidate in Vehicle.All)
+        {
+            if (candidate != null && candidate.IsDrivenByLocalPlayer)
+            {
+                vehicle = candidate;
+                break;
+            }
+        }
+
+        if (vehicle == null)
+        {
+            if (panel.activeSelf)
+                panel.SetActive(false);
+            return;
+        }
+        if (!panel.activeSelf)
+            panel.SetActive(true);
+
+        float kmh = Mathf.Abs(vehicle.ForwardSpeed) * 3.6f;
+        speedText.text = $"{kmh:0}<size=28> km/h</size>";
+
+        // Warnings row: handbrake, open doors (the interlock holds the bus), and the load.
+        string warnings = "";
+        if (vehicle.Handbrake)
+            warnings += "(P) EL FRENİ   ";
+        if (vehicle.DoorsOpen)
+            warnings += "KAPI AÇIK (F)   ";
+        warnings += $"<color=#FFFFFF><size=18>Yük: {vehicle.TotalMass / 1000f:0.0} t</size></color>";
+        handbrakeText.text = $"<b>{warnings}</b>";
+
+        float rpm = vehicle.EngineRpm;
+        string gear = vehicle.GearLabel == "R" ? "R" : $"{vehicle.GearModeLabel} {vehicle.GearLabel}";
+        detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>";
+
+        float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));
+        rpmFill.anchorMax = new Vector2(fraction, 1f);
+        rpmFillImage.color = fraction < 0.75f ? new Color(0.4f, 0.85f, 0.4f)
+            : fraction < 0.92f ? new Color(0.95f, 0.8f, 0.3f)
+            : new Color(0.95f, 0.3f, 0.25f);
+    }
+}

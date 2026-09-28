@@ -22,6 +22,8 @@ public enum BaggageSizeCategory
 public struct PassengerTicket : INetworkSerializable, System.IEquatable<PassengerTicket>
 {
     public byte bagCount;
+    // Index into BusInterior's seats (shown to players as seatIndex + 1).
+    public byte seatIndex;
     public BaggageSizeCategory size0;
     public byte color0;
     public short code0;
@@ -42,6 +44,7 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
     public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
     {
         serializer.SerializeValue(ref bagCount);
+        serializer.SerializeValue(ref seatIndex);
         serializer.SerializeValue(ref size0);
         serializer.SerializeValue(ref color0);
         serializer.SerializeValue(ref code0);
@@ -140,7 +143,7 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
 
     public bool Equals(PassengerTicket other)
     {
-        return bagCount == other.bagCount
+        return bagCount == other.bagCount && seatIndex == other.seatIndex
             && size0 == other.size0 && color0 == other.color0 && code0 == other.code0 && delivered0 == other.delivered0
             && size1 == other.size1 && color1 == other.color1 && code1 == other.code1 && delivered1 == other.delivered1
             && size2 == other.size2 && color2 == other.color2 && code2 == other.code2 && delivered2 == other.delivered2

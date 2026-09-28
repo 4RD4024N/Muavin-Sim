@@ -52,6 +52,11 @@ public class PassengerTicketHolder : Interactable
     public override void Interact(GameObject interactor)
     {
         TicketMenu.ShowFor(this);
+
+        // Looking at a seated passenger's ticket is the ticket check (the fare is collected).
+        Passenger passenger = GetComponent<Passenger>();
+        if (passenger != null && passenger.IsSeated && !passenger.TicketChecked)
+            passenger.RequestTicketCheck();
     }
 
     // Server-only: PickupInteractable.RequestDeliverServerRpc is the sole caller, and that

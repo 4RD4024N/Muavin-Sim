@@ -18,11 +18,28 @@ public class Vehicle : Interactable
 {
     public const ulong UnoccupiedSentinel = ulong.MaxValue;
 
+    [Header("Engine & gearbox (drive force comes from here, through the driven wheels)")]
+    [SerializeField] private VehicleDrivetrain drivetrain = new VehicleDrivetrain();
+
     [Header("Driving")]
-    [SerializeField] private float engineForce = 70000f;   // newtons, shared by the driven (rear) wheels
     [SerializeField] private float brakeForce = 60000f;    // newtons, shared by all wheels
-    [SerializeField] private float maxSpeed = 22f;         // ~80 km/h
+    [SerializeField] private float handbrakeForce = 40000f; // Space toggles it while driving
+    // Door interlock: with the doors open the throttle is cut and this brake holds the bus,
+    // like the door brake on real buses. F opens/closes the doors (driver).
+    [SerializeField] private float doorBrakeForce = 45000f;
+
+    [Header("Load")]
+    // Every passenger on board (and their bags) adds to the mass, so a full bus pulls away
+    // and stops more slowly. Suspension is re-sized for the new mass.
+    [SerializeField] private float massPerPassenger = 75f;
+    [SerializeField] private float massPerBag = 15f;
+    [SerializeField] private float maxSpeed = 31f;         // speed limiter, ~110 km/h like a coach
     [SerializeField] private float reverseMaxSpeed = 6f;
+    // Resistance a real bus fights: air (drag coefficient x frontal area, m²) and tire rolling.
+    [SerializeField] private float dragArea = 4.8f;
+    [SerializeField] private float rollingResistance = 0.008f;
+    // Small leftover damping; the real drag above does the rest (0.05 used to cap top speed).
+    [SerializeField] private float bodyLinearDamping = 0.002f;
     [SerializeField] private float maxSteerAngle = 30f;
     [SerializeField] private float steerSpeed = 60f;
     // Share of each wheel's sideways slip removed per physics step. Higher = the bus follows
@@ -70,6 +87,12 @@ public class Vehicle : Interactable
     [Header("Seating")]
     [SerializeField] private Transform driverSeat;
     [SerializeField] private Transform exitPoint;
+    // From inside the bus, only aiming at this collider offers driving (walls/seats don't).
+    [SerializeField] private Collider driverSeatCollider;
+
+    // Disabled box spanning the whole hull: not a collider any more (the model-shaped ones
+    // are children), just the solid-body size for the inertia below and RoadGenerator.
+    [SerializeField] private BoxCollider hullExtents;
 
     [Header("Wheels (steerable front wheel(s) turn; all wheels drive)")]
     [SerializeField] private VehicleWheel[] steerableWheels;
@@ -89,6 +112,53 @@ public class Vehicle : Interactable
 
     public bool RoadEnabled => roadEnabled.Value;
 
+    // Open at the start: passengers board at the terminal.
+    private readonly NetworkVariable<bool> doorsOpen = new NetworkVariable<bool>(
+        true,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server);
+
+    public bool DoorsOpen => doorsOpen.Value;
+    public float LoadMass { get; private set; } // kg added by passengers and bags
+    public float TotalMass => body != null ? body.mass : 0f;
+
+    private float emptyMass;
+    private float nextLoadCheck;
+    private BusInterior interior;
+
+    // Engine state for the sound on every peer (the driver's machine simulates it).
+    private readonly NetworkVariable<float> netEngineRpm = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<float> netAccelerator = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<float> netBrake = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<int> netGear = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+    public static readonly List<Vehicle> All = new List<Vehicle>();
+
+    private float accelerator;
+    private float brakeAmount;
+    private bool handbrake;
+
+    // Dashboard/sound readouts.
+    public float ForwardSpeed { get; private set; } // m/s along the bus, negative in reverse
+    public float EngineRpm => SimulatesLocally ? drivetrain.Rpm : netEngineRpm.Value;
+    public float Accelerator => SimulatesLocally ? accelerator : netAccelerator.Value;
+    // 0-1 share of full braking (service brake, handbrake or the parked-bus brake).
+    public float BrakeAmount => SimulatesLocally ? brakeAmount : netBrake.Value;
+    // Current gear (-1 reverse); every change fires the shift hiss on all peers.
+    public int Gear => SimulatesLocally ? drivetrain.Gear : netGear.Value;
+    public bool Handbrake => handbrake;
+    public bool EngineRunning => IsOccupied;
+    public string GearLabel => drivetrain.GearLabel;
+    public string GearModeLabel => drivetrain.ModeLabel;
+    public float RedlineRpm => drivetrain.RedlineRpm;
+    public float IdleRpm => drivetrain.IdleRpm;
+
+    private bool SimulatesLocally => body != null && !body.isKinematic;
+
     private Rigidbody body;
     private InputSystem_Actions inputActions;
     private PlayerController currentDriverController;
@@ -107,12 +177,17 @@ public class Vehicle : Interactable
     private void Awake()
     {
         body = GetComponent<Rigidbody>();
+        interior = GetComponent<BusInterior>();
+        emptyMass = body.mass;
+        body.linearDamping = bodyLinearDamping;
         PlaceCenterOfMass();
+        SetSolidHullInertia();
         body.maxDepenetrationVelocity = maxDepenetrationSpeed;
         lastPosition = transform.position;
         MakeBodyCollidersFrictionless();
         BuildDrivenAxles();
         BuildAllAxles();
+        MeasureDriveWheelRadius();
 
         // Pitch and roll are free: the springs and anti-roll bars hold the body level and
         // let it dive/lean. Locking them (and snapping the hull back level every step to
@@ -123,14 +198,20 @@ public class Vehicle : Interactable
         inputActions = new InputSystem_Actions();
     }
 
+    private void OnEnable() => All.Add(this);
+    private void OnDisable() => All.Remove(this);
+
     public override void OnNetworkSpawn()
     {
+        doorsOpen.OnValueChanged += HandleDoorsChanged;
+        HandleDoorsChanged(doorsOpen.Value, doorsOpen.Value);
         driverClientId.OnValueChanged += HandleDriverChanged;
         ApplyDriverState(driverClientId.Value);
     }
 
     public override void OnNetworkDespawn()
     {
+        doorsOpen.OnValueChanged -= HandleDoorsChanged;
         driverClientId.OnValueChanged -= HandleDriverChanged;
         DisableLocalDrivingInput();
     }
@@ -171,11 +252,67 @@ public class Vehicle : Interactable
         driverClientId.Value = requesterId;
     }
 
-    // Q toggles road laying - driver only, same raw-keyboard style as the P/T menu toggles.
+    // Driver keys, same raw-keyboard style as the P/T menu toggles: Q toggles road laying,
+    // Shift/Ctrl shift up/down (switching the gearbox to manual), M back to automatic,
+    // Space pulls/releases the handbrake.
+    // The gearbox lives on the driver's machine, which is the one simulating the bus.
     private void Update()
     {
-        if (IsDrivenByLocalPlayer && Keyboard.current != null && Keyboard.current.qKey.wasPressedThisFrame)
+        Keyboard keyboard = Keyboard.current;
+        if (!IsDrivenByLocalPlayer || keyboard == null)
+            return;
+
+        if (keyboard.qKey.wasPressedThisFrame)
             RequestToggleRoadServerRpc();
+        if (keyboard.leftShiftKey.wasPressedThisFrame || keyboard.rightShiftKey.wasPressedThisFrame)
+            drivetrain.ShiftUp();
+        if (keyboard.leftCtrlKey.wasPressedThisFrame || keyboard.rightCtrlKey.wasPressedThisFrame)
+            drivetrain.ShiftDown();
+        if (keyboard.mKey.wasPressedThisFrame)
+            drivetrain.SetAutomatic();
+        if (keyboard.spaceKey.wasPressedThisFrame)
+            handbrake = !handbrake;
+        if (keyboard.fKey.wasPressedThisFrame)
+            RequestToggleDoorsServerRpc();
+    }
+
+    [Rpc(SendTo.Server)]
+    private void RequestToggleDoorsServerRpc(RpcParams rpcParams = default)
+    {
+        if (driverClientId.Value != rpcParams.Receive.SenderClientId)
+            return;
+        doorsOpen.Value = !doorsOpen.Value;
+    }
+
+    private void HandleDoorsChanged(bool previous, bool current)
+    {
+        if (interior != null)
+            interior.ApplyDoors(current);
+    }
+
+    // Sum of what's on board: seated passengers plus the bags on their tickets.
+    private void UpdateLoadMass()
+    {
+        if (Time.time < nextLoadCheck)
+            return;
+        nextLoadCheck = Time.time + 0.5f;
+
+        float load = 0f;
+        foreach (Passenger passenger in Passenger.All)
+        {
+            if (passenger == null || !passenger.IsSeated)
+                continue;
+            load += massPerPassenger + massPerBag * passenger.BagCount;
+        }
+        LoadMass = load;
+
+        float target = emptyMass + load;
+        if (Mathf.Abs(body.mass - target) > 1f)
+        {
+            body.mass = target;
+            SetSolidHullInertia();
+            ApplySuspensionSettings();
+        }
     }
 
     [Rpc(SendTo.Server)]
@@ -289,6 +426,7 @@ public class Vehicle : Interactable
         {
             float remoteSpeed = Vector3.Dot(transform.position - lastPosition, hullForward) / dt;
             lastPosition = transform.position;
+            ForwardSpeed = Mathf.Lerp(ForwardSpeed, remoteSpeed, 0.2f); // network steps are uneven
             foreach (VehicleWheel wheel in allWheels)
             {
                 if (wheel == null)
@@ -299,11 +437,13 @@ public class Vehicle : Interactable
             return;
         }
         lastPosition = transform.position;
+        UpdateLoadMass();
 
         bool driving = IsSpawned && IsOwner && IsOccupied;
         float throttle = driving ? driveInput.y : 0f;
         float steerInput = driving ? driveInput.x : 0f;
         float forwardSpeed = Vector3.Dot(body.linearVelocity, hullForward);
+        ForwardSpeed = forwardSpeed;
 
         // Slightly less steering lock at top speed so it doesn't snap around, but most of it
         // stays - cutting it hard made the bus stop turning as soon as you accelerated.
@@ -311,8 +451,11 @@ public class Vehicle : Interactable
         float targetSteer = steerInput * maxSteerAngle * Mathf.Lerp(1f, 0.7f, speedFactor);
         currentSteerAngle = Mathf.MoveTowards(currentSteerAngle, targetSteer, steerSpeed * dt);
 
-        float drive = 0f;
+        // W/S: pedal toward the direction of travel accelerates; against it brakes, and once
+        // stopped the gearbox goes into reverse (or back to drive).
         float brake = 0f;
+        accelerator = 0f;
+        bool wantReverse = drivetrain.Gear == -1;
         if (Mathf.Abs(throttle) > 0.05f)
         {
             bool opposingMotion = forwardSpeed * throttle < 0f && Mathf.Abs(forwardSpeed) > 0.5f;
@@ -322,19 +465,39 @@ public class Vehicle : Interactable
             }
             else
             {
+                wantReverse = throttle < 0f;
                 float limit = throttle > 0f ? maxSpeed : reverseMaxSpeed;
-                if (Mathf.Abs(forwardSpeed) < limit)
-                    drive = throttle * engineForce;
+                accelerator = Mathf.Abs(forwardSpeed) < limit ? Mathf.Abs(throttle) : 0f; // speed limiter
             }
         }
         else if (!driving || Mathf.Abs(forwardSpeed) < 0.3f)
         {
             brake = brakeForce; // parking brake: holds the bus still when nobody is driving
         }
-        else
+
+        if (handbrake && driving)
+            brake = Mathf.Max(brake, handbrakeForce);
+        if (doorsOpen.Value)
         {
-            brake = brakeForce * 0.06f; // coasting drag
+            accelerator = 0f; // door interlock
+            brake = Mathf.Max(brake, doorBrakeForce);
         }
+        brakeAmount = Mathf.Clamp01(brake / Mathf.Max(1f, brakeForce));
+
+        float drive = drivetrain.Step(accelerator, wantReverse, driving, forwardSpeed, DriveWheelRadius, dt);
+        if (IsSpawned && IsOwner)
+        {
+            if (Mathf.Abs(netEngineRpm.Value - drivetrain.Rpm) > 10f)
+                netEngineRpm.Value = drivetrain.Rpm;
+            if (Mathf.Abs(netAccelerator.Value - accelerator) > 0.05f)
+                netAccelerator.Value = accelerator;
+            if (Mathf.Abs(netBrake.Value - brakeAmount) > 0.05f)
+                netBrake.Value = brakeAmount;
+            if (netGear.Value != drivetrain.Gear)
+                netGear.Value = drivetrain.Gear;
+        }
+
+        ApplyDriveResistance();
 
         int wheelCount = 0;
         foreach (VehicleWheel wheel in allWheels)
@@ -391,6 +554,39 @@ public class Vehicle : Interactable
         }
 
         KeepOnGround(groundedCount, wheelCount);
+    }
+
+    private float driveWheelRadius = 0.5f;
+    private float DriveWheelRadius => driveWheelRadius;
+
+    // Air drag grows with speed squared, rolling resistance is constant - together they set
+    // the top speed and how the bus coasts, like a real one (instead of heavy linear damping).
+    private void ApplyDriveResistance()
+    {
+        Vector3 velocity = body.linearVelocity;
+        float speed = velocity.magnitude;
+        if (speed < 0.01f)
+            return;
+
+        float aero = 0.5f * 1.225f * dragArea * speed * speed;
+        float rolling = rollingResistance * body.mass * Physics.gravity.magnitude * Mathf.Clamp01(speed / 0.5f);
+        body.AddForce(-velocity / speed * (aero + rolling));
+    }
+
+    private void MeasureDriveWheelRadius()
+    {
+        float total = 0f;
+        int count = 0;
+        foreach (VehicleWheel[] axle in drivenAxles)
+        {
+            foreach (VehicleWheel wheel in axle)
+            {
+                total += wheel.Radius;
+                count++;
+            }
+        }
+        if (count > 0 && total > 0f)
+            driveWheelRadius = total / count;
     }
 
     // 0 (open): both wheels always get the same force, capped by whichever wheel has less
@@ -531,6 +727,26 @@ public class Vehicle : Interactable
     // it: the bus is scaled 0.5 and Rigidbody.centerOfMass doesn't take that scale the way
     // Transform local space does - a local-space value landed twice as far from the model's
     // off-center pivot, out past the left wheels, and the bus sat tipped onto them.
+    public bool IsDriverSeatCollider(Collider candidate) => candidate != null && candidate == driverSeatCollider;
+
+    // The hull is now thin walls, floor, roof and seats; Unity's automatic inertia from those
+    // would treat the bus as a hollow shell and change how it rolls and turns. Use a solid box
+    // of the hull's size instead, as when the hull was one box collider.
+    private void SetSolidHullInertia()
+    {
+        if (hullExtents == null)
+            return;
+
+        Vector3 size = Vector3.Scale(hullExtents.size, transform.lossyScale);
+        size = new Vector3(Mathf.Abs(size.x), Mathf.Abs(size.y), Mathf.Abs(size.z));
+        float m = body.mass / 12f;
+        body.inertiaTensor = new Vector3(
+            m * (size.y * size.y + size.z * size.z),
+            m * (size.x * size.x + size.z * size.z),
+            m * (size.x * size.x + size.y * size.y));
+        body.inertiaTensorRotation = Quaternion.identity;
+    }
+
     private void PlaceCenterOfMass()
     {
         if (allWheels == null)

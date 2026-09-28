@@ -2,15 +2,17 @@ using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
-// A passenger's ride: their seat on the bus, how satisfied they are, and what they'd like to
-// drink. The server runs all the rules; every peer shows the result (seated pose, the
-// label above their head).
+// A passenger's ride: their seat on the bus, how satisfied they are, what they're asking for
+// (and how long they'll wait for it), and whether the conductor has checked their ticket.
+// The server runs all the rules; every peer shows the result (seated pose, the label above
+// their head, short spoken replies).
 //
 // Runs late so the seat snap in LateUpdate wins over NetworkTransform moving the NPC.
 [DefaultExecutionOrder(1000)]
 public class Passenger : NetworkBehaviour
 {
-    private const float HipHeight = 1f; // hip pivot height of the humanoid rig above its feet
+    // Hip pivot height of the humanoid rig above its feet (PlayerSceneSetup.HumanFigureScale).
+    private const float HipHeight = 0.85f;
 
     public static readonly List<Passenger> All = new List<Passenger>();
 
@@ -22,13 +24,18 @@ public class Passenger : NetworkBehaviour
     [SerializeField] private float crashAcceleration = 6f;
     [SerializeField] private float crashPenalty = 12f;
     [SerializeField] private float calmRecovery = 0.05f;         // per second on a smooth ride, nothing wanted
-    [SerializeField] private float thirstDecay = 0.4f;           // per second while a drink request waits
-    [SerializeField] private float servedBonus = 15f;
-    [SerializeField] private float wrongDrinkPenalty = 2f;
+    [SerializeField] private float thirstDecay = 0.4f;           // per second while a request waits
+    [SerializeField] private float servedBonus = 15f;            // for a full cup; scaled by how full
+    [SerializeField] private float wrongItemPenalty = 2f;
 
-    [Header("Drink requests (seconds)")]
+    [Header("Requests (seconds)")]
     [SerializeField] private Vector2 firstRequestDelay = new Vector2(15f, 30f);
     [SerializeField] private Vector2 nextRequestDelay = new Vector2(40f, 80f);
+    // How long they wait for what they asked for before giving up (and sulking).
+    [SerializeField] private float requestPatience = 60f;
+    [SerializeField] private float gaveUpPenalty = 10f;
+    // A cup emptier than this is refused.
+    [SerializeField, Range(0f, 1f)] private float minimumCupFill = 0.35f;
 
     private readonly NetworkVariable<int> seatIndex = new NetworkVariable<int>(
         -1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
@@ -36,12 +43,19 @@ public class Passenger : NetworkBehaviour
         75f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<byte> wantedDrink = new NetworkVariable<byte>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // Server time when the current request runs out of patience.
+    private readonly NetworkVariable<double> requestExpiresAt = new NetworkVariable<double>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<bool> ticketChecked = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private CharacterController controller;
     private HumanoidLimbAnimator limbAnimator;
     private PassengerTicketHolder ticketHolder;
     private BusInterior interior;
     private TextMesh label;
+    private string speech;
+    private float speechUntil;
 
     // Server-side working values; pushed to the NetworkVariables only on meaningful change.
     private float serverSatisfaction;
@@ -49,8 +63,18 @@ public class Passenger : NetworkBehaviour
     private float crashCooldownEnd;
 
     public bool IsSeated => seatIndex.Value >= 0;
+    public int SeatIndex => seatIndex.Value;
     public float Satisfaction => satisfaction.Value;
     public DrinkType WantedDrink => (DrinkType)wantedDrink.Value;
+    public bool TicketChecked => ticketChecked.Value;
+    public string PassengerName => ticketHolder != null ? ticketHolder.PassengerName : name;
+    public int BagCount => ticketHolder != null ? ticketHolder.Ticket.bagCount : 0;
+    public int TicketSeat => ticketHolder != null ? ticketHolder.Ticket.seatIndex : -1;
+    public float RequestSecondsLeft => WantedDrink == DrinkType.None ? 0f
+        : Mathf.Max(0f, (float)(requestExpiresAt.Value - ServerNow));
+    public float RequestPatience => requestPatience;
+
+    private static double ServerNow => NetworkManager.Singleton != null ? NetworkManager.Singleton.ServerTime.Time : Time.timeAsDouble;
 
     private void Awake()
     {
@@ -80,14 +104,11 @@ public class Passenger : NetworkBehaviour
         seatIndex.OnValueChanged -= HandleSeatChanged;
     }
 
-    // Server only - called once the passenger reaches the bus door.
-    public bool TryBoard(BusInterior bus)
+    // Server only - called once the passenger has walked up the stairs to their seat
+    // (NpcFollower claims it from the bus when they start boarding).
+    public bool Sit(BusInterior bus, int seat)
     {
-        if (!IsServer || IsSeated || bus == null)
-            return false;
-
-        int seat = bus.ClaimSeat();
-        if (seat < 0)
+        if (!IsServer || IsSeated || bus == null || bus.GetSeat(seat) == null)
             return false;
 
         interior = bus;
@@ -96,25 +117,70 @@ public class Passenger : NetworkBehaviour
         return true;
     }
 
-    // Server only. True when the drink was what they wanted (the player's cup is used up);
-    // a wrong drink is refused and costs a little satisfaction.
-    public bool TryServe(DrinkType drink)
+    // Server only - getting up to leave the bus (rest stop or arrival). Any open request is
+    // dropped; the seat stays theirs (the bus keeps the claim) for when they come back.
+    public void Stand()
+    {
+        if (!IsServer || !IsSeated)
+            return;
+        wantedDrink.Value = 0;
+        seatIndex.Value = -1;
+    }
+
+    // Server only. True when the item was what they wanted (the player's cup/bottle is used
+    // up). A wrong item, or a cup that has mostly spilled, is refused.
+    public bool TryServe(DrinkType drink, float cupFill)
     {
         if (!IsServer || !IsSeated || drink == DrinkType.None || wantedDrink.Value == 0)
             return false;
 
         if ((DrinkType)wantedDrink.Value != drink)
         {
-            serverSatisfaction -= wrongDrinkPenalty;
+            serverSatisfaction -= wrongItemPenalty;
             PushSatisfaction(force: true);
+            SayClientRpc($"Ben {DrinkTypes.DisplayName(WantedDrink).ToLowerInvariant()} istemiştim!");
             return false;
         }
 
-        serverSatisfaction += servedBonus;
+        if (DrinkTypes.CanSpill(drink) && cupFill < minimumCupFill)
+        {
+            serverSatisfaction -= wrongItemPenalty;
+            PushSatisfaction(force: true);
+            SayClientRpc("Bu bardak yarı boş!");
+            return false;
+        }
+
+        float fill = DrinkTypes.CanSpill(drink) ? Mathf.Clamp01(cupFill) : 1f;
+        serverSatisfaction += servedBonus * fill;
         wantedDrink.Value = 0;
         nextRequestTime = Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y);
         PushSatisfaction(force: true);
+        SayClientRpc(fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
         return true;
+    }
+
+    // E on a seated passenger: they hand over their ticket to be checked (the fare counts
+    // at the end of the trip only for checked tickets).
+    public void RequestTicketCheck() => CheckTicketServerRpc();
+
+    [Rpc(SendTo.Server)]
+    private void CheckTicketServerRpc()
+    {
+        if (!IsSeated || ticketChecked.Value)
+            return;
+        ticketChecked.Value = true;
+        bool rightSeat = seatIndex.Value == TicketSeat;
+        SayClientRpc(rightSeat ? "Buyrun, biletim." : $"Buyrun... benim koltuğum {TicketSeat + 1} numaraymış.");
+    }
+
+    // Server only: a line said out loud (shown above the head on every peer).
+    public void Say(string text) => SayClientRpc(text);
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void SayClientRpc(string text)
+    {
+        speech = text;
+        speechUntil = Time.time + 3.5f;
     }
 
     private void Update()
@@ -148,9 +214,24 @@ public class Passenger : NetworkBehaviour
                 serverSatisfaction += calmRecovery * dt;
 
             if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)
-                wantedDrink.Value = (byte)(Random.value < 0.5f ? DrinkType.Tea : DrinkType.Water);
+            {
+                DrinkType request = DrinkTypes.Requestable[Random.Range(0, DrinkTypes.Requestable.Length)];
+                wantedDrink.Value = (byte)request;
+                requestExpiresAt.Value = ServerNow + requestPatience;
+            }
             else if (wantedDrink.Value != 0)
+            {
                 serverSatisfaction -= thirstDecay * dt;
+                if (ServerNow >= requestExpiresAt.Value)
+                {
+                    // Waited too long: gives up on it, clearly unhappy.
+                    serverSatisfaction -= gaveUpPenalty;
+                    wantedDrink.Value = 0;
+                    nextRequestTime = Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y);
+                    PushSatisfaction(force: true);
+                    SayClientRpc("Boş ver, istemiyorum artık!");
+                }
+            }
         }
 
         PushSatisfaction(force: false);
@@ -163,19 +244,28 @@ public class Passenger : NetworkBehaviour
             satisfaction.Value = serverSatisfaction;
     }
 
+    // Server only (trip rules), e.g. being left behind at a stop.
+    public void AddSatisfaction(float amount)
+    {
+        if (!IsServer)
+            return;
+        serverSatisfaction += amount;
+        PushSatisfaction(force: true);
+    }
+
     private void HandleSeatChanged(int previous, int current) => ApplySeated();
 
     private void ApplySeated()
     {
+        if (limbAnimator != null)
+            limbAnimator.SetSeated(IsSeated);
         if (!IsSeated)
-            return;
+            return; // standing: NpcFollower (server) decides whether the controller is on
 
         // Off the ground and onto a moving bus: the CharacterController would otherwise
         // shove against the bus hull every frame.
         if (controller != null)
             controller.enabled = false;
-        if (limbAnimator != null)
-            limbAnimator.SetSeated(true);
     }
 
     private void LateUpdate()
@@ -197,10 +287,18 @@ public class Passenger : NetworkBehaviour
         if (label == null)
             return;
 
+        var text = new System.Text.StringBuilder();
+        if (Time.time < speechUntil && !string.IsNullOrEmpty(speech))
+            text.Append($"<color=#FFFFFF><i>\"{speech}\"</i></color>\n");
+        if (WantedDrink != DrinkType.None)
+            text.Append($"<color=#FFFFFF>{DrinkTypes.DisplayName(WantedDrink)} istiyor ({RequestSecondsLeft:0})</color>\n");
+        if (IsSeated && !TicketChecked)
+            text.Append("<color=#9FD3FF>Bilet?</color>\n");
+
         float value = satisfaction.Value;
         string color = value >= 70f ? "#6BE36B" : value >= 40f ? "#F2D24B" : "#F25A4B";
-        string request = WantedDrink != DrinkType.None ? $"<color=#FFFFFF>{DrinkTypes.DisplayName(WantedDrink)} istiyor!</color>\n" : "";
-        label.text = $"{request}<color={color}>%{value:0}</color>";
+        text.Append($"<color={color}>%{value:0}</color>");
+        label.text = text.ToString();
 
         Camera viewer = FindViewerCamera();
         if (viewer != null)
@@ -226,7 +324,7 @@ public class Passenger : NetworkBehaviour
     {
         GameObject labelObj = new GameObject("PassengerLabel");
         labelObj.transform.SetParent(parent, false);
-        labelObj.transform.localPosition = new Vector3(0f, 2.35f, 0f);
+        labelObj.transform.localPosition = new Vector3(0f, 2.05f, 0f);
 
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         TextMesh text = labelObj.AddComponent<TextMesh>();

@@ -1,0 +1,92 @@
+using UnityEngine;
+
+// Helpers for the vehicle's synthesized sound loops. Loops stay seamless as long as every
+// tone is a whole multiple of 1/loopLength and noise goes through CircularLowPass.
+public static class ProceduralAudio
+{
+    public const int SampleRate = 44100;
+
+    public static float[] WhiteNoise(int length, System.Random random)
+    {
+        float[] noise = new float[length];
+        for (int i = 0; i < length; i++)
+            noise[i] = (float)(random.NextDouble() * 2.0 - 1.0);
+        return noise;
+    }
+
+    // One-pole low-pass run twice around the loop, keeping the second lap, so the output is
+    // periodic (no jump where the loop wraps).
+    public static void CircularLowPass(float[] data, float cutoffHz)
+    {
+        float alpha = 1f - Mathf.Exp(-2f * Mathf.PI * cutoffHz / SampleRate);
+        float state = 0f;
+        float[] output = new float[data.Length];
+        for (int lap = 0; lap < 2; lap++)
+        {
+            for (int i = 0; i < data.Length; i++)
+            {
+                state += alpha * (data[i] - state);
+                output[i] = state;
+            }
+        }
+        System.Array.Copy(output, data, data.Length);
+    }
+
+    // First-order high-pass (the input minus its circular low-pass), loop-safe.
+    public static void CircularHighPass(float[] data, float cutoffHz)
+    {
+        float[] low = (float[])data.Clone();
+        CircularLowPass(low, cutoffHz);
+        for (int i = 0; i < data.Length; i++)
+            data[i] -= low[i];
+    }
+
+    // Noise between lowHz and highHz (circular, so still loop-safe).
+    public static float[] BandNoise(int length, float lowHz, float highHz, System.Random random)
+    {
+        float[] noise = WhiteNoise(length, random);
+        float[] low = (float[])noise.Clone();
+        CircularLowPass(low, lowHz);
+        for (int i = 0; i < length; i++)
+            noise[i] -= low[i];
+        CircularLowPass(noise, highHz);
+        return noise;
+    }
+
+    public static AudioClip ToClip(string name, float[] samples, float peakLevel)
+    {
+        float mean = 0f;
+        foreach (float s in samples)
+            mean += s;
+        mean /= samples.Length;
+        float peak = 0.0001f;
+        for (int i = 0; i < samples.Length; i++)
+        {
+            samples[i] -= mean;
+            peak = Mathf.Max(peak, Mathf.Abs(samples[i]));
+        }
+        for (int i = 0; i < samples.Length; i++)
+            samples[i] *= peakLevel / peak;
+
+        AudioClip clip = AudioClip.Create(name, samples.Length, 1, SampleRate, false);
+        clip.SetData(samples, 0);
+        return clip;
+    }
+
+    public static AudioSource AddLoopSource(GameObject host, AudioClip clip, float minDistance, float maxDistance)
+    {
+        AudioSource source = host.GetComponent<AudioSource>();
+        if (source == null)
+            source = host.AddComponent<AudioSource>();
+        source.clip = clip;
+        source.loop = true;
+        source.playOnAwake = false;
+        source.spatialBlend = 1f;
+        source.dopplerLevel = 0f; // network-replicated motion would make it warble
+        source.rolloffMode = AudioRolloffMode.Logarithmic;
+        source.minDistance = minDistance;
+        source.maxDistance = maxDistance;
+        source.volume = 0f;
+        return source;
+    }
+}
