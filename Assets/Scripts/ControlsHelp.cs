@@ -1,0 +1,117 @@
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.EventSystems;
+using UnityEngine.InputSystem;
+using UnityEngine.UI;
+
+// H: every key on one card, on foot and at the wheel - and a small reminder in the corner
+// that it's there. Builds itself at startup, like the other HUDs.
+public class ControlsHelp : MonoBehaviour
+{
+    private const string OnFoot =
+        "<b>Yürürken</b>\n" +
+        "WASD - yürü   Shift - koş   Space - zıpla   C - çömel\n" +
+        "Fare - bak   V - kamera görünümü\n" +
+        "E - etkileşim: bilet kontrolü, ikram al / ver, bagaj al, direksiyona geç\n" +
+        "Sol tık - bagajı bagaj bölmesine yerleştir   PgUp / PgDn - bagajı döndür\n" +
+        "R - bölmedeki bagajı çıkar   E (varışta) - bagajı sahibine ver\n" +
+        "G - elindekini bırak (basılı tut: fırlat), içeceği dök";
+
+    private const string Loop =
+        "<b>Sefer</b>\n" +
+        "Otogar: yolcuların bagajlarını bölmeye yükle, yolcu biner; biletleri kontrol et, zamanında kalk.\n" +
+        "Yolda: ikram et, radara dikkat, molada yoklama yap. Varışta bagajları sahiplerine teslim et.\n" +
+        "Rapor: para ve tecrübe kazanırsın; seviye atlayınca yetenek puanı (T).";
+
+    private const string Driving =
+        "<b>Sürerken</b>\n" +
+        "W - gaz   S - fren, durunca geri   A / D - direksiyon\n" +
+        "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
+        "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
+        "Space - el freni   F - kapılar   Q - yol   E - direksiyondan kalk";
+
+    private const string Menus =
+        "<b>Menüler</b>\n" +
+        "P - ayarlar   T - yetenek ağacı   H - bu yardım";
+
+    private GameObject card;
+    private Text reminder;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void Create()
+    {
+        GameObject root = new GameObject("ControlsHelp");
+        DontDestroyOnLoad(root);
+        root.AddComponent<ControlsHelp>();
+    }
+
+    private void Awake()
+    {
+        Canvas canvas = gameObject.AddComponent<Canvas>();
+        canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+        canvas.sortingOrder = 70;
+        CanvasScaler scaler = gameObject.AddComponent<CanvasScaler>();
+        scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        scaler.referenceResolution = new Vector2(1920f, 1080f);
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+        card = new GameObject("Card", typeof(RectTransform), typeof(Image));
+        card.transform.SetParent(transform, false);
+        RectTransform cardRect = (RectTransform)card.transform;
+        cardRect.anchorMin = cardRect.anchorMax = cardRect.pivot = new Vector2(0.5f, 0.5f);
+        cardRect.sizeDelta = new Vector2(1000f, 720f);
+        Image background = card.GetComponent<Image>();
+        background.color = new Color(0.08f, 0.09f, 0.12f, 0.92f);
+        background.raycastTarget = false;
+
+        Text body = CreateText(cardRect, font, 21, TextAnchor.UpperLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(940f, 670f));
+        body.text = "<size=32><b>Kontroller</b></size>\n\n" + Loop + "\n\n" + OnFoot + "\n\n" + Driving + "\n\n" + Menus;
+        card.SetActive(false);
+
+        reminder = CreateText((RectTransform)transform, font, 18, TextAnchor.LowerLeft, new Vector2(0f, 0f), new Vector2(20f, 16f), new Vector2(300f, 30f));
+        reminder.text = "H: kontroller";
+        reminder.color = new Color(1f, 1f, 1f, 0.6f);
+    }
+
+    private static Text CreateText(RectTransform parent, Font font, int size, TextAnchor alignment, Vector2 anchor, Vector2 position, Vector2 box)
+    {
+        GameObject obj = new GameObject("Text", typeof(RectTransform));
+        obj.transform.SetParent(parent, false);
+        RectTransform rect = (RectTransform)obj.transform;
+        rect.anchorMin = rect.anchorMax = rect.pivot = anchor;
+        rect.anchoredPosition = position;
+        rect.sizeDelta = box;
+        Text text = obj.AddComponent<Text>();
+        text.font = font;
+        text.fontSize = size;
+        text.alignment = alignment;
+        text.supportRichText = true;
+        text.raycastTarget = false;
+        text.color = Color.white;
+        obj.AddComponent<Outline>().effectColor = new Color(0f, 0f, 0f, 0.8f);
+        return text;
+    }
+
+    private void Update()
+    {
+        NetworkManager networkManager = NetworkManager.Singleton;
+        bool inGame = networkManager != null && networkManager.IsListening;
+        reminder.enabled = inGame && !card.activeSelf;
+        if (!inGame)
+        {
+            card.SetActive(false);
+            return;
+        }
+
+        Keyboard keyboard = Keyboard.current;
+        if (keyboard != null && keyboard.hKey.wasPressedThisFrame && !TypingInTextField())
+            card.SetActive(!card.activeSelf);
+    }
+
+    // H typed into a menu's text field (room name, password) isn't a request for help.
+    private static bool TypingInTextField()
+    {
+        GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
+        return selected != null && selected.GetComponent<InputField>() is InputField field && field.isFocused;
+    }
+}

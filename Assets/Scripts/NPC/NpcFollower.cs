@@ -3,11 +3,12 @@ using Unity.Netcode;
 using Unity.Netcode.Components;
 using UnityEngine;
 
-// A passenger's movement through the trip. They wait next to the baggage area until every
-// bag on their ticket has been delivered, walk around the bus to its door, and - once the bus
-// stands still with its doors open - climb the stairs, walk the aisle and sit in their ticket
-// seat. TripManager then sends them off at the rest stop (they wander near it and come back
-// when the break is over, some a little late) and at the destination (they leave).
+// A passenger's movement through the trip. At the terminal they wait by their bags until
+// every one is loaded into the bus's luggage bay, walk around the bus to its door, and - once
+// the bus stands still with its doors open - climb the stairs, walk the aisle and sit in their
+// ticket seat. TripManager then sends them off at the rest stop (they wander near it and come
+// back when the break is over, some a little late) and at the destination, where they wait
+// beside the bus for their bags, then walk off and go back to the hidden pool.
 //
 // Outside they walk with their CharacterController. Inside they follow the bus's boarding
 // path in the bus's own space (so a bus that moves carries them along), with the controller
@@ -32,7 +33,10 @@ public class NpcFollower : MonoBehaviour
     // How far from the hull the walk around the bus keeps.
     [SerializeField] private float clearanceAroundBus = 1.2f;
 
-    public enum State { Waiting, WalkingToDoor, Boarding, Seated, Alighting, AtRest, Leaving, LeftBehind }
+    public enum State { Inactive, Waiting, WalkingToDoor, Boarding, Seated, Alighting, AtRest, WaitingForBags, Leaving, LeftBehind }
+
+    // How long they walk away at the destination before going back to the pool.
+    [SerializeField] private float leavingSeconds = 12f;
 
     private CharacterController controller;
     private PassengerTicketHolder ticketHolder;
@@ -50,9 +54,13 @@ public class NpcFollower : MonoBehaviour
     // After getting off: where to go, and (rest stop) when to head back.
     private State afterAlighting;
     private Vector3 strollTarget;
+    private Vector3 walkAwayTarget;
     private float returnTime;
+    private float leaveUntil;
+    private Vector3 parkPosition;
 
-    public State CurrentState { get; private set; } = State.Waiting;
+    public State CurrentState { get; private set; } = State.Inactive;
+    public bool IsActive => CurrentState != State.Inactive;
     // On the bus or getting on/off it - what the conductor's head count sees.
     public bool IsAboard => CurrentState == State.Seated || CurrentState == State.Boarding;
     public bool IsLeftBehind => CurrentState == State.LeftBehind;
@@ -60,6 +68,7 @@ public class NpcFollower : MonoBehaviour
 
     private void Awake()
     {
+        parkPosition = transform.position;
         controller = GetComponent<CharacterController>();
         ticketHolder = GetComponent<PassengerTicketHolder>();
         passenger = GetComponent<Passenger>();
@@ -92,24 +101,62 @@ public class NpcFollower : MonoBehaviour
 
     // --- Trip commands (server) ---
 
-    // Rest stop: get off, stroll near 'strollCenter', head back to the bus at 'backAt'.
-    public void BeginRestStop(Vector3 strollCenter, float backAt)
+    // Rest stop: get off, stroll to within 'spread' of 'strollCenter', head back to the bus at
+    // 'backAt'.
+    public void BeginRestStop(Vector3 strollCenter, float backAt, float spread = 4f)
     {
         if (CurrentState != State.Seated)
             return;
-        Vector2 offset = Random.insideUnitCircle * 4f;
+        Vector2 offset = Random.insideUnitCircle * spread;
         strollTarget = strollCenter + new Vector3(offset.x, 0f, offset.y);
         returnTime = backAt;
         StartAlighting(State.AtRest);
     }
 
-    // Destination: get off and walk away from the bus.
-    public void BeginLeaving(Vector3 walkTo)
+    // Destination: get off, wait at 'waitSpot' for any bags, then walk off toward 'walkTo'.
+    public void BeginLeaving(Vector3 waitSpot, Vector3 walkTo)
     {
         if (CurrentState != State.Seated)
             return;
-        strollTarget = walkTo;
-        StartAlighting(State.Leaving);
+        strollTarget = waitSpot;
+        walkAwayTarget = walkTo;
+        bool hasBags = ticketHolder != null && ticketHolder.Ticket.bagCount > 0;
+        StartAlighting(hasBags ? State.WaitingForBags : State.Leaving);
+        leaveUntil = float.MaxValue;
+    }
+
+    // Server: onto the trip, standing at 'position' by their bags.
+    public void ServerActivate(Vector3 position, Quaternion facing)
+    {
+        claimedSeat = -1;
+        route.Clear();
+        insidePath = null;
+        verticalVelocity = Vector3.zero;
+        Teleport(position, facing);
+        controller.enabled = true;
+        CurrentState = State.Waiting;
+    }
+
+    // Server: back to the hidden pool.
+    public void ServerDeactivate()
+    {
+        CurrentState = State.Inactive;
+        controller.enabled = false;
+        Teleport(parkPosition, Quaternion.identity);
+        if (passenger != null)
+            passenger.ServerEndTrip();
+    }
+
+    private void Teleport(Vector3 position, Quaternion rotation)
+    {
+        bool wasEnabled = controller.enabled;
+        controller.enabled = false;
+        NetworkTransform networkTransform = GetComponent<NetworkTransform>();
+        if (networkTransform != null && networkTransform.IsSpawned)
+            networkTransform.Teleport(position, rotation, transform.localScale);
+        else
+            transform.SetPositionAndRotation(position, rotation);
+        controller.enabled = wasEnabled;
     }
 
     // The bus left without them.
@@ -141,7 +188,14 @@ public class NpcFollower : MonoBehaviour
 
         switch (CurrentState)
         {
+            case State.Inactive:
+                break;
             case State.Waiting:
+                MoveAndFace(Vector3.zero, moveSpeed);
+                // Every bag in the bay (or none to begin with): off to the door.
+                if (ticketHolder == null || ticketHolder.AllBagsDelivered)
+                    CurrentState = State.WalkingToDoor;
+                break;
             case State.LeftBehind:
                 MoveAndFace(Vector3.zero, moveSpeed);
                 break;
@@ -168,17 +222,33 @@ public class NpcFollower : MonoBehaviour
                 if (Time.time >= returnTime)
                     CurrentState = State.WalkingToDoor;
                 break;
-            case State.Leaving:
+            case State.WaitingForBags:
                 Stroll();
+                if (ticketHolder == null || ticketHolder.AllBagsDelivered)
+                    StartWalkingAway();
+                break;
+            case State.Leaving:
+                if (leaveUntil == float.MaxValue)
+                    StartWalkingAway();
+                Stroll();
+                if (Time.time >= leaveUntil)
+                    ServerDeactivate();
                 break;
         }
+    }
+
+    private void StartWalkingAway()
+    {
+        strollTarget = walkAwayTarget;
+        leaveUntil = Time.time + leavingSeconds;
+        CurrentState = State.Leaving;
     }
 
     private void Stroll()
     {
         Vector3 toTarget = strollTarget - transform.position;
         toTarget.y = 0f;
-        MoveAndFace(toTarget.magnitude > 0.5f ? toTarget.normalized : Vector3.zero, strollSpeed);
+        MoveAndFace(AvoidObstacles(toTarget.magnitude > 0.5f ? toTarget.normalized : Vector3.zero), strollSpeed);
     }
 
     private void WalkToDoor()
@@ -186,6 +256,13 @@ public class NpcFollower : MonoBehaviour
         if (bus == null)
         {
             MoveAndFace(Vector3.zero, moveSpeed);
+            return;
+        }
+
+        // A bag of theirs was taken back out of the bay: they wait until it's in again.
+        if (ticketHolder != null && !ticketHolder.AllBagsDelivered)
+        {
+            CurrentState = State.Waiting;
             return;
         }
 
@@ -221,7 +298,7 @@ public class NpcFollower : MonoBehaviour
             toTarget = route[0] - transform.position;
             toTarget.y = 0f;
         }
-        MoveAndFace(toTarget.normalized, moveSpeed);
+        MoveAndFace(AvoidObstacles(toTarget.normalized), moveSpeed);
     }
 
     private void StartBoarding()
@@ -234,9 +311,8 @@ public class NpcFollower : MonoBehaviour
         }
         if (claimedSeat < 0)
         {
-            // Bus full: leave, as before real boarding existed.
-            // In-scene NetworkObject: deactivate rather than destroy.
-            GetComponent<NetworkObject>()?.Despawn(false);
+            // Bus full: they give up on this trip.
+            ServerDeactivate();
             return;
         }
 
@@ -262,6 +338,40 @@ public class NpcFollower : MonoBehaviour
         if ((transform.position - target).sqrMagnitude < 0.0025f)
             insideIndex++;
         return insideIndex >= insidePath.Count;
+    }
+
+    // Walking into something (a planter, a bag on the ground, another passenger) - no progress
+    // for a moment - they step aside for a bit, then carry on toward where they were going.
+    private Vector3 lastProgressPosition;
+    private float nextProgressCheck;
+    private float sidestepUntil;
+    private Vector3 sidestep;
+
+    private Vector3 AvoidObstacles(Vector3 desired)
+    {
+        if (desired.sqrMagnitude < 0.0001f)
+        {
+            lastProgressPosition = transform.position;
+            nextProgressCheck = Time.time + 0.6f;
+            return desired;
+        }
+        if (Time.time < sidestepUntil)
+            return (sidestep + desired * 0.3f).normalized;
+
+        if (Time.time >= nextProgressCheck)
+        {
+            Vector3 moved = transform.position - lastProgressPosition;
+            moved.y = 0f;
+            if (moved.magnitude < 0.25f)
+            {
+                Vector3 side = Vector3.Cross(Vector3.up, desired).normalized;
+                sidestep = Random.value < 0.5f ? side : -side;
+                sidestepUntil = Time.time + 0.8f;
+            }
+            lastProgressPosition = transform.position;
+            nextProgressCheck = Time.time + 0.6f;
+        }
+        return desired;
     }
 
     private void MoveAndFace(Vector3 moveDirection, float speed)

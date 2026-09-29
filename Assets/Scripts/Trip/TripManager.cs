@@ -1,35 +1,92 @@
 using System.Collections.Generic;
+using System.Globalization;
+using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
-// One bus trip, run by the server and mirrored to everyone:
-//   Boarding     - at the terminal: load bags, board passengers, check tickets. There's a
-//                  departure time; leaving late costs money, leaving without someone leaves
-//                  them behind.
+// The trip loop, run by the server and mirrored to everyone. Trips follow each other: each
+// one starts at the terminal where the last one ended.
+//   Boarding     - at the terminal: passengers wait by their bags. Load every bag into the
+//                  bus's luggage bay and its owner boards; check tickets. There's a departure
+//                  time; leaving late costs money, leaving without someone leaves them behind.
 //   ToRestStop   - drive; a rest stop appears by the road ahead. Stop next to it with the
 //                  doors open.
 //   RestStop     - passengers get off for a break and come back when it ends (some late).
 //                  Count heads before leaving: anyone not on board is left behind.
-//   ToDestination, Arrived - the same for the final stop, where everyone gets off and the
-//                  trip report is shown.
+//   ToDestination - the same for the destination terminal.
+//   Arrived      - everyone gets off and waits beside the bus for their bags: take each out
+//                  of the bay (R) and hand it to its owner (E).
+//   Finished     - the trip report (money, experience - see CareerProgress); the host starts
+//                  the next trip from here.
 //
-// Stops are placed ahead of the bus along its heading (the road is generated under the bus).
-// Their visuals are simple placeholders built on each peer from the replicated position.
+// Passengers and bags come from pools placed in the scene (NpcFollower/Passenger,
+// BaggagePickup): every trip picks some, writes their tickets and bag codes, and puts them at
+// the terminal; the rest stay hidden. More passengers come as the host's level rises.
+//
+// On the road: the speed limit is enforced by radars that turn up ahead every so often (a
+// fine for passing one too fast), and the timetable gives an arrival time - on time earns a
+// bonus, late costs per minute. Speeding gets there sooner but risks fines and passengers.
+//
+// Stops are placed ahead of the bus along its heading (the road is generated under the bus),
+// built on each peer from the replicated position and facing: the BusStop model when there is
+// one (placeholder shapes otherwise). Pulling in means lining the bus's front door up with the
+// stop's Point_BusDoor - not the bus's center - then stopping with the doors open.
 public class TripManager : NetworkBehaviour
 {
-    public enum Phase : byte { Boarding, ToRestStop, RestStop, ToDestination, Arrived }
-    public enum StopKind : byte { None, RestStop, Destination }
+    public enum Phase : byte { Boarding, ToRestStop, RestStop, ToDestination, Arrived, Finished }
+    public enum StopKind : byte { None, RestStop, Destination, Terminal }
 
     public static TripManager Instance { get; private set; }
 
+    private static readonly string[] Cities =
+    {
+        "İstanbul", "Ankara", "İzmir", "Bursa", "Antalya", "Konya", "Eskişehir", "Samsun", "Trabzon", "Adana", "Kayseri", "Denizli",
+    };
+
+    private static readonly string[] WomenNames =
+    {
+        "Ayşe Yılmaz", "Fatma Demir", "Zeynep Şahin", "Emine Aydın", "Hatice Arslan", "Elif Kılıç",
+        "Merve Çetin", "Esra Koç", "Selin Özdemir", "Gülsüm Aksoy", "Derya Yavuz", "Sevgi Erdem",
+    };
+    private static readonly string[] MenNames =
+    {
+        "Mehmet Kaya", "Ali Çelik", "Mustafa Yıldız", "Hüseyin Öztürk", "İbrahim Doğan", "Ahmet Aslan",
+        "Hasan Kara", "Osman Kurt", "Murat Polat", "Kemal Güneş", "Yusuf Tekin", "Burak Şimşek",
+    };
+
+    private static readonly CultureInfo Turkish = new CultureInfo("tr-TR");
+
     [Header("Schedule")]
-    [SerializeField] private float boardingSeconds = 240f;
+    [SerializeField] private float boardingSecondsBase = 120f;
+    [SerializeField] private float boardingSecondsPerPassenger = 30f;
     [SerializeField] private float restSeconds = 60f;
+    [SerializeField] private float unloadSeconds = 180f; // at the destination, to hand out every bag
     [SerializeField] private float restStopDistance = 1500f;  // meters driven from the terminal
     [SerializeField] private float destinationDistance = 1500f; // meters from the rest stop
     [SerializeField] private float stopShowsUpAhead = 250f;
-    [SerializeField] private float stopSideOffset = 8f;
-    [SerializeField] private string destinationName = "Ankara Otogarı";
+
+    [Header("Stops")]
+    // Prefab made from Assets/Models/stops/BusStop.glb by the scene setup. Its Point_BusDoor is
+    // where the bus's front door stops, Point_SignText where the name goes, Point_Waiting_*
+    // where passengers stand at the terminal.
+    [SerializeField] private GameObject stopModel;
+    // Prefab from Assets/Models/stops/RestStop.glb: the rest stop (bus stop model without it).
+    // Same Point_BusDoor rule; Point_Stroll_* is where passengers spend the break.
+    [SerializeField] private GameObject restStopModel;
+    // Without a road (Q): a stop ahead is this far right of the line the front door is on.
+    [SerializeField] private float stopPullOver = 2.5f;
+    // The stop's Point_BusDoor sits this far inside the road's right edge (the bus's side 0.2 m
+    // off the curb when lined up).
+    [SerializeField] private float curbGap = 0.2f;
+    // How close the front door has to be to Point_BusDoor: along the road, and out from the curb.
+    [SerializeField] private float dockAlongTolerance = 2f;
+    [SerializeField] private float dockSideTolerance = 1.5f;
+
+    [Header("Passengers")]
+    [SerializeField] private int minPassengers = 3;
+    [SerializeField] private int maxPassengers = 12;
+    // Chance of 0, 1, 2 or 3 bags.
+    [SerializeField] private float[] bagCountWeights = { 0.15f, 0.45f, 0.3f, 0.1f };
 
     [Header("Money")]
     [SerializeField] private int farePerTicket = 250;
@@ -37,10 +94,27 @@ public class TripManager : NetworkBehaviour
     [SerializeField] private int leftBehindPenalty = 400;
     [SerializeField] private int missedStopPenalty = 200;
     [SerializeField] private int tipPerHappyPassenger = 50; // satisfaction >= 70 at the end
+    [SerializeField] private int bagMasterBonusPerBag = 25; // with the Bagaj Ustası skill
+    [SerializeField] private int undeliveredBagPenalty = 150;
+
+    [Header("Speed limit and radars")]
+    [SerializeField] private float speedLimitKmh = 100f;
+    [SerializeField] private float radarToleranceKmh = 5f; // over the limit before it counts
+    [SerializeField] private Vector2 radarSpacing = new Vector2(500f, 900f); // meters driven between radars
+    [SerializeField] private float radarShowsUpAhead = 300f;
+    [SerializeField] private float radarSideOffset = 6f;
+    [SerializeField] private int speedingFineBase = 300;
+    [SerializeField] private int speedingFinePerKmh = 20; // per km/h over the limit
+
+    [Header("Arrival schedule")]
+    // The timetable's driving speed over both legs, plus the rest break and some slack.
+    [SerializeField] private float plannedAverageKmh = 70f;
+    [SerializeField] private float scheduleSlackSeconds = 90f;
+    [SerializeField] private int onTimeBonus = 300;
+    [SerializeField] private int lateArrivalPenaltyPerMinute = 100;
 
     // Rules for "departed" / "arrived".
     private const float DepartDistance = 20f;
-    private const float ArriveRadius = 25f;
     private const float PassedStopDistance = 80f;
 
     private readonly NetworkVariable<byte> phase = new NetworkVariable<byte>(
@@ -53,8 +127,25 @@ public class TripManager : NetworkBehaviour
         Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<byte> stopKind = new NetworkVariable<byte>(
         (byte)StopKind.None, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // The stop's local +Z, away from the road (its Point_BusDoor side, local -Z, faces the bus).
+    private readonly NetworkVariable<Vector3> stopFacing = new NetworkVariable<Vector3>(
+        Vector3.forward, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> leftBehindCount = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // The radar ahead: where it stands and the road direction it watches (zero = none).
+    private readonly NetworkVariable<Vector3> radarPosition = new NetworkVariable<Vector3>(
+        Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<Vector3> radarForward = new NetworkVariable<Vector3>(
+        Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // Server time the timetable says the bus arrives (0 until it leaves the terminal).
+    private readonly NetworkVariable<double> arrivalDue = new NetworkVariable<double>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> tripNumber = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<FixedString64Bytes> originCity = new NetworkVariable<FixedString64Bytes>(
+        default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<FixedString64Bytes> destinationCity = new NetworkVariable<FixedString64Bytes>(
+        default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     // Server-only state.
     private Vehicle vehicle;
@@ -66,35 +157,127 @@ public class TripManager : NetworkBehaviour
     private Vector3 stopForward;
     private float lateSeconds;
     private int missedStops;
+    private float drivenSinceRadar;
+    private float nextRadarAfter;
+    private int speedingTickets;
+    private int speedingFines;
+    private int bagsDelivered;
+    private double arrivedAt;
+    private float nextDockHint;
+    private bool tripStarted;
+    private readonly List<NpcFollower> tripFollowers = new List<NpcFollower>();   // on this trip
+    private readonly List<NpcFollower> arrivedFollowers = new List<NpcFollower>(); // got off at the destination
 
     // Local (every peer).
     private GameObject stopVisual;
+    private GameObject radarVisual;
+
+    // The Point_* markers of a stop model (stop space); the placeholder's layout without one.
+    private class StopLayout
+    {
+        public Vector3 door = new Vector3(0f, 0f, -2.2f);
+        public Vector3 signText = new Vector3(-5f, 3.1f, -0.07f);
+        public Vector3? facadeText;                          // the rest stop's building sign
+        public readonly List<Vector3> waiting = new List<Vector3>();
+        public readonly List<Vector3> stroll = new List<Vector3>(); // where people spend the break
+    }
+
+    private readonly StopLayout busStopLayout = new StopLayout();
+    private readonly StopLayout restStopLayout = new StopLayout();
+
+    private bool UsesRestStopModel(StopKind kind) => kind == StopKind.RestStop && restStopModel != null;
+    private StopLayout LayoutFor(StopKind kind) => UsesRestStopModel(kind) ? restStopLayout : busStopLayout;
+    private GameObject ModelFor(StopKind kind) => UsesRestStopModel(kind) ? restStopModel : stopModel;
+    private Vector3 stopDoorLocal => LayoutFor(CurrentStop).door;
 
     public Phase CurrentPhase => (Phase)phase.Value;
     public StopKind CurrentStop => (StopKind)stopKind.Value;
     public Vector3 StopPosition => stopPosition.Value;
+    // Along the road from the bus's front door to the stop's Point_BusDoor (+ = still ahead).
     public float DistanceToStop => distanceToStop.Value;
+    public Vector3 StopDoorPoint => StopPoint(stopDoorLocal);
     public int LeftBehind => leftBehindCount.Value;
-    public string DestinationName => destinationName;
+    public int TripNumber => tripNumber.Value;
+    public string OriginName => $"{originCity.Value} Otogarı";
+    public string DestinationName => $"{destinationCity.Value} Otogarı";
+    public string DestinationCity => destinationCity.Value.ToString();
+
+    // Road left to the destination, for the direction signs (0 when not on the way there).
+    public float RoadDistanceToDestination => CurrentPhase switch
+    {
+        Phase.ToRestStop => Mathf.Max(0f, DistanceToStop) + destinationDistance,
+        Phase.RestStop => destinationDistance,
+        Phase.ToDestination => Mathf.Max(0f, DistanceToStop),
+        _ => 0f,
+    };
     public float SecondsLeft => phaseEndsAt.Value <= 0 ? 0f : (float)(phaseEndsAt.Value - Now);
+    public bool HasArrivalTime => arrivalDue.Value > 0 && CurrentPhase < Phase.Arrived;
+    public float ArrivalSecondsLeft => (float)(arrivalDue.Value - Now);
+    public bool RadarAhead => radarForward.Value != Vector3.zero;
+    public static float SpeedLimitKmh => Instance != null ? Instance.speedLimitKmh : 100f;
 
     private static double Now => NetworkManager.Singleton != null ? NetworkManager.Singleton.ServerTime.Time : Time.timeAsDouble;
 
-    private void Awake() => Instance = this;
+    private void Awake()
+    {
+        Instance = this;
+        ReadStopMarkers(stopModel, busStopLayout);
+        ReadStopMarkers(restStopModel, restStopLayout);
+    }
+
+    private static void ReadStopMarkers(GameObject model, StopLayout layout)
+    {
+        if (model == null)
+            return;
+        Transform root = model.transform;
+        var waiting = new SortedList<string, Vector3>();
+        var stroll = new SortedList<string, Vector3>();
+        foreach (Transform marker in root.GetComponentsInChildren<Transform>(true))
+        {
+            Vector3 local = root.InverseTransformPoint(marker.position);
+            if (marker.name == "Point_BusDoor")
+                layout.door = local;
+            else if (marker.name == "Point_SignText")
+                layout.signText = local;
+            else if (marker.name == "Point_FacadeText")
+                layout.facadeText = local;
+            else if (marker.name.StartsWith("Point_Waiting"))
+                waiting[marker.name] = local;
+            else if (marker.name.StartsWith("Point_Stroll"))
+                stroll[marker.name] = local;
+        }
+        layout.waiting.AddRange(waiting.Values);
+        layout.stroll.AddRange(stroll.Values);
+    }
+
+    private Quaternion StopRotation => stopFacing.Value.sqrMagnitude > 0.01f
+        ? Quaternion.LookRotation(stopFacing.Value, Vector3.up)
+        : Quaternion.identity;
+
+    private Vector3 StopPoint(Vector3 local) => stopPosition.Value + StopRotation * local;
+
+    // Where the i-th passenger waits at the terminal: the model's waiting spots, then a second
+    // row just behind them.
+    private Vector3 WaitingPoint(int i)
+    {
+        List<Vector3> waiting = busStopLayout.waiting;
+        if (waiting.Count == 0)
+            return StopPoint(new Vector3((i - 5.5f) * 1.1f, 0f, -0.5f));
+        Vector3 local = waiting[i % waiting.Count] + new Vector3(0.4f, 0f, 0.8f) * (i / waiting.Count);
+        return StopPoint(local);
+    }
 
     public override void OnNetworkSpawn()
     {
         stopKind.OnValueChanged += (_, _) => RebuildStopVisual();
         stopPosition.OnValueChanged += (_, _) => RebuildStopVisual();
+        stopFacing.OnValueChanged += (_, _) => RebuildStopVisual();
         RebuildStopVisual();
+        radarForward.OnValueChanged += (_, _) => RebuildRadarVisual();
+        RebuildRadarVisual();
 
-        if (!IsServer)
-            return;
-        FindBus();
-        phase.Value = (byte)Phase.Boarding;
-        phaseEndsAt.Value = Now + boardingSeconds;
-        if (vehicle != null)
-            departurePoint = lastBusPosition = vehicle.transform.position;
+        if (IsServer)
+            FindBus();
     }
 
     public override void OnDestroy()
@@ -103,6 +286,8 @@ public class TripManager : NetworkBehaviour
             Instance = null;
         if (stopVisual != null)
             Destroy(stopVisual);
+        if (radarVisual != null)
+            Destroy(radarVisual);
         base.OnDestroy();
     }
 
@@ -123,6 +308,14 @@ public class TripManager : NetworkBehaviour
                 return;
         }
 
+        // The first trip starts once the scene's pools are spawned and the bus has settled.
+        if (!tripStarted)
+        {
+            tripStarted = true;
+            StartTrip(first: true);
+            return;
+        }
+
         Vector3 busPosition = vehicle.transform.position;
         Vector3 step = busPosition - lastBusPosition;
         step.y = 0f;
@@ -138,17 +331,235 @@ public class TripManager : NetworkBehaviour
             case Phase.ToRestStop:
             case Phase.ToDestination:
                 drivenSinceLastStop += step.magnitude;
+                drivenSinceRadar += step.magnitude;
                 UpdateDrivingLeg(busPosition);
+                UpdateRadar(busPosition);
                 break;
 
             case Phase.RestStop:
                 if (Flat(busPosition - departurePoint).magnitude > DepartDistance)
                     Depart(fromTerminal: false);
                 break;
+
+            case Phase.Arrived:
+                if (AllBagsHandedOut() || Now >= phaseEndsAt.Value)
+                    FinishTrip();
+                break;
         }
     }
 
     private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+    private Vector3 BusForward => Flat(vehicle.transform.TransformDirection(Vector3.left)).normalized; // bus front is local -X
+
+    // --- Starting a trip ---
+
+    // Anyone may ask; the host (or whoever) gets the next trip going from the report.
+    public void RequestNextTrip()
+    {
+        if (IsServer)
+            NextTrip();
+        else
+            NextTripServerRpc();
+    }
+
+    [Rpc(SendTo.Server)]
+    private void NextTripServerRpc() => NextTrip();
+
+    private void NextTrip()
+    {
+        if (CurrentPhase == Phase.Finished)
+            StartTrip(first: false);
+    }
+
+    private void StartTrip(bool first)
+    {
+        string origin = first || destinationCity.Value.Length == 0 ? Cities[0] : destinationCity.Value.ToString();
+        string destination = origin;
+        while (destination == origin)
+            destination = Cities[Random.Range(0, Cities.Length)];
+        originCity.Value = origin;
+        destinationCity.Value = destination;
+        tripNumber.Value++;
+
+        // Everything from the last trip goes back to the pools.
+        foreach (BaggagePickup bag in BaggagePickup.All)
+            bag.ServerPark();
+        NpcFollower[] pool = FindObjectsByType<NpcFollower>(FindObjectsSortMode.None);
+        foreach (NpcFollower follower in pool)
+        {
+            if (follower.IsActive)
+                follower.ServerDeactivate();
+        }
+        tripFollowers.Clear();
+        arrivedFollowers.Clear();
+        bus.ResetSeats();
+
+        lateSeconds = 0f;
+        missedStops = 0;
+        speedingTickets = 0;
+        speedingFines = 0;
+        bagsDelivered = 0;
+        drivenSinceLastStop = 0f;
+        leftBehindCount.Value = 0;
+        arrivalDue.Value = 0;
+        radarForward.Value = Vector3.zero;
+
+        // The terminal, built around the bus where it stands: the stop's Point_BusDoor at its
+        // front door, passengers at the stop's waiting spots with their bags in front of them
+        // (toward the curb).
+        Vector3 busPosition = vehicle.transform.position;
+        Vector3 forward = BusForward;
+        Vector3 side = bus.DoorSideWorld;
+        // A fresh road under the bus, the bus in its right lane with its side just off the
+        // curb - the terminal stands past that edge like every stop.
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null)
+        {
+            float doorOffset = Vector3.Dot(bus.FrontDoorWorld - busPosition, side);
+            road.ServerResetUnderBus(road.RoadWidth * 0.5f - curbGap - doorOffset);
+        }
+        PlaceStop(bus.FrontDoorWorld, forward, side, StopKind.Terminal);
+        Physics.SyncTransforms(); // its platform is what they stand on
+        int count = Mathf.Min(pool.Length, Mathf.Clamp(2 + CareerProgress.Level, minPassengers, maxPassengers));
+        Shuffle(pool);
+
+        var seats = new List<int>();
+        for (int s = 0; s < bus.SeatCount; s++)
+            seats.Add(s);
+        Shuffle(seats);
+        var women = new List<string>(WomenNames);
+        var men = new List<string>(MenNames);
+        Shuffle(women);
+        Shuffle(men);
+        var freeBags = new List<BaggagePickup>(BaggagePickup.All);
+        Shuffle(freeBags);
+        var usedCodes = new HashSet<short>();
+
+        for (int i = 0; i < count && i < seats.Count; i++)
+        {
+            NpcFollower follower = pool[i];
+            PassengerTicketHolder holder = follower.GetComponent<PassengerTicketHolder>();
+            Passenger passenger = follower.GetComponent<Passenger>();
+            Vector3 standAt = Ground(WaitingPoint(i));
+
+            var ticket = new PassengerTicket { seatIndex = (byte)seats[i] };
+            int bags = Mathf.Min(RollBagCount(), freeBags.Count);
+            for (int b = 0; b < bags; b++)
+            {
+                BaggagePickup bag = freeBags[freeBags.Count - 1];
+                freeBags.RemoveAt(freeBags.Count - 1);
+                short code = NewCode(usedCodes);
+                ticket.SetSlot(b, bag.SizeCategory, bag.ColorIndex, code);
+                ticket.bagCount = (byte)(b + 1);
+                Vector3 bagAt = Ground(standAt - side * 0.6f + forward * ((b - (bags - 1) * 0.5f) * 0.5f)) + Vector3.up * 0.4f;
+                bag.ServerAssign(code, bagAt);
+            }
+
+            // A name to go with how they look.
+            bool feminine = Random.value < 0.5f;
+            string name = feminine ? women[i % women.Count] : men[i % men.Count];
+            holder.ServerSetTicket(name, ticket);
+            passenger.ServerBeginTrip(HumanAppearance.NewSeed(feminine));
+            follower.ServerActivate(standAt, Quaternion.LookRotation(-side, Vector3.up));
+            tripFollowers.Add(follower);
+        }
+
+        phase.Value = (byte)Phase.Boarding;
+        phaseEndsAt.Value = Now + boardingSecondsBase + boardingSecondsPerPassenger * tripFollowers.Count;
+        departurePoint = lastBusPosition = busPosition;
+
+        Announce($"Sefer {tripNumber.Value}: {OriginName} → {DestinationName}. {tripFollowers.Count} yolcu bekliyor.");
+        Announce("Bagajları al (E), bagaj bölmesine yerleştir (sol tık) - bagajı yüklenen yolcu biner.");
+    }
+
+    private int RollBagCount()
+    {
+        float total = 0f;
+        foreach (float w in bagCountWeights)
+            total += w;
+        float roll = Random.value * total;
+        for (int i = 0; i < bagCountWeights.Length; i++)
+        {
+            roll -= bagCountWeights[i];
+            if (roll <= 0f)
+                return i;
+        }
+        return 1;
+    }
+
+    private static short NewCode(HashSet<short> used)
+    {
+        short code;
+        do
+        {
+            code = (short)Random.Range(100, 1000);
+        } while (!used.Add(code));
+        return code;
+    }
+
+    private static void Shuffle<T>(IList<T> list)
+    {
+        for (int i = list.Count - 1; i > 0; i--)
+        {
+            int j = Random.Range(0, i + 1);
+            (list[i], list[j]) = (list[j], list[i]);
+        }
+    }
+
+    // The ground (or road) under a point, ignoring the bus and anything carried around.
+    private Vector3 Ground(Vector3 point)
+    {
+        RaycastHit[] hits = Physics.RaycastAll(point + Vector3.up * 30f, Vector3.down, 100f, ~0, QueryTriggerInteraction.Ignore);
+        float best = float.MaxValue;
+        Vector3 ground = new Vector3(point.x, 0f, point.z);
+        foreach (RaycastHit hit in hits)
+        {
+            if (vehicle != null && hit.collider.transform.IsChildOf(vehicle.transform))
+                continue;
+            if (stopVisual != null && hit.collider.transform.IsChildOf(stopVisual.transform) && placingStop)
+                continue; // the old stop, still there until the end of the frame
+            if (hit.collider.GetComponentInParent<NetworkObject>() != null && hit.collider.GetComponentInParent<Vehicle>() == null)
+                continue; // bags, passengers, players
+            if (hit.distance < best)
+            {
+                best = hit.distance;
+                ground = hit.point;
+            }
+        }
+        return ground;
+    }
+
+    // --- Bags (called by BaggagePickup / PickupInteractable on the server) ---
+
+    // At the terminal a bag in the bay counts as loaded for its owner (who then boards).
+    public void OnBagStowed(BaggagePickup bag, bool stowed)
+    {
+        if (!IsServer || CurrentPhase != Phase.Boarding)
+            return;
+        PassengerTicketHolder owner = PassengerTicketHolder.FindByBagCode(bag.DeliveryCode);
+        if (owner != null)
+            owner.ServerSetBagLoaded(bag.DeliveryCode, stowed);
+    }
+
+    public void OnBagDelivered()
+    {
+        if (IsServer)
+            bagsDelivered++;
+    }
+
+    private bool AllBagsHandedOut()
+    {
+        foreach (NpcFollower follower in arrivedFollowers)
+        {
+            PassengerTicketHolder holder = follower.GetComponent<PassengerTicketHolder>();
+            if (holder != null && !holder.AllBagsDelivered)
+                return false;
+        }
+        return true;
+    }
+
+    // --- On the road ---
 
     // Leaving the terminal or the rest stop: whoever isn't on board stays behind.
     private void Depart(bool fromTerminal)
@@ -158,12 +569,19 @@ public class TripManager : NetworkBehaviour
             lateSeconds = Mathf.Max(0f, -SecondsLeft);
             if (lateSeconds > 0f)
                 Announce($"Otogardan {Mathf.CeilToInt(lateSeconds / 60f)} dk gecikmeli çıkıldı.");
+
+            float drivingSeconds = (restStopDistance + destinationDistance) / Mathf.Max(1f, plannedAverageKmh / 3.6f);
+            float slack = scheduleSlackSeconds + (Skills.Has(Skills.KnowsTheTimetable) ? 60f : 0f);
+            arrivalDue.Value = Now + drivingSeconds + restSeconds + slack;
+            drivenSinceRadar = 0f;
+            nextRadarAfter = Random.Range(radarSpacing.x, radarSpacing.y);
+            Announce($"Hız sınırı {speedLimitKmh:0} km/h, yolda radar var. {DestinationName}'na varışa {Clock(ArrivalSecondsLeft)}.");
         }
 
         int left = 0;
-        foreach (NpcFollower follower in FindObjectsByType<NpcFollower>(FindObjectsSortMode.None))
+        foreach (NpcFollower follower in tripFollowers)
         {
-            if (follower.IsAboard || follower.IsLeftBehind || follower.HasDeparted)
+            if (follower.IsAboard || follower.IsLeftBehind || follower.HasDeparted || !follower.IsActive)
                 continue;
             follower.MarkLeftBehind();
             follower.GetComponent<Passenger>()?.AddSatisfaction(-40f);
@@ -182,6 +600,24 @@ public class TripManager : NetworkBehaviour
         stopKind.Value = (byte)StopKind.None;
     }
 
+    private bool placingStop;
+
+    // The stop goes where its Point_BusDoor lands on 'doorPoint', facing away from the road
+    // ('awayFromRoad', the bus's door side); 'roadForward' is the way the bus drives past it.
+    private void PlaceStop(Vector3 doorPoint, Vector3 roadForward, Vector3 awayFromRoad, StopKind kind)
+    {
+        Quaternion rotation = Quaternion.LookRotation(awayFromRoad, Vector3.up);
+        placingStop = true;
+        Vector3 door = LayoutFor(kind).door;
+        Vector3 origin = Ground(doorPoint - rotation * new Vector3(door.x, 0f, door.z));
+        placingStop = false;
+
+        stopForward = roadForward;
+        stopFacing.Value = awayFromRoad;
+        stopPosition.Value = origin;
+        stopKind.Value = (byte)kind;
+    }
+
     private void UpdateDrivingLeg(Vector3 busPosition)
     {
         StopKind wanted = CurrentPhase == Phase.ToRestStop ? StopKind.RestStop : StopKind.Destination;
@@ -195,11 +631,15 @@ public class TripManager : NetworkBehaviour
             return;
         }
 
-        Vector3 toStop = Flat(stopPosition.Value - busPosition);
-        distanceToStop.Value = toStop.magnitude;
+        // The front door against the stop's Point_BusDoor: how far along the road, and how
+        // far out from the curb.
+        Vector3 offset = Flat(StopDoorPoint - bus.FrontDoorWorld);
+        float along = Vector3.Dot(offset, stopForward);
+        float sideways = (offset - stopForward * along).magnitude;
+        distanceToStop.Value = along;
 
         // Drove past it: try again further on.
-        if (Vector3.Dot(-toStop, stopForward) > PassedStopDistance)
+        if (along < -PassedStopDistance)
         {
             missedStops++;
             Announce(wanted == StopKind.RestStop ? "Mola tesisi kaçırıldı! Bir sonrakine yönel." : "Durak kaçırıldı! Geri dönüş yok, bir sonrakine.");
@@ -207,25 +647,41 @@ public class TripManager : NetworkBehaviour
             return;
         }
 
-        bool stopped = bus.Speed < 0.5f;
-        if (toStop.magnitude < ArriveRadius && stopped && vehicle.DoorsOpen)
+        if (bus.Speed >= 0.5f || !vehicle.DoorsOpen)
+            return;
+        if (Mathf.Abs(along) <= dockAlongTolerance && sideways <= dockSideTolerance)
+        {
             Arrive(wanted);
+        }
+        else if (Mathf.Abs(along) < 40f && Time.time >= nextDockHint)
+        {
+            // Stopped with the doors open, but not at the mark.
+            nextDockHint = Time.time + 4f;
+            string hint = Mathf.Abs(along) > dockAlongTolerance
+                ? (along > 0f ? $"Ön kapı durak işaretinin {along:0.0} m gerisinde - biraz ilerle." : $"Ön kapı durak işaretini {-along:0.0} m geçti - biraz geri gel.")
+                : $"Ön kapı kaldırıma {sideways:0.0} m uzak - durağa yanaş.";
+            Announce(hint);
+        }
     }
 
+    // On the road's right edge stopShowsUpAhead further on (or ahead of the bus without one).
     private void PlaceStopAhead(Vector3 busPosition, StopKind kind)
     {
-        Vector3 forward = Flat(vehicle.transform.TransformDirection(Vector3.left)).normalized; // bus front is local -X
-        Vector3 side = bus.DoorSideWorld;
-        Vector3 position = busPosition + forward * stopShowsUpAhead + side * stopSideOffset;
-        if (Physics.Raycast(position + Vector3.up * 50f, Vector3.down, out RaycastHit hit, 200f, ~0, QueryTriggerInteraction.Ignore))
-            position.y = hit.point.y;
-
-        stopForward = forward;
-        stopPosition.Value = position;
-        stopKind.Value = (byte)kind;
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null && road.SampleAhead(bus.FrontDoorWorld, stopShowsUpAhead, out Vector3 center, out Vector3 direction))
+        {
+            Vector3 right = Vector3.Cross(Vector3.up, direction);
+            PlaceStop(center + right * (road.RoadWidth * 0.5f - curbGap), direction, right, kind);
+        }
+        else
+        {
+            Vector3 forward = BusForward;
+            Vector3 side = bus.DoorSideWorld;
+            PlaceStop(bus.FrontDoorWorld + forward * stopShowsUpAhead + side * stopPullOver, forward, side, kind);
+        }
         Announce(kind == StopKind.RestStop
-            ? $"Mola tesisi {stopShowsUpAhead:0} m ileride, kapı tarafında. Yanaşıp dur, kapıyı aç (F)."
-            : $"{destinationName} {stopShowsUpAhead:0} m ileride. Yanaşıp dur, kapıyı aç (F).");
+            ? $"Mola tesisi {stopShowsUpAhead:0} m ileride, sağda. Ön kapıyı durak işaretine hizala, kapıyı aç (F)."
+            : $"{DestinationName} {stopShowsUpAhead:0} m ileride. Ön kapıyı durak işaretine hizala, kapıyı aç (F).");
     }
 
     private void Arrive(StopKind kind)
@@ -234,40 +690,70 @@ public class TripManager : NetworkBehaviour
         departurePoint = vehicle.transform.position;
         Vector3 awayFromBus = Flat(stop - departurePoint).normalized;
 
-        var followers = FindObjectsByType<NpcFollower>(FindObjectsSortMode.None);
         if (kind == StopKind.RestStop)
         {
             phase.Value = (byte)Phase.RestStop;
-            double ends = Now + restSeconds;
-            phaseEndsAt.Value = ends;
-            foreach (NpcFollower follower in followers)
+            phaseEndsAt.Value = Now + restSeconds;
+            // Off to the rest stop's spots (the market door, the tea garden, the benches, the WC),
+            // or just past the stop without them.
+            List<Vector3> stroll = LayoutFor(kind).stroll;
+            int n = 0;
+            foreach (NpcFollower follower in tripFollowers)
             {
                 // Most are back a little early; about a third dawdle past the end of the break.
                 float lateness = Random.value < 0.35f ? Random.Range(3f, 25f) : Random.Range(-15f, -3f);
-                follower.BeginRestStop(stop + awayFromBus * 3f, Time.time + restSeconds + lateness);
+                Vector3 goTo = stroll.Count > 0 ? StopPoint(stroll[n++ % stroll.Count]) : stop + awayFromBus * 3f;
+                follower.BeginRestStop(goTo, Time.time + restSeconds + lateness, stroll.Count > 0 ? 1f : 4f);
             }
             Announce($"Mola: {restSeconds:0} sn. Kalkmadan önce yoklama yap - herkes otobüste olsun!");
+            return; // the rest stop stays until the bus leaves it (Depart clears it)
         }
-        else
+
+        // The destination: everyone off, and they wait by the luggage bays for their bags.
+        arrivedAt = Now;
+        radarForward.Value = Vector3.zero;
+        phase.Value = (byte)Phase.Arrived;
+        phaseEndsAt.Value = Now + unloadSeconds;
+
+        Vector3 forward = BusForward;
+        Vector3 side = bus.DoorSideWorld;
+        int waiting = 0;
+        foreach (NpcFollower follower in tripFollowers)
         {
-            phase.Value = (byte)Phase.Arrived;
-            phaseEndsAt.Value = 0;
-            foreach (NpcFollower follower in followers)
-                follower.BeginLeaving(stop + awayFromBus * 12f + Random.insideUnitSphere * 3f);
-            Announce($"{destinationName}'na varıldı. İyi yolculuklar!");
-            SendReport();
+            if (follower.CurrentState != NpcFollower.State.Seated)
+                continue;
+            arrivedFollowers.Add(follower);
+            PassengerTicketHolder holder = follower.GetComponent<PassengerTicketHolder>();
+            if (holder != null)
+                holder.ServerOweAllBags();
+
+            Vector3 waitAt = Ground(departurePoint + side * (3.2f + (waiting % 2) * 0.9f) + forward * (0.3f + (waiting / 2) * 0.8f));
+            Vector3 walkTo = stop + awayFromBus * 14f + Random.insideUnitSphere * 3f;
+            follower.BeginLeaving(waitAt, walkTo);
+            waiting++;
         }
-        stopKind.Value = (byte)StopKind.None;
+
+        Announce($"{DestinationName}'na varıldı! Bagajları bölmeden çıkar (R) ve sahiplerine ver (E).");
+        if (AllBagsHandedOut())
+            FinishTrip();
+    }
+
+    private void FinishTrip()
+    {
+        phase.Value = (byte)Phase.Finished;
+        phaseEndsAt.Value = 0;
+        SendReport();
     }
 
     private void SendReport()
     {
-        int checkedTickets = 0, uncheckedTickets = 0, happy = 0, riders = 0;
+        int checkedTickets = 0, uncheckedTickets = 0, happy = 0, riders = 0, undelivered = 0;
         float satisfactionSum = 0f;
-        foreach (Passenger passenger in Passenger.All)
+        foreach (NpcFollower follower in arrivedFollowers)
         {
-            NpcFollower follower = passenger.GetComponent<NpcFollower>();
-            if (follower != null && follower.IsLeftBehind)
+            Passenger passenger = follower.GetComponent<Passenger>();
+            PassengerTicketHolder holder = follower.GetComponent<PassengerTicketHolder>();
+            if (passenger == null)
                 continue;
             riders++;
             satisfactionSum += passenger.Satisfaction;
@@ -277,10 +763,20 @@ public class TripManager : NetworkBehaviour
                 uncheckedTickets++;
             if (passenger.Satisfaction >= 70f)
                 happy++;
+            if (holder != null)
+            {
+                PassengerTicket ticket = holder.Ticket;
+                for (int i = 0; i < ticket.bagCount; i++)
+                {
+                    if (!ticket.GetDelivered(i))
+                        undelivered++;
+                }
+            }
         }
 
         var report = new TripReport
         {
+            tripNumber = tripNumber.Value,
             fares = checkedTickets * farePerTicket,
             uncheckedTickets = uncheckedTickets,
             lostFares = uncheckedTickets * farePerTicket,
@@ -290,11 +786,104 @@ public class TripManager : NetworkBehaviour
             leftBehindPenalty = leftBehindCount.Value * leftBehindPenalty,
             missedStops = missedStops,
             missedStopPenalty = missedStops * missedStopPenalty,
-            tips = happy * tipPerHappyPassenger,
+            tips = happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1),
+            speedingTickets = speedingTickets,
+            speedingFines = speedingFines,
+            bagsDelivered = bagsDelivered,
+            bagBonus = Skills.Has(Skills.BaggageMaster) ? bagsDelivered * bagMasterBonusPerBag : 0,
+            undeliveredBags = undelivered,
+            undeliveredPenalty = undelivered * undeliveredBagPenalty,
             averageSatisfaction = riders > 0 ? satisfactionSum / riders : 0f,
         };
-        report.total = report.fares + report.tips - report.latePenalty - report.leftBehindPenalty - report.missedStopPenalty;
+
+        float lateArrival = arrivalDue.Value > 0 ? (float)(arrivedAt - arrivalDue.Value) : 0f;
+        if (lateArrival <= 0f)
+        {
+            report.arrivalBonus = onTimeBonus;
+        }
+        else
+        {
+            report.lateArrivalMinutes = Mathf.CeilToInt(lateArrival / 60f);
+            report.lateArrivalPenalty = report.lateArrivalMinutes * lateArrivalPenaltyPerMinute;
+        }
+        report.total = report.fares + report.tips + report.arrivalBonus + report.bagBonus
+                       - report.latePenalty - report.leftBehindPenalty - report.missedStopPenalty
+                       - report.speedingFines - report.lateArrivalPenalty - report.undeliveredPenalty;
+        report.xp = CareerProgress.XpForTrip(report.total);
         ShowReportClientRpc(report);
+    }
+
+    private static string Clock(float seconds)
+    {
+        int total = Mathf.CeilToInt(Mathf.Abs(seconds));
+        return $"{total / 60}:{total % 60:00}";
+    }
+
+    // A radar turns up ahead every radarSpacing meters (not right before a stop, where the bus
+    // slows down anyway) and measures the bus as it passes.
+    private void UpdateRadar(Vector3 busPosition)
+    {
+        if (!RadarAhead)
+        {
+            bool stopComing = CurrentStop != StopKind.None
+                              || legLength - drivenSinceLastStop < stopShowsUpAhead + radarShowsUpAhead;
+            if (drivenSinceRadar >= nextRadarAfter && !stopComing)
+                PlaceRadarAhead(busPosition);
+            return;
+        }
+
+        Vector3 forward = radarForward.Value;
+        Vector3 fromRadar = Flat(busPosition - radarPosition.Value);
+        float along = Vector3.Dot(fromRadar, forward);
+        if (along < 0f)
+        {
+            if (fromRadar.magnitude > radarShowsUpAhead * 2f)
+                ClearRadar(); // turned off the road, away from it
+            return;
+        }
+
+        float sideways = (fromRadar - forward * along).magnitude;
+        if (sideways < radarSideOffset + 25f)
+        {
+            float kmh = bus.Speed * 3.6f;
+            float over = kmh - speedLimitKmh;
+            if (over > radarToleranceKmh)
+            {
+                int fine = speedingFineBase + Mathf.RoundToInt(over) * speedingFinePerKmh;
+                if (Skills.Has(Skills.FamiliarFace))
+                    fine /= 2;
+                speedingTickets++;
+                speedingFines += fine;
+                Announce($"RADAR: {kmh:0} km/h (sınır {speedLimitKmh:0}) - hız cezası {fine} TL!");
+            }
+            else
+            {
+                Announce($"Radar: {kmh:0} km/h - temiz.");
+            }
+        }
+        ClearRadar();
+    }
+
+    private void PlaceRadarAhead(Vector3 busPosition)
+    {
+        Vector3 forward = BusForward;
+        Vector3 position = busPosition + forward * radarShowsUpAhead + bus.DoorSideWorld * radarSideOffset;
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null && road.SampleAhead(busPosition, radarShowsUpAhead, out Vector3 center, out Vector3 direction))
+        {
+            forward = direction;
+            position = center + Vector3.Cross(Vector3.up, direction) * (road.RoadWidth * 0.5f + 2.5f);
+        }
+        radarPosition.Value = Ground(position);
+        radarForward.Value = forward;
+        Announce($"Radar {radarShowsUpAhead:0} m ileride - sınır {speedLimitKmh:0} km/h.");
+    }
+
+    private void ClearRadar()
+    {
+        radarForward.Value = Vector3.zero;
+        drivenSinceRadar = 0f;
+        nextRadarAfter = Random.Range(radarSpacing.x, radarSpacing.y);
     }
 
     private void Announce(string message) => AnnounceClientRpc(message);
@@ -305,7 +894,10 @@ public class TripManager : NetworkBehaviour
     [Rpc(SendTo.ClientsAndHost)]
     private void ShowReportClientRpc(TripReport report) => TripHud.ShowReport(report);
 
-    // Placeholder stop: a platform, a pole with a sign and a bench, facing the road.
+    // --- Placeholder visuals (every peer) ---
+
+    // A stop: the BusStop model (or placeholder shapes), its sign showing where it is, a mark on
+    // the road at Point_BusDoor, and a light column over the ones to drive to.
     private void RebuildStopVisual()
     {
         if (stopVisual != null)
@@ -314,35 +906,105 @@ public class TripManager : NetworkBehaviour
         if (CurrentStop == StopKind.None)
             return;
 
-        stopVisual = new GameObject(CurrentStop == StopKind.RestStop ? "RestStop" : "DestinationStop");
-        stopVisual.transform.position = stopPosition.Value;
-
-        Color platformColor = new Color(0.6f, 0.6f, 0.62f);
         Color signColor = CurrentStop == StopKind.RestStop ? new Color(0.15f, 0.45f, 0.85f) : new Color(0.15f, 0.6f, 0.3f);
-        AddPart(PrimitiveType.Cube, new Vector3(0f, 0.1f, 0f), new Vector3(14f, 0.2f, 4f), platformColor);
-        AddPart(PrimitiveType.Cylinder, new Vector3(-5f, 1.5f, 0f), new Vector3(0.12f, 1.5f, 0.12f), Color.gray);
-        GameObject sign = AddPart(PrimitiveType.Cube, new Vector3(-5f, 3.1f, 0f), new Vector3(2.4f, 0.8f, 0.1f), signColor);
-        AddPart(PrimitiveType.Cube, new Vector3(2f, 0.45f, 1.2f), new Vector3(2.5f, 0.1f, 0.6f), new Color(0.45f, 0.3f, 0.2f));
+        GameObject model = ModelFor(CurrentStop);
+        if (model != null)
+        {
+            stopVisual = Instantiate(model, stopPosition.Value, StopRotation);
+            stopVisual.name = $"Stop_{CurrentStop}";
+            foreach (Renderer r in stopVisual.GetComponentsInChildren<Renderer>())
+            {
+                Material[] materials = r.materials;
+                for (int i = 0; i < materials.Length; i++)
+                {
+                    if (materials[i] != null && materials[i].name.StartsWith("Sign_Panel"))
+                        materials[i].color = signColor;
+                }
+                r.materials = materials;
+            }
+        }
+        else
+        {
+            BuildPlaceholderStop(signColor);
+        }
 
+        AddSignText();
+        AddDoorMark();
+
+        if (CurrentStop != StopKind.Terminal)
+        {
+            // A tall light column over the stop, visible well before the stop itself.
+            GameObject beacon = AddPart(PrimitiveType.Cylinder, new Vector3(0f, 30f, 0f), new Vector3(0.5f, 30f, 0.5f),
+                CurrentStop == StopKind.RestStop ? new Color(0.35f, 0.65f, 1f) : new Color(0.4f, 1f, 0.5f));
+            beacon.name = "Beacon";
+            Destroy(beacon.GetComponent<Collider>());
+            Renderer beaconRenderer = beacon.GetComponent<Renderer>();
+            beaconRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            beaconRenderer.material.EnableKeyword("_EMISSION");
+            beaconRenderer.material.SetColor("_EmissionColor", beaconRenderer.material.color * 2f);
+        }
+    }
+
+    // The stop's name on its sign, at Point_SignText. The bus stop's sign faces the road; the
+    // rest stop's pylon faces the oncoming traffic, and its building carries the name too.
+    private void AddSignText()
+    {
+        string name = CurrentStop switch
+        {
+            StopKind.RestStop => "MOLA TESİSİ",
+            StopKind.Terminal => OriginName.ToUpper(Turkish),
+            _ => DestinationName.ToUpper(Turkish),
+        };
+        StopLayout layout = LayoutFor(CurrentStop);
+        if (UsesRestStopModel(CurrentStop))
+        {
+            AddText(layout.signText, Quaternion.LookRotation(Vector3.left, Vector3.up), name, 0.045f);
+            if (layout.facadeText.HasValue)
+                AddText(layout.facadeText.Value, Quaternion.identity, name, 0.09f);
+        }
+        else
+        {
+            AddText(layout.signText, Quaternion.identity, name, 0.03f);
+        }
+    }
+
+    // Text in stop space; a TextMesh reads from its -Z side, so 'rotation' turns that to face out.
+    private void AddText(Vector3 localPosition, Quaternion localRotation, string value, float characterSize)
+    {
         GameObject textObj = new GameObject("SignText");
         textObj.transform.SetParent(stopVisual.transform, false);
-        textObj.transform.localPosition = new Vector3(-5f, 3.1f, -0.07f);
+        textObj.transform.SetLocalPositionAndRotation(localPosition, localRotation);
         Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
-        text.text = CurrentStop == StopKind.RestStop ? "MOLA TESİSİ" : destinationName.ToUpperInvariant();
+        text.text = value;
         text.fontSize = 60;
-        text.characterSize = 0.035f;
+        text.characterSize = characterSize;
         text.anchor = TextAnchor.MiddleCenter;
         text.color = Color.white;
         textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+    }
 
-        // Face the road: platform along the road, sign toward the bus side.
-        Vector3 roadSide = vehicle != null ? Flat(vehicle.transform.position - stopPosition.Value) : Vector3.forward;
-        if (roadSide.sqrMagnitude > 0.01f)
-            stopVisual.transform.rotation = Quaternion.LookRotation(-roadSide.normalized, Vector3.up);
-        if (sign != null)
-            sign.name = "Sign";
+    // A yellow bar on the road where the front door has to stop.
+    private void AddDoorMark()
+    {
+        GameObject mark = AddPart(PrimitiveType.Cube, stopDoorLocal + new Vector3(0f, 0.02f, 0f), new Vector3(1.2f, 0.03f, 0.25f), new Color(1f, 0.85f, 0.1f));
+        mark.name = "DoorMark";
+        Destroy(mark.GetComponent<Collider>());
+    }
+
+    // Without the model: a platform, a pole with a sign and a bench.
+    private void BuildPlaceholderStop(Color signColor)
+    {
+        stopVisual = new GameObject($"Stop_{CurrentStop}");
+        stopVisual.transform.SetPositionAndRotation(stopPosition.Value, StopRotation);
+
+        Color platformColor = new Color(0.6f, 0.6f, 0.62f);
+        AddPart(PrimitiveType.Cube, new Vector3(0f, 0.1f, 0f), new Vector3(14f, 0.2f, 4f), platformColor);
+        AddPart(PrimitiveType.Cylinder, new Vector3(-5f, 1.5f, 0f), new Vector3(0.12f, 1.5f, 0.12f), Color.gray);
+        GameObject sign = AddPart(PrimitiveType.Cube, new Vector3(-5f, 3.1f, 0f), new Vector3(2.8f, 0.8f, 0.1f), signColor);
+        sign.name = "Sign";
+        AddPart(PrimitiveType.Cube, new Vector3(2f, 0.45f, 1.2f), new Vector3(2.5f, 0.1f, 0.6f), new Color(0.45f, 0.3f, 0.2f));
     }
 
     private GameObject AddPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
@@ -356,6 +1018,66 @@ public class TripManager : NetworkBehaviour
         return part;
     }
 
+    // Placeholder radar: a pole with the camera box on top and a speed limit sign facing the
+    // oncoming bus.
+    private void RebuildRadarVisual()
+    {
+        if (radarVisual != null)
+            Destroy(radarVisual);
+        radarVisual = null;
+        if (!RadarAhead)
+            return;
+
+        radarVisual = new GameObject("Radar");
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null)
+        {
+            // The model speed sign (facing the oncoming bus) with the camera on its own pole
+            // just past it.
+            Vector3 right = Vector3.Cross(Vector3.up, radarForward.Value);
+            radarVisual.transform.SetPositionAndRotation(radarPosition.Value, Quaternion.LookRotation(right, Vector3.up));
+            GameObject sign = road.CreateProp("Prop_SpeedSign", radarPosition.Value, radarVisual.transform.rotation, radarVisual.transform);
+            if (sign != null)
+            {
+                RoadGenerator.AddSignText(sign, "Point_SignText", $"{speedLimitKmh:0}", 0.04f, Color.black);
+                AddRadarPart(PrimitiveType.Cylinder, new Vector3(-3f, 2.2f, 0f), Quaternion.identity, new Vector3(0.12f, 2.2f, 0.12f), Color.gray);
+                AddRadarPart(PrimitiveType.Cube, new Vector3(-3f, 4.55f, 0f), Quaternion.identity, new Vector3(0.6f, 0.35f, 0.45f), new Color(0.15f, 0.15f, 0.17f));
+                return;
+            }
+        }
+
+        radarVisual.transform.SetPositionAndRotation(radarPosition.Value, Quaternion.LookRotation(radarForward.Value, Vector3.up));
+        AddRadarPart(PrimitiveType.Cylinder, new Vector3(0f, 2.2f, 0f), Quaternion.identity, new Vector3(0.12f, 2.2f, 0.12f), Color.gray);
+        AddRadarPart(PrimitiveType.Cube, new Vector3(0f, 4.55f, 0f), Quaternion.identity, new Vector3(0.45f, 0.35f, 0.6f), new Color(0.15f, 0.15f, 0.17f));
+        // Limit sign: a red ring (a wider disc behind a white one) with the number in front.
+        Quaternion facing = Quaternion.Euler(90f, 0f, 0f);
+        AddRadarPart(PrimitiveType.Cylinder, new Vector3(0f, 3.3f, -0.08f), facing, new Vector3(0.9f, 0.02f, 0.9f), new Color(0.85f, 0.1f, 0.1f));
+        AddRadarPart(PrimitiveType.Cylinder, new Vector3(0f, 3.3f, -0.11f), facing, new Vector3(0.7f, 0.02f, 0.7f), Color.white);
+
+        GameObject textObj = new GameObject("Limit");
+        textObj.transform.SetParent(radarVisual.transform, false);
+        textObj.transform.localPosition = new Vector3(0f, 3.3f, -0.14f);
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.text = $"{speedLimitKmh:0}";
+        text.fontSize = 60;
+        text.characterSize = 0.045f;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.color = Color.black;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+    }
+
+    private void AddRadarPart(PrimitiveType shape, Vector3 localPosition, Quaternion localRotation, Vector3 scale, Color color)
+    {
+        GameObject part = GameObject.CreatePrimitive(shape);
+        Destroy(part.GetComponent<Collider>()); // roadside dressing, not something to crash into
+        part.transform.SetParent(radarVisual.transform, false);
+        part.transform.SetLocalPositionAndRotation(localPosition, localRotation);
+        part.transform.localScale = scale;
+        part.GetComponent<Renderer>().material.color = color;
+    }
+
     private void Update()
     {
         // Clients don't know the bus until they look for it (for the stop's facing).
@@ -366,6 +1088,7 @@ public class TripManager : NetworkBehaviour
 
 public struct TripReport : INetworkSerializable
 {
+    public int tripNumber;
     public int fares;
     public int uncheckedTickets;
     public int lostFares;
@@ -376,11 +1099,22 @@ public struct TripReport : INetworkSerializable
     public int missedStops;
     public int missedStopPenalty;
     public int tips;
+    public int speedingTickets;
+    public int speedingFines;
+    public int arrivalBonus;
+    public int lateArrivalMinutes;
+    public int lateArrivalPenalty;
+    public int bagsDelivered;
+    public int bagBonus;
+    public int undeliveredBags;
+    public int undeliveredPenalty;
     public float averageSatisfaction;
     public int total;
+    public int xp;
 
     public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
     {
+        serializer.SerializeValue(ref tripNumber);
         serializer.SerializeValue(ref fares);
         serializer.SerializeValue(ref uncheckedTickets);
         serializer.SerializeValue(ref lostFares);
@@ -391,7 +1125,17 @@ public struct TripReport : INetworkSerializable
         serializer.SerializeValue(ref missedStops);
         serializer.SerializeValue(ref missedStopPenalty);
         serializer.SerializeValue(ref tips);
+        serializer.SerializeValue(ref speedingTickets);
+        serializer.SerializeValue(ref speedingFines);
+        serializer.SerializeValue(ref arrivalBonus);
+        serializer.SerializeValue(ref lateArrivalMinutes);
+        serializer.SerializeValue(ref lateArrivalPenalty);
+        serializer.SerializeValue(ref bagsDelivered);
+        serializer.SerializeValue(ref bagBonus);
+        serializer.SerializeValue(ref undeliveredBags);
+        serializer.SerializeValue(ref undeliveredPenalty);
         serializer.SerializeValue(ref averageSatisfaction);
         serializer.SerializeValue(ref total);
+        serializer.SerializeValue(ref xp);
     }
 }

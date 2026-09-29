@@ -1,0 +1,60 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a885b4f0a41ebed4ca2691f923dab5dc, type: 3}
+  m_Name: DrinkProps
+  m_EditorClassIdentifier: Assembly-CSharp::DrinkProps
+  heldModels:
+  - drink: 1
+    model: {fileID: 2330082220514614887, guid: 44ad11b71a3e7ff43ab1410eff11a826, type: 3}
+    material: {fileID: 0}
+    height: 0.099
+    liquidBottom: 0.018
+    liquidTop: 0.088
+    liquidDiameter: 0.034
+  - drink: 2
+    model: {fileID: 1617151958845506210, guid: bd69a60799752d147831a30323bcb4e8, type: 3}
+    material: {fileID: 0}
+    height: 0.17
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  - drink: 3
+    model: {fileID: 755343381768946090, guid: a21440ade88cb5948b4f1ff20fe4027e, type: 3}
+    material: {fileID: 2100000, guid: c3daefa679becd740b46b3503631a3d3, type: 2}
+    height: 0.15
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  - drink: 4
+    model: {fileID: -2312897708905931134, guid: b96ab052a7202224f9b8a849d2a8239a, type: 3}
+    material: {fileID: 0}
+    height: 0.03
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  - drink: 5
+    model: {fileID: 1921792004526208071, guid: b2eebf23274ec394ab4e3bfb3d560def, type: 3}
+    material: {fileID: 0}
+    height: 0.101
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  - drink: 6
+    model: {fileID: 3177899133062419060, guid: f89fb592cb061d2458c6e8ebfaddd0b7, type: 3}
+    material: {fileID: 0}
+    height: 0.13
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  cupModel: {fileID: 8771091787928289351, guid: 354a365afbe02274d8cd7e011a9358e9, type: 3}
+  cupMaterial: {fileID: 2100000, guid: 58e83bfaf4d865341b3468ec13dea633, type: 2}
+  cupHeight: 0.09

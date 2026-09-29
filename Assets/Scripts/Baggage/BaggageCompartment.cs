@@ -10,148 +10,145 @@ internal static class SegmentListExtensions
     }
 }
 
-// Owns one BaggageGrid3D for a single bus's luggage hold. Placement is server/host-authoritative
-// data (grid occupancy + spawned visuals); it isn't networked yet since only one process runs
-// the bus scene today, but all state lives here so replication can be added later without
-// touching the placement algorithm itself.
+// One luggage bay of the bus (the model's BayVolume_*), as a 3D grid bags are stacked into.
+// Its occupancy is rebuilt identically on every peer from the bags' replicated stowed state
+// (BaggagePickup): a stowed bag is shown here as a local copy sitting in its cells, while the
+// networked bag itself is parked out of sight - so nothing networked has to ride along inside
+// a moving bus.
+//
+// Grid axes: x along the compartment's local x, y along its local z (depth), z up.
 public class BaggageCompartment : MonoBehaviour
 {
+    private static readonly List<BaggageCompartment> all = new List<BaggageCompartment>();
+    private static bool guidesVisible;
+
     [SerializeField] private BusCompartmentData compartmentData;
-    [SerializeField] private bool drawGridGizmo = true;
+    [SerializeField] private int index; // how bags refer to this bay over the network
     [SerializeField] private Color validPreviewColor = new Color(0.2f, 1f, 0.3f, 0.9f);
     [SerializeField] private Color invalidPreviewColor = new Color(1f, 0.25f, 0.2f, 0.9f);
     [SerializeField] private Color gridOutlineColor = new Color(0.2f, 1f, 0.85f, 0.9f);
-    [SerializeField] private Color floorColor = new Color(0.2f, 1f, 0.85f, 0.18f);
 
     private BaggageGrid3D grid;
-    private readonly List<PlacedBaggage> placed = new List<PlacedBaggage>();
     private WireMeshRenderer gridOutlineRenderer;
     private WireMeshRenderer previewOutlineRenderer;
-    private GameObject floorPlane;
 
     public BusCompartmentData CompartmentData => compartmentData;
-    public IReadOnlyList<PlacedBaggage> Placed => placed;
+    public int Index => index;
+    public float CellSize => compartmentData != null ? compartmentData.cellWorldSize : 0.14f;
+    public Vector3Int GridSize => compartmentData != null ? compartmentData.gridSize : Vector3Int.one;
+
+    public static BaggageCompartment Get(int index)
+    {
+        foreach (BaggageCompartment compartment in all)
+        {
+            if (compartment != null && compartment.index == index)
+                return compartment;
+        }
+        return null;
+    }
+
+    // The grid lines only show while the local player has a bag in hand.
+    public static void SetGuidesVisible(bool visible)
+    {
+        guidesVisible = visible;
+        foreach (BaggageCompartment compartment in all)
+        {
+            if (compartment != null && compartment.gridOutlineRenderer != null)
+                compartment.gridOutlineRenderer.SetVisible(visible);
+        }
+    }
 
     private void Awake()
     {
         EnsureGrid();
         EnsureAimCollider();
-
-        // The grid outline and floor are permanent fixtures of the compartment, visible
-        // from the moment the scene loads - not just while a player happens to be aiming
-        // at it with a bag in hand. Only the item-fit highlight box is aim-driven.
         EnsureGridOutline();
-        gridOutlineRenderer.SetVisible(true);
-        EnsureFloorPlane();
+        gridOutlineRenderer.SetVisible(guidesVisible);
     }
 
-    // A translucent solid floor is what actually makes the compartment readable from a
-    // distance - 1px wireframe lines alone are nearly invisible until the player is
-    // already standing right on top of the grid.
-    private void EnsureFloorPlane()
-    {
-        if (floorPlane != null || compartmentData == null)
-            return;
-
-        Vector3Int size = compartmentData.gridSize;
-        float cellSize = compartmentData.cellWorldSize;
-
-        floorPlane = GameObject.CreatePrimitive(PrimitiveType.Quad);
-        floorPlane.name = "FloorPlane";
-        Object.Destroy(floorPlane.GetComponent<Collider>());
-        floorPlane.transform.SetParent(transform, false);
-        floorPlane.transform.localPosition = new Vector3(size.x * cellSize / 2f, 0.01f, size.y * cellSize / 2f);
-        floorPlane.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
-        floorPlane.transform.localScale = new Vector3(size.x * cellSize, size.y * cellSize, 1f);
-
-        MeshRenderer floorRenderer = floorPlane.GetComponent<MeshRenderer>();
-        floorRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-        floorRenderer.receiveShadows = false;
-
-        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color");
-        Material material = new Material(shader);
-        if (material.HasProperty("_BaseColor"))
-            material.SetColor("_BaseColor", floorColor);
-        else
-            material.color = floorColor;
-
-        // Transparent surface mode so the floor reads as a marker, not an opaque slab
-        // blocking the ground beneath it.
-        material.SetFloat("_Surface", 1f);
-        material.SetOverrideTag("RenderType", "Transparent");
-        material.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
-        material.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
-        material.SetInt("_ZWrite", 0);
-        material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
-        material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
-
-        floorRenderer.sharedMaterial = material;
-    }
+    private void OnEnable() => all.Add(this);
+    private void OnDisable() => all.Remove(this);
 
     private void EnsureGrid()
     {
-        if (grid != null || compartmentData == null)
-            return;
-
-        grid = new BaggageGrid3D(compartmentData.gridSize);
+        if (grid == null && compartmentData != null)
+            grid = new BaggageGrid3D(compartmentData.gridSize);
     }
 
     // A trigger box spanning the whole grid volume is what PlayerController's placement
-    // raycast actually hits - without it, aiming at empty space above the floor (which is
-    // most of the grid before it's full) would miss the compartment entirely.
+    // raycast hits - without it, aiming at empty space in the bay would miss it entirely.
     private void EnsureAimCollider()
     {
         if (compartmentData == null || GetComponent<BoxCollider>() != null)
             return;
 
-        Vector3Int size = compartmentData.gridSize;
-        float cellSize = compartmentData.cellWorldSize;
-        Vector3 boundsSize = new Vector3(size.x * cellSize, size.z * cellSize, size.y * cellSize);
-
+        Vector3 boundsSize = LocalSize;
         BoxCollider aimCollider = gameObject.AddComponent<BoxCollider>();
         aimCollider.isTrigger = true;
         aimCollider.center = boundsSize * 0.5f;
         aimCollider.size = boundsSize;
     }
 
-    public bool TryAutoPlace(BaggageItemData data)
+    private Vector3 LocalSize
     {
-        EnsureGrid();
-        if (grid == null || data == null || data.prefabVariants == null || data.prefabVariants.Length == 0)
-            return false;
-
-        if (!grid.TryAutoPlace(data.gridSize, data, out Vector3Int origin))
-            return false;
-
-        GameObject prefab = data.prefabVariants[Random.Range(0, data.prefabVariants.Length)];
-        GameObject instance = Instantiate(prefab, GridToWorld(origin, data.gridSize), transform.rotation, transform);
-
-        placed.Add(new PlacedBaggage
+        get
         {
-            data = data,
-            gridPosition = origin,
-            gridSize = data.gridSize,
-            visualInstance = instance,
-        });
-
-        return true;
+            Vector3Int size = GridSize;
+            return new Vector3(size.x, size.z, size.y) * CellSize;
+        }
     }
 
-    // Converts a world-space raycast hit into a column (x, y) footprint origin, clamped to
-    // the grid. z is ignored here - TryPlaceAtColumn / preview resolve height by dropping
-    // onto the existing stack, same as setting a real bag down under camera aim.
+    // --- Occupancy (kept in step with the bags' replicated state on every peer) ---
+
+    public bool CanPlace(Vector3Int origin, Vector3Int itemSize)
+    {
+        EnsureGrid();
+        return grid != null && grid.CanPlace(origin, itemSize);
+    }
+
+    public void Occupy(Vector3Int origin, Vector3Int itemSize, BaggageItemData data)
+    {
+        EnsureGrid();
+        if (grid != null && grid.InBounds(origin, itemSize))
+            grid.Place(origin, itemSize, data);
+    }
+
+    public void Free(Vector3Int origin, Vector3Int itemSize)
+    {
+        EnsureGrid();
+        if (grid != null && grid.InBounds(origin, itemSize))
+            grid.Remove(origin, itemSize);
+    }
+
+    // --- Aiming a bag into the bay ---
+
+    // Where a view ray lands in the bay: on its floor when the ray reaches the floor inside
+    // the footprint (so a bag can be pushed to the far side by looking there), otherwise
+    // where it entered the bay.
+    public Vector3 AimPoint(Ray ray, Vector3 enteredAt)
+    {
+        Plane floor = new Plane(transform.up, transform.position);
+        if (floor.Raycast(ray, out float distance))
+        {
+            Vector3 local = transform.InverseTransformPoint(ray.GetPoint(distance));
+            Vector3 size = LocalSize;
+            if (local.x >= 0f && local.x <= size.x && local.z >= 0f && local.z <= size.z)
+                return ray.GetPoint(distance);
+        }
+        return enteredAt;
+    }
+
+    // Column (x, y) footprint origin under a world point, clamped to the grid.
     public Vector3Int WorldToColumnOrigin(Vector3 worldPoint, Vector3Int itemSize)
     {
         EnsureGrid();
         Vector3 local = transform.InverseTransformPoint(worldPoint);
-        float cellSize = compartmentData.cellWorldSize;
-
-        int cellX = Mathf.FloorToInt(local.x / cellSize - itemSize.x / 2f);
-        int cellY = Mathf.FloorToInt(local.z / cellSize - itemSize.y / 2f);
-
+        int cellX = Mathf.FloorToInt(local.x / CellSize - itemSize.x / 2f);
+        int cellY = Mathf.FloorToInt(local.z / CellSize - itemSize.y / 2f);
         return grid.ClampOrigin(new Vector3Int(cellX, cellY, 0), itemSize);
     }
 
+    // The bag drops onto whatever is already stacked in that column.
     public bool TryGetPlacement(Vector3Int columnOrigin, Vector3Int itemSize, out Vector3Int origin)
     {
         EnsureGrid();
@@ -160,63 +157,15 @@ public class BaggageCompartment : MonoBehaviour
             origin = default;
             return false;
         }
-
         return grid.TryPlaceAtColumn(columnOrigin, itemSize, out origin);
     }
 
-    // Used only to keep the invalid-placement preview box on-screen and readable (e.g. a
-    // column stacked all the way to the ceiling) - it's never used to actually place.
+    // Keeps the invalid-placement preview box readable (e.g. a column stacked to the top).
     public Vector3Int ClampColumnAsOrigin(Vector3Int columnOrigin, Vector3Int itemSize)
     {
         EnsureGrid();
-        Vector3Int topOrigin = new Vector3Int(columnOrigin.x, columnOrigin.y, Mathf.Max(0, compartmentData.gridSize.z - itemSize.z));
+        Vector3Int topOrigin = new Vector3Int(columnOrigin.x, columnOrigin.y, Mathf.Max(0, GridSize.z - itemSize.z));
         return grid != null ? grid.ClampOrigin(topOrigin, itemSize) : topOrigin;
-    }
-
-    // Places an already-existing instance (the bag the player is holding) instead of
-    // spawning a new prefab copy, so the exact object they picked up ends up sitting in
-    // the grid rather than being swapped for a lookalike. itemSize/worldRotation reflect
-    // whatever 90-degree spin (PageUp/PageDown) the player applied while holding it, which
-    // may have swapped the item's x/y footprint relative to data.gridSize.
-    public void PlaceHeldInstance(BaggageItemData data, Vector3Int itemSize, Vector3Int origin, GameObject instance, Quaternion worldRotation)
-    {
-        EnsureGrid();
-        grid.Place(origin, itemSize, data);
-
-        instance.transform.SetParent(transform, false);
-        instance.transform.position = GridToWorld(origin, itemSize);
-        instance.transform.rotation = worldRotation;
-
-        placed.Add(new PlacedBaggage
-        {
-            data = data,
-            gridPosition = origin,
-            gridSize = itemSize,
-            visualInstance = instance,
-        });
-
-        BaggagePickup baggagePickup = instance.GetComponent<BaggagePickup>();
-        if (baggagePickup != null)
-            baggagePickup.MarkPlaced(this, origin, itemSize);
-    }
-
-    // Frees the grid cells a retrieved bag was occupying (Retrieve/R) so the space can be
-    // placed into again - the reverse of PlaceHeldInstance's grid.Place call. Takes the
-    // footprint actually used at placement time (which may be rotated), not data.gridSize.
-    public void RemovePlaced(Vector3Int origin, Vector3Int itemSize, GameObject instance)
-    {
-        EnsureGrid();
-        if (grid != null)
-            grid.Remove(origin, itemSize);
-
-        for (int i = placed.Count - 1; i >= 0; i--)
-        {
-            if (placed[i].visualInstance == instance)
-            {
-                placed.RemoveAt(i);
-                break;
-            }
-        }
     }
 
     public void ShowPreview(Vector3Int origin, Vector3Int itemSize, bool valid)
@@ -224,9 +173,8 @@ public class BaggageCompartment : MonoBehaviour
         EnsurePreviewOutline();
         previewOutlineRenderer.SetVisible(true);
 
-        float cellSize = compartmentData.cellWorldSize;
-        Vector3 boxMin = new Vector3(origin.x, origin.z, origin.y) * cellSize;
-        Vector3 boxSize = new Vector3(itemSize.x, itemSize.z, itemSize.y) * cellSize;
+        Vector3 boxMin = new Vector3(origin.x, origin.z, origin.y) * CellSize;
+        Vector3 boxSize = new Vector3(itemSize.x, itemSize.z, itemSize.y) * CellSize;
         previewOutlineRenderer.SetSegments(BuildWireBoxSegments(boxMin, boxSize));
         previewOutlineRenderer.SetColor(valid ? validPreviewColor : invalidPreviewColor);
     }
@@ -237,20 +185,29 @@ public class BaggageCompartment : MonoBehaviour
             previewOutlineRenderer.SetVisible(false);
     }
 
+    // Center of an item's cells, in world space.
+    public Vector3 GridToWorld(Vector3Int gridPos, Vector3Int itemSize)
+    {
+        Vector3 local = new Vector3(
+            (gridPos.x + itemSize.x / 2f) * CellSize,
+            (gridPos.z + itemSize.z / 2f) * CellSize,
+            (gridPos.y + itemSize.y / 2f) * CellSize);
+        return transform.TransformPoint(local);
+    }
+
     private void EnsureGridOutline()
     {
-        if (gridOutlineRenderer != null)
+        if (gridOutlineRenderer != null || compartmentData == null)
             return;
 
         gridOutlineRenderer = WireMeshRenderer.Create(transform, "GridOutline", gridOutlineColor);
 
-        Vector3Int size = compartmentData.gridSize;
-        float cellSize = compartmentData.cellWorldSize;
+        Vector3Int size = GridSize;
+        float cellSize = CellSize;
         float height = size.z * cellSize;
 
-        // A floor grid (every cell boundary at z=0) gives the clearest "how it fits" read
-        // at a glance; four vertical corner lines just hint at compartment height without
-        // cluttering the view with a full 3D wire mesh over every cell.
+        // A floor grid (every cell boundary) gives the clearest "how it fits" read; four
+        // vertical corner lines hint at the bay's height.
         var segments = new List<Vector3>();
         for (int x = 0; x <= size.x; x++)
             segments.Add(new Vector3(x * cellSize, 0f, 0f), new Vector3(x * cellSize, 0f, size.y * cellSize));
@@ -267,10 +224,8 @@ public class BaggageCompartment : MonoBehaviour
 
     private void EnsurePreviewOutline()
     {
-        if (previewOutlineRenderer != null)
-            return;
-
-        previewOutlineRenderer = WireMeshRenderer.Create(transform, "PreviewOutline", validPreviewColor);
+        if (previewOutlineRenderer == null)
+            previewOutlineRenderer = WireMeshRenderer.Create(transform, "PreviewOutline", validPreviewColor);
     }
 
     private static List<Vector3> BuildWireBoxSegments(Vector3 min, Vector3 size)
@@ -296,59 +251,13 @@ public class BaggageCompartment : MonoBehaviour
         return segments;
     }
 
-    public void ClearAll()
-    {
-        foreach (var item in placed)
-        {
-            if (item.visualInstance != null)
-                DestroyImmediateOrRuntime(item.visualInstance);
-        }
-        placed.Clear();
-
-        grid = compartmentData != null ? new BaggageGrid3D(compartmentData.gridSize) : null;
-    }
-
-    private static void DestroyImmediateOrRuntime(Object obj)
-    {
-        if (Application.isPlaying)
-            Object.Destroy(obj);
-        else
-            Object.DestroyImmediate(obj);
-    }
-
-    // x = width (right), z = compartment depth (forward), y = height (up) - matches the
-    // grid's (width, depth, height) axis order from the design doc, where world-up is
-    // driven by the grid's z axis, not Unity's default y-forward convention.
-    public Vector3 GridToWorld(Vector3Int gridPos, Vector3Int itemSize)
-    {
-        float cellSize = compartmentData.cellWorldSize;
-        Vector3 local = new Vector3(
-            (gridPos.x + itemSize.x / 2f) * cellSize,
-            (gridPos.z + itemSize.z / 2f) * cellSize,
-            (gridPos.y + itemSize.y / 2f) * cellSize);
-
-        return transform.TransformPoint(local);
-    }
-
     private void OnDrawGizmos()
     {
-        if (!drawGridGizmo || compartmentData == null)
+        if (compartmentData == null)
             return;
-
-        float cellSize = compartmentData.cellWorldSize;
-        Vector3Int size = compartmentData.gridSize;
-
         Gizmos.color = new Color(0f, 1f, 0.6f, 0.35f);
         Gizmos.matrix = transform.localToWorldMatrix;
-
-        Vector3 boundsSize = new Vector3(size.x * cellSize, size.z * cellSize, size.y * cellSize);
-        Vector3 boundsCenter = boundsSize * 0.5f;
-        Gizmos.DrawWireCube(boundsCenter, boundsSize);
-
-        Gizmos.color = new Color(0f, 1f, 0.6f, 0.08f);
-        for (int x = 0; x <= size.x; x++)
-            Gizmos.DrawLine(new Vector3(x * cellSize, 0f, 0f), new Vector3(x * cellSize, boundsSize.y, 0f));
-        for (int z = 0; z <= size.y; z++)
-            Gizmos.DrawLine(new Vector3(0f, 0f, z * cellSize), new Vector3(boundsSize.x, 0f, z * cellSize));
+        Vector3 size = LocalSize;
+        Gizmos.DrawWireCube(size * 0.5f, size);
     }
 }

@@ -56,16 +56,20 @@ public static class PlayerSceneSetup
         DestroyIfExists("Main Camera");
 
         SetupInteractables();
+        SetupDrinkProps();
         Transform busBoardingPoint = SetupBusModel();
-        var (smallBag, cabinBag, largeBag) = BaggageSceneSetup.SetupBaggageCompartmentAndData();
-        SetupNpcFollowers(busBoardingPoint, smallBag, cabinBag, largeBag);
+        var (smallBag, cabinBag, largeBag) = BaggageSceneSetup.SetupBaggageData();
+        BaggageSceneSetup.SpawnBagPool(smallBag, cabinBag, largeBag);
+        SetupNpcFollowers(busBoardingPoint);
 
         // The trip (departure time, stops, rest break, report) - a pre-placed NetworkObject
         // like everything else here.
         DestroyIfExists("TripManager");
         GameObject trip = new GameObject("TripManager");
         trip.AddComponent<NetworkObject>();
-        trip.AddComponent<TripManager>();
+        TripManager tripManager = trip.AddComponent<TripManager>();
+        typeof(TripManager).GetField("stopModel", PrivateInstance)?.SetValue(tripManager, BuildBusStopPrefab());
+        typeof(TripManager).GetField("restStopModel", PrivateInstance)?.SetValue(tripManager, BuildRestStopPrefab());
 
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
@@ -123,17 +127,7 @@ public static class PlayerSceneSetup
         controller.stepOffset = 0.45f;
         controller.slopeLimit = 60f;
 
-        GameObject humanoidRoot = BuildHumanoidVisual(player.transform,
-            out Transform leftShoulder, out Transform rightShoulder,
-            out Transform leftHip, out Transform rightHip);
-
-        HumanoidLimbAnimator limbAnimator = humanoidRoot.AddComponent<HumanoidLimbAnimator>();
-        var animatorType = typeof(HumanoidLimbAnimator);
-        animatorType.GetField("movementRoot", PrivateInstance)?.SetValue(limbAnimator, player.transform);
-        animatorType.GetField("leftShoulder", PrivateInstance)?.SetValue(limbAnimator, leftShoulder);
-        animatorType.GetField("rightShoulder", PrivateInstance)?.SetValue(limbAnimator, rightShoulder);
-        animatorType.GetField("leftHip", PrivateInstance)?.SetValue(limbAnimator, leftHip);
-        animatorType.GetField("rightHip", PrivateInstance)?.SetValue(limbAnimator, rightHip);
+        GameObject humanoidRoot = BuildHumanoid(player.transform, player.transform);
 
         GameObject cameraRig = new GameObject("CameraRig");
         cameraRig.transform.SetParent(player.transform, false);
@@ -196,6 +190,70 @@ public static class PlayerSceneSetup
     // segments (shoulders/hips) so HumanoidLimbAnimator can swing them for a basic
     // walk cycle. The root's own pivot sits at ground level (feet), so PlayerController
     // can scale it vertically for crouch without distorting proportions.
+    // A person under 'parent': the Human model (with HumanAppearance to dress it) or, without
+    // it, the placeholder capsules - plus the HumanoidLimbAnimator driving its joints from how
+    // 'movementRoot' moves.
+    private const string HumanModelPath = "Assets/Models/people/Human.glb";
+    private const string PeopleMaterialFolder = "Assets/Materials/People";
+
+    private static GameObject BuildHumanoid(Transform parent, Transform movementRoot, float placeholderWidthScale = 1f)
+    {
+        Transform leftShoulder, rightShoulder, leftHip, rightHip, leftKnee = null, rightKnee = null;
+        GameObject root;
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(HumanModelPath);
+        if (model != null)
+        {
+            root = BuildHumanModel(parent, model, out leftShoulder, out rightShoulder, out leftHip, out rightHip, out leftKnee, out rightKnee);
+        }
+        else
+        {
+            Debug.LogWarning($"Human model not found at {HumanModelPath} - using placeholder capsules.");
+            root = BuildHumanoidVisual(parent, out leftShoulder, out rightShoulder, out leftHip, out rightHip, placeholderWidthScale);
+        }
+
+        HumanoidLimbAnimator limbAnimator = root.AddComponent<HumanoidLimbAnimator>();
+        var animatorType = typeof(HumanoidLimbAnimator);
+        animatorType.GetField("movementRoot", PrivateInstance)?.SetValue(limbAnimator, movementRoot);
+        animatorType.GetField("leftShoulder", PrivateInstance)?.SetValue(limbAnimator, leftShoulder);
+        animatorType.GetField("rightShoulder", PrivateInstance)?.SetValue(limbAnimator, rightShoulder);
+        animatorType.GetField("leftHip", PrivateInstance)?.SetValue(limbAnimator, leftHip);
+        animatorType.GetField("rightHip", PrivateInstance)?.SetValue(limbAnimator, rightHip);
+        animatorType.GetField("leftKnee", PrivateInstance)?.SetValue(limbAnimator, leftKnee);
+        animatorType.GetField("rightKnee", PrivateInstance)?.SetValue(limbAnimator, rightKnee);
+        return root;
+    }
+
+    // Human.glb is authored at the real height (1.75 m, hips at 0.85 m - Passenger.HipHeight)
+    // and narrow enough for a bus seat, so it goes in at scale 1 and isn't narrowed. Its
+    // materials become project-owned copies (like the bus); HumanAppearance recolors them per
+    // person with property blocks.
+    private static GameObject BuildHumanModel(Transform parent, GameObject model,
+        out Transform leftShoulder, out Transform rightShoulder, out Transform leftHip, out Transform rightHip,
+        out Transform leftKnee, out Transform rightKnee)
+    {
+        GameObject root = new GameObject("HumanoidRoot");
+        root.transform.SetParent(parent, false);
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
+        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        instance.name = "Figure";
+        instance.transform.SetParent(root.transform, false);
+        instance.transform.localPosition = Vector3.zero;
+        instance.transform.localRotation = Quaternion.identity;
+        ApplyModelMaterials(instance.transform, PeopleMaterialFolder);
+
+        leftShoulder = FindDeep(instance.transform, "Pivot_LeftShoulder");
+        rightShoulder = FindDeep(instance.transform, "Pivot_RightShoulder");
+        leftHip = FindDeep(instance.transform, "Pivot_LeftHip");
+        rightHip = FindDeep(instance.transform, "Pivot_RightHip");
+        leftKnee = FindDeep(instance.transform, "Pivot_LeftKnee");
+        rightKnee = FindDeep(instance.transform, "Pivot_RightKnee");
+
+        root.AddComponent<HumanAppearance>();
+        return root;
+    }
+
+    // Placeholder figure: capsules and a sphere.
     private static GameObject BuildHumanoidVisual(
         Transform parent,
         out Transform leftShoulder, out Transform rightShoulder,
@@ -253,90 +311,24 @@ public static class PlayerSceneSetup
         return pivotObj.transform;
     }
 
-    // Three static, pre-placed NetworkObjects (same pattern as SetupInteractables/
-    // SetupBusModel - not spawned from a prefab at runtime) so every client sees them in
-    // the same starting spots. Each one reuses BuildHumanoidVisual/HumanoidLimbAnimator for
-    // the same low-poly walk-cycle look as the player, and NpcFollower drives them toward
-    // whichever connected player is nearest, server-authoritative - until all their ticket's
-    // bags are delivered, at which point it walks to busBoardingPoint and despawns instead
-    // (real boarding isn't implemented yet).
-    //
-    // Ticket generation lives here (not BaggageSceneSetup) because it needs to assign each
-    // slot to a specific passenger; the resulting (size, color, code) list per passenger is
-    // then handed to BaggageSceneSetup.SpawnPassengerBags so the physical bags in the
-    // baggage area carry the exact same codes.
-    private static void SetupNpcFollowers(Transform busBoardingPoint, BaggageItemData smallBag, BaggageItemData cabinBag, BaggageItemData largeBag)
+    // The passenger pool: static, pre-placed NetworkObjects (same pattern as the bus - not
+    // spawned from a prefab at runtime), parked in a row far from play. TripManager puts some
+    // of them on every trip with a fresh name and ticket; the rest stay hidden. Each reuses
+    // BuildHumanoidVisual/HumanoidLimbAnimator for the same low-poly look as the player, and
+    // NpcFollower walks them through the trip (server-authoritative).
+    private const int PassengerPoolSize = 12;
+    private static readonly Vector3 PassengerPoolPosition = new Vector3(-100f, 0f, -80f);
+
+    private static void SetupNpcFollowers(Transform busBoardingPoint)
     {
         DestroyIfExists("NpcFollowers");
 
         GameObject root = new GameObject("NpcFollowers");
-        // Lined up just beside the passenger bag grid (see BaggageSceneSetup.SpawnPassengerBags),
-        // where they wait for their bags.
-        Vector3 baggageArea = BaggageSceneSetup.CompartmentPosition;
-        Vector3[] positions =
+        for (int i = 0; i < PassengerPoolSize; i++)
         {
-            baggageArea + new Vector3(3.5f, 1f, 2.5f),
-            baggageArea + new Vector3(3.5f, 1f, 4f),
-            baggageArea + new Vector3(3.5f, 1f, 5.5f),
-        };
-        string[] passengerNames = { "Yolcu 1", "Yolcu 2", "Yolcu 3" };
-        BaggageItemData[] sizeTiers = { smallBag, cabinBag, largeBag };
-
-        var allBags = new List<(BaggageItemData size, byte colorIndex, short code)>();
-        var usedCodes = new HashSet<short>();
-
-        // Each ticket gets its own seat on the bus (distinct, random).
-        BusInterior bus = busBoardingPoint != null ? busBoardingPoint.GetComponentInParent<BusInterior>() : null;
-        int seatCount = bus != null ? Mathf.Max(1, bus.SeatCount) : positions.Length;
-        var freeSeats = new List<int>();
-        for (int s = 0; s < seatCount; s++)
-            freeSeats.Add(s);
-
-        for (int i = 0; i < positions.Length; i++)
-        {
-            PassengerTicket ticket = GenerateTicket(sizeTiers, usedCodes);
-            int pick = Random.Range(0, freeSeats.Count);
-            ticket.seatIndex = (byte)freeSeats[pick];
-            freeSeats.RemoveAt(pick);
-            SetupNpcFollower(root.transform, $"NpcFollower_{i}", positions[i], passengerNames[i], ticket, busBoardingPoint);
-
-            for (int slot = 0; slot < ticket.bagCount; slot++)
-                allBags.Add((sizeTiers[(int)ticket.GetSize(slot)], ticket.GetColorIndex(slot), ticket.GetCode(slot)));
+            Vector3 position = PassengerPoolPosition + new Vector3(0f, 0f, i * 1.5f);
+            SetupNpcFollower(root.transform, $"NpcFollower_{i}", position, $"Yolcu {i + 1}", default, busBoardingPoint);
         }
-
-        BaggageSceneSetup.SpawnPassengerBags(allBags);
-    }
-
-    // 3-digit codes (100-999) unique across all 3 passengers' bags combined, so a delivered
-    // bag's code can never accidentally match a different passenger's still-open slot.
-    private static PassengerTicket GenerateTicket(BaggageItemData[] sizeTiers, HashSet<short> usedCodes)
-    {
-        var ticket = new PassengerTicket
-        {
-            bagCount = (byte)Random.Range(1, 5), // 1-4 bags inclusive
-        };
-
-        for (int slot = 0; slot < ticket.bagCount; slot++)
-        {
-            var size = (BaggageSizeCategory)Random.Range(0, sizeTiers.Length);
-            var color = (byte)Random.Range(0, 3);
-
-            short code;
-            do
-            {
-                code = (short)Random.Range(100, 1000);
-            } while (!usedCodes.Add(code));
-
-            switch (slot)
-            {
-                case 0: ticket.size0 = size; ticket.color0 = color; ticket.code0 = code; break;
-                case 1: ticket.size1 = size; ticket.color1 = color; ticket.code1 = code; break;
-                case 2: ticket.size2 = size; ticket.color2 = color; ticket.code2 = code; break;
-                default: ticket.size3 = size; ticket.color3 = color; ticket.code3 = code; break;
-            }
-        }
-
-        return ticket;
     }
 
     private static void SetupNpcFollower(Transform parent, string name, Vector3 position, string passengerName, PassengerTicket ticket, Transform busBoardingPoint)
@@ -350,18 +342,7 @@ public static class PlayerSceneSetup
         controller.height = HumanHeight;
         controller.radius = 0.3f;
 
-        GameObject humanoidRoot = BuildHumanoidVisual(npc.transform,
-            out Transform leftShoulder, out Transform rightShoulder,
-            out Transform leftHip, out Transform rightHip,
-            NpcWidthScale);
-
-        HumanoidLimbAnimator limbAnimator = humanoidRoot.AddComponent<HumanoidLimbAnimator>();
-        var animatorType = typeof(HumanoidLimbAnimator);
-        animatorType.GetField("movementRoot", PrivateInstance)?.SetValue(limbAnimator, npc.transform);
-        animatorType.GetField("leftShoulder", PrivateInstance)?.SetValue(limbAnimator, leftShoulder);
-        animatorType.GetField("rightShoulder", PrivateInstance)?.SetValue(limbAnimator, rightShoulder);
-        animatorType.GetField("leftHip", PrivateInstance)?.SetValue(limbAnimator, leftHip);
-        animatorType.GetField("rightHip", PrivateInstance)?.SetValue(limbAnimator, rightHip);
+        BuildHumanoid(npc.transform, npc.transform, NpcWidthScale);
 
         npc.AddComponent<NetworkObject>();
 
@@ -538,79 +519,89 @@ public static class PlayerSceneSetup
         typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(interactable, prompt);
     }
 
-    // Places the default bus model (Assets/Models/Otobus1.glb, imported via glTFast)
-    // as static scene decoration, well clear of spawn points and interactables.
-    // Static since it's baked into the shared scene file - every client sees the
-    // same placement with no networking needed, same as the Ground plane.
-    // Wheel names as authored in Bus_Big.glb - "Whell" typos and inconsistent
-    // dot/underscore separators are preserved from the source asset, not mistakes here.
-    private static readonly string[] FrontWheelNames = { "Wheel_Front_Left", "Wheel_Front.Right" };
+    // Bus_Big.glb: a real-size coach (13.3 x 2.5 x 3.8m), its parts under a "Bus_Coach_HD"
+    // node. It's authored with its length along Z (front at -Z) and the doors on the right,
+    // but the rest of the game reads the bus with its front at local -X and its width along Z
+    // (Vehicle, VehicleWheel, BusInterior, RoadGenerator): the parts are moved onto a plain
+    // "Bus" root a quarter turn round, which puts the front at -X and the door side at +Z.
+    private const string BusModelPath = "Assets/Models/busses/Bus_Big.glb";
+    private static readonly Quaternion ModelToBus = Quaternion.Euler(0f, 90f, 0f);
+
+    // Model parts the scene is built from.
+    private const string BusBodyName = "Bus_Body";
+    private const string BusFloorName = "Int_Floors";
+    private const string DriverSeatName = "Seat_Driver";
+    private const string GalleyName = "Int_Galley";
+    private const string DoorLeafPrefix = "Door_";
+    private const string PassengerDoorName = "Door_Middle";
+    private const string CrewDoorMarker = "Trigger_FrontDoor"; // on the ground outside the front door
+    private const string FrontDoorName = "Door_Front";
+    // Luggage bays under the deck: the model's BayVolume_* boxes. C is left out - the middle
+    // stairwell takes up its door side. Bay doors: the BayDoor_* parts.
+    private static readonly string[] LuggageBayNames = { "BayVolume_A", "BayVolume_B" };
+    private const string BayDoorPrefix = "BayDoor_";
+    private const float BayCellSize = 0.14f;
+    // Solid inside the cabin: as one box each, or one box per separate piece of the mesh
+    // (their combined bounds would fill the cabin).
+    private static readonly string[] SolidParts = { "Seat_Driver", "Seat_Muavin" };
+    private static readonly string[] SolidPieceParts = { "Int_Dashboard", "Int_Partitions" };
+
+    // The front pair steers; the drive and tag axles behind it don't.
+    private static readonly string[] FrontWheelNames = { "Wheel_Front_L", "Wheel_Front_R" };
     private static readonly string[] AllWheelNames =
     {
-        "Wheel_Front_Left", "Wheel_Front.Right",
-        "Wheel_Middle_Left", "Wheel_Middle.Right",
-        "Whell_Rear_Left", "Whell_Rear.Right",
+        "Wheel_Front_L", "Wheel_Front_R",
+        "Wheel_Drive_L", "Wheel_Drive_R",
+        "Wheel_Tag_L", "Wheel_Tag_R",
     };
 
-    // Returns the passenger boarding point (near Stairs) so SetupNpcFollowers can send
-    // fully-delivered passengers there to board - null if the bus model wasn't found.
+    // Returns the passenger boarding point (outside the passenger door) so SetupNpcFollowers
+    // can send fully-delivered passengers there to board - null if the bus model wasn't found.
     private static Transform SetupBusModel()
     {
         DestroyIfExists("Bus");
 
-        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/busses/Bus_Big.glb");
+        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>(BusModelPath);
         if (busAsset == null)
         {
-            Debug.LogWarning("Bus model not found at Assets/Models/busses/Bus_Big.glb - skipping placement.");
+            Debug.LogWarning($"Bus model not found at {BusModelPath} - skipping placement.");
             return null;
         }
 
-        GameObject bus = (GameObject)PrefabUtility.InstantiatePrefab(busAsset);
-        bus.name = "Bus";
-        bus.transform.position = new Vector3(0f, 0f, -14f);
-        bus.transform.rotation = Quaternion.identity;
+        GameObject bus = new GameObject("Bus");
+        bus.transform.SetPositionAndRotation(new Vector3(0f, 0f, -14f), Quaternion.identity);
 
-        // Wheel wrapping below needs to reparent child transforms out of the wheel nodes'
-        // place in the hierarchy, which Unity refuses on a live prefab instance connection
-        // ("Setting the parent of a transform which resides in a Prefab instance is not
-        // possible"). Unpacking fully disconnects it from the source asset - fine here
-        // since this is a one-shot scene-build tool, not something meant to stay linked
-        // and get prefab updates.
-        PrefabUtility.UnpackPrefabInstance(bus, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-
-        // Bus_Big.glb measures ~24.6m x 7.4m x 5.2m as authored (wheel radius ~1.04m) -
-        // roughly double a real bus's proportions (~12m x 3.4m x 2.6m, ~0.5m wheels).
-        // Scaling the whole hierarchy down here keeps it correctly sized next to the
-        // ~1.8m player character and the ground plane without needing to touch the
-        // source asset. Set after unpacking - UnpackPrefabInstance recreates the
-        // hierarchy to fully disconnect it from the prefab, which was silently resetting
-        // a scale applied beforehand back to the prefab's authored (1,1,1).
-        const float busScaleCorrection = 0.5f;
-        bus.transform.localScale = Vector3.one * busScaleCorrection;
+        // Unpacked so the parts can leave the imported hierarchy (Unity refuses to reparent
+        // inside a live prefab instance); the wrapper nodes left behind, and the model's stray
+        // "Empty", are dropped.
+        GameObject model = (GameObject)PrefabUtility.InstantiatePrefab(busAsset);
+        PrefabUtility.UnpackPrefabInstance(model, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        model.transform.SetPositionAndRotation(bus.transform.position, ModelToBus);
+        Transform modelBody = FindDeep(model.transform, BusBodyName);
+        if (modelBody == null)
+        {
+            Debug.LogWarning($"Bus model has no '{BusBodyName}' part - skipping placement.");
+            Object.DestroyImmediate(model);
+            Object.DestroyImmediate(bus);
+            return null;
+        }
+        Transform partsRoot = modelBody.parent;
+        while (partsRoot.childCount > 0)
+            partsRoot.GetChild(0).SetParent(bus.transform, true);
+        Object.DestroyImmediate(model);
 
         ApplyBusMaterials(bus.transform);
 
-        // Renderer.bounds can read stale (pre-scale) values immediately after a transform
-        // change until the physics/render transform caches catch up - force a sync so the
-        // bounds computed just below actually reflect the scale set above.
+        // Renderer.bounds can read stale values right after a transform change until the
+        // transform caches catch up - sync so the bounds below see the parts where they are.
         Physics.SyncTransforms();
 
-        // A single box collider from the combined body/floor renderer bounds is enough to
-        // block players and give the vehicle Rigidbody something to rest on, without
-        // building compound mesh colliders for every sub-mesh (same approach as the bag
-        // pickups in BaggageSceneSetup - computed from actual renderer bounds rather than
-        // hand-measuring the rotated glTF node data, which is unreliable for the wheels).
-        Transform bodyTransform = bus.transform.Find("Body");
-        Transform floorTransform = bus.transform.Find("Floor");
-        Bounds hullBounds = CombinedRendererBounds(bodyTransform != null ? bodyTransform.gameObject : bus, floorTransform);
+        Transform floorTransform = bus.transform.Find(BusFloorName);
+        Bounds hullBounds = CombinedRendererBounds(bus.transform.Find(BusBodyName).gameObject, floorTransform);
 
-        // BoxCollider.size is interpreted in local space and gets multiplied by the
-        // transform's lossy scale at collision time, but hullBounds.size is already in
-        // world space (post-scale) - dividing back out here avoids the collider ending up
-        // scaled twice (once here, once by Unity) and coming out half the correct size.
-        // The hull box starts at wheel-center height, not at the floor mesh's bottom: the
-        // wheel suspension holds the bus up, and a hull collider resting in the ground at ride
-        // height makes the physics engine shove it out of the ground every step (launch).
+        // The hull box starts at wheel-center height, not at the body's bottom: the wheel
+        // suspension holds the bus up, and a hull collider resting in the ground at ride height
+        // makes the physics engine shove it out of the ground every step (launch).
         float wheelCenterHeight = float.MinValue;
         foreach (string wheelName in AllWheelNames)
         {
@@ -622,6 +613,7 @@ public static class PlayerSceneSetup
         if (wheelCenterHeight > colliderBounds.min.y && wheelCenterHeight < colliderBounds.max.y)
             colliderBounds.SetMinMax(new Vector3(colliderBounds.min.x, wheelCenterHeight, colliderBounds.min.z), colliderBounds.max);
 
+        // BoxCollider sizes are local: divide the world size back by the bus scale.
         Vector3 lossyScale = bus.transform.lossyScale;
         BoxCollider collider = bus.AddComponent<BoxCollider>();
         collider.center = bus.transform.InverseTransformPoint(colliderBounds.center);
@@ -663,8 +655,8 @@ public static class PlayerSceneSetup
         }
         float massPerWheel = body.mass / Mathf.Max(1, wheelCount);
 
-        var steerableWheels = new System.Collections.Generic.List<VehicleWheel>();
-        var allWheels = new System.Collections.Generic.List<VehicleWheel>();
+        var steerableWheels = new List<VehicleWheel>();
+        var allWheels = new List<VehicleWheel>();
         foreach (string wheelName in AllWheelNames)
         {
             Transform wheelTransform = bus.transform.Find(wheelName);
@@ -688,33 +680,29 @@ public static class PlayerSceneSetup
         NetworkTransform netTransform = bus.AddComponent<NetworkTransform>();
         netTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
 
-        // Driver seat: the model's own "Driver Seat" node when it has one, otherwise the
-        // front-left passenger seat position (older model versions); exit point is just
-        // outside the same side so leaving the bus doesn't drop the player back inside the
-        // hull or under a wheel.
+        // Driver seat on the model's own; the driver gets out through the front door, onto the
+        // ground a step out from its marker.
         GameObject driverSeatObj = new GameObject("DriverSeat");
         driverSeatObj.transform.SetParent(bus.transform, false);
-        Transform modelDriverSeat = bus.transform.Find("Driver Seat");
-        Transform frontSeat = bus.transform.Find("Seat") ?? bus.transform.Find("Seat.002");
+        Transform modelDriverSeat = bus.transform.Find(DriverSeatName);
         if (modelDriverSeat != null)
         {
             Bounds seatBounds = CombinedRendererBounds(modelDriverSeat.gameObject, null);
             driverSeatObj.transform.position = new Vector3(
                 seatBounds.center.x, seatBounds.min.y + seatBounds.size.y * 0.35f, seatBounds.center.z);
         }
-        else if (frontSeat != null)
-        {
-            driverSeatObj.transform.localPosition = frontSeat.localPosition + new Vector3(0f, 0.5f, 0f);
-        }
         else
         {
-            Vector3 fallbackWorld = hullBounds.center + new Vector3(hullBounds.extents.x * 0.5f, hullBounds.extents.y, 0f);
-            driverSeatObj.transform.position = fallbackWorld;
+            driverSeatObj.transform.position = hullBounds.center + new Vector3(-hullBounds.extents.x * 0.8f, 0f, -hullBounds.extents.z * 0.5f);
         }
 
         GameObject exitPointObj = new GameObject("ExitPoint");
         exitPointObj.transform.SetParent(bus.transform, false);
-        exitPointObj.transform.localPosition = driverSeatObj.transform.localPosition + new Vector3(0f, 0f, 2.5f);
+        Transform crewDoor = bus.transform.Find(CrewDoorMarker);
+        Vector3 exitPosition = crewDoor != null ? crewDoor.position : new Vector3(driverSeatObj.transform.position.x, hullBounds.min.y, hullBounds.max.z);
+        exitPosition.z = exitPosition.z > hullBounds.center.z ? hullBounds.max.z + 1f : hullBounds.min.z - 1f;
+        exitPosition.y += 0.1f;
+        exitPointObj.transform.position = exitPosition;
 
         Vehicle vehicle = bus.AddComponent<Vehicle>();
         SetPrompt(vehicle, "Press E to drive");
@@ -738,17 +726,31 @@ public static class PlayerSceneSetup
         VehicleBrakeAudio brakeAudio = brakeSound.AddComponent<VehicleBrakeAudio>();
         typeof(VehicleBrakeAudio).GetField("vehicle", PrivateInstance)?.SetValue(brakeAudio, vehicle);
 
-        // Purely local/visual, no networking needed (see RoadGenerator's own comment) -
-        // every client independently lays road segments under the bus's replicated path.
-        bus.AddComponent<RoadGenerator>();
+        // The road ahead (server-laid, replicated) and its roadside props.
+        RoadGenerator road = bus.AddComponent<RoadGenerator>();
+        typeof(RoadGenerator).GetField("propsKit", PrivateInstance)?.SetValue(road, BuildRoadsidePropsPrefab());
+        typeof(RoadGenerator).GetField("roadModules", PrivateInstance)?.SetValue(road, BuildRoadModulesPrefab());
 
-        return SetupBusInterior(bus, hullBounds, driverSeatObj.transform, wheelCenterHeight);
+        return SetupBusInterior(bus, hullBounds, wheelCenterHeight);
     }
 
-    // Seats, model-shaped colliders and the tea/water stands, all measured from the model's
-    // renderer bounds. The bus is unrotated here, so world axes are its axes: length along X
-    // (front at -X), width along Z. Returns the passenger boarding point just outside the door.
-    private static Transform SetupBusInterior(GameObject bus, Bounds hullBounds, Transform driverSeat, float wheelCenterHeight)
+    private static Transform FindDeep(Transform root, string name)
+    {
+        if (root.name == name)
+            return root;
+        foreach (Transform child in root)
+        {
+            Transform found = FindDeep(child, name);
+            if (found != null)
+                return found;
+        }
+        return null;
+    }
+
+    // Seats, model-shaped colliders and the refreshment stands, all measured from the model.
+    // The bus is unrotated here, so world axes are its axes: length along X (front at -X),
+    // width along Z. Returns the passenger boarding point just outside the passenger door.
+    private static Transform SetupBusInterior(GameObject bus, Bounds hullBounds, float wheelCenterHeight)
     {
         Transform busTransform = bus.transform;
 
@@ -762,32 +764,32 @@ public static class PlayerSceneSetup
         if (groundY == float.MaxValue)
             groundY = busTransform.position.y;
 
-        Transform floor = busTransform.Find("Floor");
+        // The floor mesh holds the deck, the driver's area and every step of the stairs.
+        Transform floor = busTransform.Find(BusFloorName);
+        List<Bounds> floorFaces = floor != null ? UpwardFaces(floor) : new List<Bounds>();
         float floorY = floor != null
             ? CombinedRendererBounds(floor.gameObject, null).max.y
-            : hullBounds.min.y + 0.6f;
+            : hullBounds.min.y + 1.3f;
 
-        // Seat rows: one run of double seats along the bus length, on one side of the aisle.
+        // Seats, numbered as in the model. The aisle is the gap between the two sides' blocks
+        // (a bench across the back spans it).
         float centerZ = hullBounds.center.z;
-        var rowBounds = new List<Bounds>();
-        var blockNames = new List<string>();
-        foreach (Transform seatBlock in FindSeatBlocks(busTransform, hullBounds, floorY))
-        {
-            blockNames.Add(seatBlock.name);
-            rowBounds.AddRange(SplitSeatBlockAtAisle(seatBlock, hullBounds));
-        }
-        Debug.Log($"[BusInterior] Seat blocks: {(blockNames.Count > 0 ? string.Join(", ", blockNames) : "none found")} -> {rowBounds.Count} seat rows.");
-
-        float leftInner = float.MinValue;  // aisle edge of the -Z side rows
-        float rightInner = float.MaxValue; // aisle edge of the +Z side rows
+        List<SeatBlock> seatBlocks = FindSeatBlocks(busTransform);
+        var seatBlockBounds = new List<Bounds>();
+        float leftInner = float.MinValue;  // aisle edge of the -Z side seats
+        float rightInner = float.MaxValue; // aisle edge of the +Z side seats
         float seatingFront = float.MaxValue;
-        foreach (Bounds row in rowBounds)
+        foreach (SeatBlock block in seatBlocks)
         {
-            if (row.center.z < centerZ)
-                leftInner = Mathf.Max(leftInner, row.max.z);
+            Bounds b = block.bounds;
+            seatBlockBounds.Add(b);
+            seatingFront = Mathf.Min(seatingFront, b.min.x);
+            if (b.size.z > hullBounds.size.z * 0.6f)
+                continue;
+            if (b.center.z < centerZ)
+                leftInner = Mathf.Max(leftInner, b.max.z);
             else
-                rightInner = Mathf.Min(rightInner, row.min.z);
-            seatingFront = Mathf.Min(seatingFront, row.min.x);
+                rightInner = Mathf.Min(rightInner, b.min.z);
         }
         if (leftInner == float.MinValue || rightInner == float.MaxValue || rightInner - leftInner < 0.2f)
         {
@@ -795,54 +797,92 @@ public static class PlayerSceneSetup
             rightInner = centerZ + 0.25f;
         }
         if (seatingFront == float.MaxValue)
-        {
             seatingFront = hullBounds.min.x + 2f;
-        }
         float aisleZ = (leftInner + rightInner) * 0.5f;
         float aisleHalfWidth = Mathf.Max(0.05f, (rightInner - leftInner) * 0.5f - 0.1f);
 
+        // One seat point per number, on the cushion (ahead of the backrest), numbered from the
+        // bus's left to its right within a block - "Seat_02-03": 2 on the aisle, 3 at the window.
         GameObject seatsRoot = new GameObject("PassengerSeats");
         seatsRoot.transform.SetParent(busTransform, false);
-        var seats = new List<Transform>();
+        var seatsByNumber = new SortedDictionary<int, Transform>();
         Quaternion facingFront = Quaternion.LookRotation(Vector3.left, Vector3.up);
-        foreach (Bounds row in rowBounds)
+        foreach (SeatBlock block in seatBlocks)
         {
-            int count = Mathf.Max(1, Mathf.FloorToInt(row.size.x / 0.8f));
-            float pitch = row.size.x / count;
-            float hipY = row.min.y + row.size.y * 0.5f;
-            for (int i = 0; i < count; i++)
+            Bounds b = block.bounds;
+            float hipY = SeatCushionTop(block.part, b) + 0.04f;
+            float x = b.min.x + b.size.x * 0.32f;
+            for (int i = 0; i < block.count; i++)
             {
-                for (int side = 0; side < 2; side++)
-                {
-                    Vector3 position = new Vector3(
-                        row.min.x + pitch * (i + 0.5f),
-                        hipY,
-                        row.min.z + row.size.z * (side == 0 ? 0.25f : 0.75f));
-
-                    Vector3 toDriver = position - driverSeat.position;
-                    toDriver.y = 0f;
-                    if (toDriver.magnitude < 0.8f)
-                        continue;
-
-                    GameObject seat = new GameObject($"Seat_{seats.Count}");
-                    seat.transform.SetParent(seatsRoot.transform, false);
-                    seat.transform.SetPositionAndRotation(position, facingFront);
-                    seats.Add(seat.transform);
-                }
+                int number = block.first + i;
+                GameObject seat = new GameObject($"Seat_{number}");
+                seat.transform.SetParent(seatsRoot.transform, false);
+                seat.transform.SetPositionAndRotation(
+                    new Vector3(x, hipY, b.min.z + b.size.z * (i + 0.5f) / block.count), facingFront);
+                seatsByNumber[number] = seat.transform;
+            }
+        }
+        var seats = new List<Transform>(seatsByNumber.Values);
+        int expectedNumber = 1;
+        foreach (int number in seatsByNumber.Keys)
+        {
+            if (number != expectedNumber++)
+            {
+                Debug.LogWarning("[BusInterior] The model's seat numbers don't run 1..N without gaps - tickets and labels number the seats in order instead.");
+                break;
             }
         }
 
-        // Door side and position from the Stairs node (fallback: -Z side, middle of the bus).
-        Transform stairs = busTransform.Find("Stairs");
-        Bounds stairsBounds = stairs != null
-            ? CombinedRendererBounds(stairs.gameObject, null)
-            : new Bounds(new Vector3(hullBounds.center.x, floorY, hullBounds.min.z + 0.5f), new Vector3(1f, 0.5f, 1f));
-        float doorSide = stairsBounds.center.z < centerZ ? -1f : 1f;
+        // Doors: the model's "Door_*" leaves. Passengers use the middle one; the front one is
+        // the crew's (the driver gets out there).
+        var doorLeaves = new List<Transform>();
+        foreach (Transform part in busTransform)
+        {
+            if (part.name.StartsWith(DoorLeafPrefix) && part.GetComponentInChildren<MeshRenderer>() != null)
+                doorLeaves.Add(part);
+        }
+        if (doorLeaves.Count == 0)
+            Debug.LogWarning($"[BusInterior] No '{DoorLeafPrefix}*' door parts in the model - the bus has no way in.");
+        Transform passengerDoor = busTransform.Find(PassengerDoorName);
+        if (passengerDoor == null && doorLeaves.Count > 0)
+            passengerDoor = doorLeaves[doorLeaves.Count - 1];
+        Bounds doorBounds = passengerDoor != null
+            ? CombinedRendererBounds(passengerDoor.gameObject, null)
+            : new Bounds(new Vector3(hullBounds.center.x, floorY, hullBounds.max.z), new Vector3(0.9f, 2f, 0.1f));
+        float doorSide = doorBounds.center.z < centerZ ? -1f : 1f;
         float hullFaceZ = doorSide < 0f ? hullBounds.min.z : hullBounds.max.z;
-        float doorX = stairsBounds.center.x;
+        float doorX = doorBounds.center.x;
+
+        // Its stairs: the floor faces below the deck within the doorway.
+        float stairsFootY = floorY;
+        float stairsInnerZ = hullFaceZ;
+        foreach (Bounds face in FacesInDoorway(floorFaces, doorBounds, aisleZ, floorY - 0.05f))
+        {
+            stairsFootY = Mathf.Min(stairsFootY, face.max.y);
+            stairsInnerZ = doorSide > 0f ? Mathf.Min(stairsInnerZ, face.min.z) : Mathf.Max(stairsInnerZ, face.max.z);
+        }
+
+        // Luggage bays (a Blender empty's box spans -1..1 on each axis).
+        var bays = new List<Bounds>();
+        foreach (string bayName in LuggageBayNames)
+        {
+            Transform marker = busTransform.Find(bayName);
+            if (marker == null)
+            {
+                Debug.LogWarning($"[BusInterior] No '{bayName}' in the model - that luggage bay is left out.");
+                continue;
+            }
+            Bounds bay = new Bounds(marker.TransformPoint(new Vector3(-1f, -1f, -1f)), Vector3.zero);
+            for (int corner = 1; corner < 8; corner++)
+                bay.Encapsulate(marker.TransformPoint(new Vector3((corner & 1) != 0 ? 1f : -1f, (corner & 2) != 0 ? 1f : -1f, (corner & 4) != 0 ? 1f : -1f)));
+            bays.Add(bay);
+        }
 
         var doorPanels = new List<GameObject>();
-        Collider driverSeatCollider = BuildBusColliders(busTransform, hullBounds, floorY, groundY, wheelCenterHeight, rowBounds, driverSeat, doorPanels);
+        Collider driverSeatCollider = BuildBusColliders(busTransform, hullBounds, groundY, wheelCenterHeight,
+            seatBlockBounds, floorFaces, doorLeaves, bays, aisleZ, doorPanels);
+        for (int i = 0; i < bays.Count; i++)
+            CreateLuggageBay(busTransform, i, bays[i]);
         typeof(Vehicle).GetField("driverSeatCollider", PrivateInstance)?.SetValue(bus.GetComponent<Vehicle>(), driverSeatCollider);
 
         Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
@@ -859,320 +899,406 @@ public static class PlayerSceneSetup
         interiorType.GetField("cabinVolume", PrivateInstance)?.SetValue(interior, LocalBounds(busTransform, cabinWorld.min, cabinWorld.max));
         interiorType.GetField("rideCenter", PrivateInstance)?.SetValue(interior, rideCenter);
 
-        // Boarding walk through the passenger door: outside -> foot of the stairs (where the
-        // ramp starts) -> top of the stairs -> aisle. Same heights as the stair ramp collider.
-        float stairsFootY = Mathf.Max(stairsBounds.min.y, groundY + 0.4f);
-        float stairsInnerZ = doorSide < 0f ? stairsBounds.max.z : stairsBounds.min.z;
+        // Boarding walk through the passenger door: outside -> foot of the stairs -> top of
+        // the stairs -> aisle.
         Vector3 doorOutside = new Vector3(doorX, groundY, hullFaceZ + doorSide * 1.2f);
         Vector3[] doorToAisle =
         {
             busTransform.InverseTransformPoint(new Vector3(doorX, stairsFootY, hullFaceZ)),
-            busTransform.InverseTransformPoint(new Vector3(doorX, floorY, stairsInnerZ - doorSide * 0.25f)),
+            busTransform.InverseTransformPoint(new Vector3(doorX, floorY, stairsInnerZ - doorSide * 0.1f)),
             busTransform.InverseTransformPoint(new Vector3(doorX, floorY, aisleZ)),
         };
         Vector3 footprintMin = busTransform.InverseTransformPoint(hullBounds.min);
         Vector3 footprintMax = busTransform.InverseTransformPoint(hullBounds.max);
         interiorType.GetField("doorOutside", PrivateInstance)?.SetValue(interior, busTransform.InverseTransformPoint(doorOutside));
+
+        // The front door on the body's side at ground level: what gets lined up with a stop's
+        // Point_BusDoor. Measured from the model (5.7 m ahead of the center, 1.3 m right);
+        // those numbers if the model has no front door.
+        Transform frontDoor = busTransform.Find(FrontDoorName);
+        Vector3 frontDoorLocal = new Vector3(-5.7f, groundY, 1.3f);
+        if (frontDoor != null)
+        {
+            Bounds frontBounds = CombinedRendererBounds(frontDoor.gameObject, null);
+            float frontSide = frontBounds.center.z < centerZ ? hullBounds.min.z : hullBounds.max.z;
+            frontDoorLocal = busTransform.InverseTransformPoint(new Vector3(frontBounds.center.x, groundY, frontSide));
+        }
+        interiorType.GetField("frontDoorOutside", PrivateInstance)?.SetValue(interior, frontDoorLocal);
+        Debug.Log($"[BusInterior] Front door {-frontDoorLocal.x:0.00} m ahead of the center, {frontDoorLocal.z:0.00} m to the right.");
         interiorType.GetField("doorToAisle", PrivateInstance)?.SetValue(interior, doorToAisle);
         interiorType.GetField("aisleZ", PrivateInstance)?.SetValue(interior, busTransform.InverseTransformPoint(new Vector3(0f, 0f, aisleZ)).z);
         interiorType.GetField("footprint", PrivateInstance)?.SetValue(interior, Rect.MinMaxRect(
             Mathf.Min(footprintMin.x, footprintMax.x), Mathf.Min(footprintMin.z, footprintMax.z),
             Mathf.Max(footprintMin.x, footprintMax.x), Mathf.Max(footprintMin.z, footprintMax.z)));
-
-        // Tea urn and water cooler at the front end of the aisle, one on each side.
-        float standX = seatingFront - 0.3f;
-        CreateDispenser(busTransform, "TeaDispenser", PrimitiveType.Cylinder, DrinkType.Tea,
-            new Vector3(standX, floorY, aisleZ - aisleHalfWidth - 0.3f), "E - Çay al");
-        CreateDispenser(busTransform, "WaterDispenser", PrimitiveType.Cube, DrinkType.Water,
-            new Vector3(standX, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Su al");
-        // Cologne at the back, past the last row, at the end of the aisle.
-        float seatingBack = hullBounds.max.x - 1f;
-        if (rowBounds.Count > 0)
-        {
-            seatingBack = float.MinValue;
-            foreach (Bounds row in rowBounds)
-                seatingBack = Mathf.Max(seatingBack, row.max.x);
-        }
-        CreateDispenser(busTransform, "CologneDispenser", PrimitiveType.Cylinder, DrinkType.Cologne,
-            new Vector3(Mathf.Min(seatingBack + 0.45f, hullBounds.max.x - 0.4f), floorY, aisleZ), "E - Kolonya al");
         interiorType.GetField("doorPanels", PrivateInstance)?.SetValue(interior, doorPanels.ToArray());
+        var bayDoors = new List<GameObject>();
+        foreach (Transform part in busTransform)
+        {
+            if (part.name.StartsWith(BayDoorPrefix) && part.GetComponentInChildren<MeshRenderer>() != null)
+                bayDoors.Add(part.gameObject);
+        }
+        interiorType.GetField("bayDoors", PrivateInstance)?.SetValue(interior, bayDoors.ToArray());
 
-        Debug.Log($"[BusInterior] {seats.Count} seats, aisle z={aisleZ:0.00} (±{aisleHalfWidth:0.00}), floor y={floorY:0.00}, passenger door on {(doorSide < 0f ? "-Z" : "+Z")} side at x={doorX:0.00}.");
+        // Refreshments on the galley counter; without one, stands at the front of the aisle.
+        Transform galley = busTransform.Find(GalleyName);
+        if (galley != null)
+        {
+            BuildGalleyDispensers(busTransform, galley, floorY, aisleZ);
+        }
+        else
+        {
+            float standX = seatingFront - 0.3f;
+            CreateStand(busTransform, "TeaDispenser", DrinkType.Tea, new Vector3(standX, floorY, aisleZ - aisleHalfWidth - 0.3f), "E - Çay al");
+            CreateStand(busTransform, "WaterDispenser", DrinkType.Water, new Vector3(standX, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Su al");
+            CreateStand(busTransform, "CologneDispenser", DrinkType.Cologne, new Vector3(standX - 0.5f, floorY, aisleZ - aisleHalfWidth - 0.3f), "E - Kolonya al");
+            CreateStand(busTransform, "CakeDispenser", DrinkType.Cake, new Vector3(standX - 0.5f, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Kek al");
+            CreateStand(busTransform, "JuiceDispenser", DrinkType.Juice, new Vector3(standX - 1f, floorY, aisleZ - aisleHalfWidth - 0.3f), "E - Meyve suyu al");
+            CreateStand(busTransform, "SodaDispenser", DrinkType.Soda, new Vector3(standX - 1f, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Soda al");
+        }
+
+        Debug.Log($"[BusInterior] {seats.Count} seats in {seatBlocks.Count} blocks, aisle z={aisleZ:0.00} (±{aisleHalfWidth:0.00}), floor y={floorY:0.00}, " +
+                  $"{doorLeaves.Count} doors, {bays.Count} luggage bays, passenger door on {(doorSide < 0f ? "-Z" : "+Z")} side at x={doorX:0.00} (stairs from y={stairsFootY:0.00}), galley {(galley != null ? "found" : "missing")}.");
 
         // Passengers queue outside the door; NpcFollower seats them once the bus stands still.
         return CreateBusPoint(busTransform, "PassengerBoardingPoint",
             new Vector3(doorX, groundY, hullFaceZ + doorSide * 1.5f));
     }
 
-    // Seat meshes: model parts named "Seat..." (older model: four "Seat*" rows, one per side;
-    // current: "Seats_Front"/"Seats_Rear", each holding both sides of the aisle). If none
-    // are named that way, falls back to any part standing on the floor inside the hull,
-    // other than the known structural parts - so a rename in Blender doesn't break seating.
-    private static List<Transform> FindSeatBlocks(Transform bus, Bounds hullBounds, float floorY)
+    // A stowing grid filling a luggage bay (whole cells, centered), on the bay floor. Its
+    // BusCompartmentData asset is written next to the bag data.
+    private static void CreateLuggageBay(Transform bus, int index, Bounds bay)
     {
-        var blocks = new List<Transform>();
-        foreach (Transform child in bus)
-        {
-            if (child.name.StartsWith("Seat", System.StringComparison.OrdinalIgnoreCase) &&
-                child.GetComponentInChildren<MeshRenderer>() != null)
-                blocks.Add(child);
-        }
-        if (blocks.Count > 0)
-            return blocks;
+        char letter = (char)('A' + index);
+        Vector3Int grid = new Vector3Int(
+            Mathf.Max(1, Mathf.FloorToInt(bay.size.x / BayCellSize)),
+            Mathf.Max(1, Mathf.FloorToInt(bay.size.z / BayCellSize)),
+            Mathf.Max(1, Mathf.FloorToInt(bay.size.y / BayCellSize)));
+        BusCompartmentData data = BaggageSceneSetup.CreateCompartmentData($"BusCompartment_Bay{letter}", "Bus_Big", grid, BayCellSize);
 
-        foreach (Transform child in bus)
-        {
-            string name = child.name;
-            if (name == "Body" || name == "Floor" || name.StartsWith("Driver") || name.StartsWith("Stairs") ||
-                name.Contains("Mirror") || System.Array.IndexOf(AllWheelNames, name) >= 0)
-                continue;
-            if (child.GetComponentInChildren<MeshRenderer>() == null)
-                continue;
+        GameObject bayObj = new GameObject($"LuggageBay_{letter}");
+        bayObj.transform.SetParent(bus, false);
+        Vector3 used = new Vector3(grid.x, 0f, grid.y) * BayCellSize;
+        bayObj.transform.SetPositionAndRotation(
+            new Vector3(bay.center.x - used.x * 0.5f, bay.min.y, bay.center.z - used.z * 0.5f), bus.rotation);
 
-            Bounds bounds = CombinedRendererBounds(child.gameObject, null);
-            bool onFloor = Mathf.Abs(bounds.min.y - floorY) < 0.15f;
-            bool insideHull = bounds.min.x >= hullBounds.min.x && bounds.max.x <= hullBounds.max.x &&
-                              bounds.min.z >= hullBounds.min.z - 0.05f && bounds.max.z <= hullBounds.max.z + 0.05f;
-            if (onFloor && insideHull && bounds.size.x > 0.4f)
-                blocks.Add(child);
+        BaggageCompartment compartment = bayObj.AddComponent<BaggageCompartment>();
+        typeof(BaggageCompartment).GetField("compartmentData", PrivateInstance)?.SetValue(compartment, data);
+        typeof(BaggageCompartment).GetField("index", PrivateInstance)?.SetValue(compartment, index);
+    }
+
+    // A passenger seat part, named after the seat numbers it holds: "Seat_07" (one seat),
+    // "Seat_02-03" (a double), "Seat_28-32_RearBench" (five across).
+    private struct SeatBlock
+    {
+        public Transform part;
+        public Bounds bounds;
+        public int first;
+        public int count;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex SeatBlockName =
+        new System.Text.RegularExpressions.Regex(@"^Seat_(\d+)(?:-(\d+))?");
+
+    private static List<SeatBlock> FindSeatBlocks(Transform bus)
+    {
+        var blocks = new List<SeatBlock>();
+        foreach (Transform part in bus)
+        {
+            var match = SeatBlockName.Match(part.name);
+            if (!match.Success || part.GetComponentInChildren<MeshRenderer>() == null)
+                continue;
+            int first = int.Parse(match.Groups[1].Value);
+            int last = match.Groups[2].Success ? int.Parse(match.Groups[2].Value) : first;
+            blocks.Add(new SeatBlock
+            {
+                part = part,
+                bounds = CombinedRendererBounds(part.gameObject, null),
+                first = first,
+                count = Mathf.Max(1, last - first + 1),
+            });
         }
         return blocks;
     }
 
-    // A block spanning both sides of the bus is cut at the aisle - the widest strip across
-    // the width that no seat triangle covers. A block on one side only stays whole.
-    private static List<Bounds> SplitSeatBlockAtAisle(Transform block, Bounds hullBounds)
+    // Height of a seat's cushion: the highest upward face in the front half of the seat,
+    // below the backrest's top.
+    private static float SeatCushionTop(Transform part, Bounds bounds)
     {
-        Bounds bounds = CombinedRendererBounds(block.gameObject, null);
-        var result = new List<Bounds>();
-        if (bounds.size.z < hullBounds.size.z * 0.6f)
+        float best = float.MinValue;
+        foreach (Bounds face in UpwardFaces(part))
         {
-            result.Add(bounds);
-            return result;
+            if (face.center.x < bounds.min.x + bounds.size.x * 0.55f && face.max.y < bounds.min.y + 0.9f)
+                best = Mathf.Max(best, face.max.y);
         }
+        return best > bounds.min.y + 0.25f ? best : bounds.min.y + bounds.size.y * 0.43f;
+    }
 
-        const float bin = 0.01f;
-        int binCount = Mathf.CeilToInt(bounds.size.z / bin) + 1;
-        bool[] covered = new bool[binCount];
-        bool readAny = false;
-        foreach (MeshFilter filter in block.GetComponentsInChildren<MeshFilter>())
+    // World bounds of each upward-facing triangle of a part (floor, stair treads, counter
+    // tops), one per distinct rectangle - both triangles of a quad give the same one.
+    private static List<Bounds> UpwardFaces(Transform part)
+    {
+        var faces = new List<Bounds>();
+        var seen = new HashSet<(Vector3Int, Vector3Int)>();
+        foreach (MeshFilter filter in part.GetComponentsInChildren<MeshFilter>())
+        {
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null)
+                continue;
+            Vector3[] vertices = mesh.vertices;
+            Vector3[] normals = mesh.normals;
+            int[] triangles = mesh.triangles;
+            bool hasNormals = normals.Length == vertices.Length;
+            Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+            for (int t = 0; t + 2 < triangles.Length; t += 3)
+            {
+                Vector3 a = toWorld.MultiplyPoint3x4(vertices[triangles[t]]);
+                Vector3 b = toWorld.MultiplyPoint3x4(vertices[triangles[t + 1]]);
+                Vector3 c = toWorld.MultiplyPoint3x4(vertices[triangles[t + 2]]);
+                Vector3 normal = Vector3.Cross(b - a, c - a);
+                if (normal.sqrMagnitude < 1e-10f)
+                    continue;
+                normal.Normalize();
+                // Which way the face points comes from the mesh's own normals (winding flips
+                // with the import's axis conversion).
+                if (hasNormals)
+                {
+                    Vector3 meshNormal = toWorld.MultiplyVector(normals[triangles[t]] + normals[triangles[t + 1]] + normals[triangles[t + 2]]);
+                    if (Vector3.Dot(meshNormal, normal) < 0f)
+                        normal = -normal;
+                }
+                else
+                {
+                    normal.y = Mathf.Abs(normal.y);
+                }
+                if (normal.y < 0.9f)
+                    continue;
+
+                Bounds face = new Bounds(a, Vector3.zero);
+                face.Encapsulate(b);
+                face.Encapsulate(c);
+                if (seen.Add((Vector3Int.RoundToInt(face.min * 100f), Vector3Int.RoundToInt(face.max * 100f))))
+                    faces.Add(face);
+            }
+        }
+        return faces;
+    }
+
+    // World bounds of each separate piece of a part's mesh (triangles joined by shared corners).
+    private static List<Bounds> MeshPieces(Transform part)
+    {
+        var pieces = new List<Bounds>();
+        foreach (MeshFilter filter in part.GetComponentsInChildren<MeshFilter>())
         {
             Mesh mesh = filter.sharedMesh;
             if (mesh == null)
                 continue;
             Vector3[] vertices = mesh.vertices;
             int[] triangles = mesh.triangles;
-            if (vertices.Length == 0 || triangles.Length == 0)
-                continue;
-            readAny = true;
-
             Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+
+            var world = new Vector3[vertices.Length];
+            var root = new int[vertices.Length];
+            var byPosition = new Dictionary<Vector3Int, int>();
+            for (int i = 0; i < vertices.Length; i++)
+            {
+                world[i] = toWorld.MultiplyPoint3x4(vertices[i]);
+                root[i] = i;
+                Vector3Int key = Vector3Int.RoundToInt(world[i] * 1000f);
+                if (byPosition.TryGetValue(key, out int samePosition))
+                    Union(root, i, samePosition);
+                else
+                    byPosition[key] = i;
+            }
             for (int t = 0; t + 2 < triangles.Length; t += 3)
             {
-                float z0 = toWorld.MultiplyPoint3x4(vertices[triangles[t]]).z;
-                float z1 = toWorld.MultiplyPoint3x4(vertices[triangles[t + 1]]).z;
-                float z2 = toWorld.MultiplyPoint3x4(vertices[triangles[t + 2]]).z;
-                float min = Mathf.Min(z0, Mathf.Min(z1, z2));
-                float max = Mathf.Max(z0, Mathf.Max(z1, z2));
-                if (max - min > bounds.size.z * 0.7f)
-                    continue; // a base plate running under both sides would hide the aisle
-                int from = Mathf.Clamp(Mathf.FloorToInt((min - bounds.min.z) / bin), 0, binCount - 1);
-                int to = Mathf.Clamp(Mathf.FloorToInt((max - bounds.min.z) / bin), 0, binCount - 1);
-                for (int b = from; b <= to; b++)
-                    covered[b] = true;
+                Union(root, triangles[t], triangles[t + 1]);
+                Union(root, triangles[t], triangles[t + 2]);
             }
-        }
 
-        float gapStart, gapEnd;
-        int bestRun = 0, bestEnd = -1, run = 0;
-        for (int b = 0; b < binCount; b++)
-        {
-            run = covered[b] ? 0 : run + 1;
-            if (run > bestRun)
+            var boundsByPiece = new Dictionary<int, Bounds>();
+            foreach (int index in triangles)
             {
-                bestRun = run;
-                bestEnd = b;
+                int piece = FindRoot(root, index);
+                if (boundsByPiece.TryGetValue(piece, out Bounds bounds))
+                {
+                    bounds.Encapsulate(world[index]);
+                    boundsByPiece[piece] = bounds;
+                }
+                else
+                {
+                    boundsByPiece[piece] = new Bounds(world[index], Vector3.zero);
+                }
             }
+            pieces.AddRange(boundsByPiece.Values);
         }
-
-        if (readAny && bestRun * bin >= 0.2f)
-        {
-            gapStart = bounds.min.z + (bestEnd - bestRun + 1) * bin;
-            gapEnd = bounds.min.z + (bestEnd + 1) * bin;
-        }
-        else
-        {
-            // Mesh data not readable: assume a 0.5m aisle down the middle of the bus.
-            Debug.LogWarning($"[BusInterior] Couldn't find the aisle in '{block.name}' - assuming the bus center.");
-            gapStart = hullBounds.center.z - 0.25f;
-            gapEnd = hullBounds.center.z + 0.25f;
-        }
-
-        Bounds left = new Bounds();
-        left.SetMinMax(bounds.min, new Vector3(bounds.max.x, bounds.max.y, gapStart));
-        Bounds right = new Bounds();
-        right.SetMinMax(new Vector3(bounds.min.x, bounds.min.y, gapEnd), bounds.max);
-        result.Add(left);
-        result.Add(right);
-        return result;
+        return pieces;
     }
 
-    // Colliders shaped after the model, so the bus can be walked into: a shell of walls (with
-    // openings where stairs meet the side), roof, the floor with its stairwells cut out, a
-    // bottom plate so nobody falls through to the road, a ramp over each staircase (the
-    // modelled steps are ~32cm high and 15cm deep - too steep for a CharacterController to
-    // step up), and boxes for the seats and everything else inside. All children of the bus
-    // Rigidbody, so they collide with the world as one body. Returns the driver seat's collider.
+    private static int FindRoot(int[] root, int i)
+    {
+        while (root[i] != i)
+        {
+            root[i] = root[root[i]];
+            i = root[i];
+        }
+        return i;
+    }
+
+    private static void Union(int[] root, int a, int b)
+    {
+        a = FindRoot(root, a);
+        b = FindRoot(root, b);
+        if (a != b)
+            root[a] = b;
+    }
+
+    // Floor faces lower than belowY within a doorway's width, on its side of the aisle: the
+    // door's stairs.
+    private static IEnumerable<Bounds> FacesInDoorway(List<Bounds> floorFaces, Bounds door, float aisleZ, float belowY)
+    {
+        float side = Mathf.Sign(door.center.z - aisleZ);
+        foreach (Bounds face in floorFaces)
+        {
+            float overlap = Mathf.Min(face.max.x, door.max.x) - Mathf.Max(face.min.x, door.min.x);
+            if (face.max.y < belowY && overlap > Mathf.Min(face.size.x, door.size.x) * 0.5f && (face.center.z - aisleZ) * side > 0f)
+                yield return face;
+        }
+    }
+
+    // Colliders shaped after the model, so the bus can be walked into: a shell of walls (open
+    // at the doors, and below the deck where the luggage bays are), roof, a slab under every floor and step surface of the model (the steps
+    // are at most ~26cm, which the CharacterController climbs as they are), a bottom plate so
+    // nobody falls through to the road, and boxes for the seats, the driver's area and the
+    // partitions. All children of the bus Rigidbody, so they collide with the world as one
+    // body. The door leaves get their own collider and go into doorPanels. Returns the driver
+    // seat's collider.
     private const float WallThickness = 0.1f;
 
-    private static Collider BuildBusColliders(Transform bus, Bounds hull, float floorY, float groundY,
-        float wallBottom, List<Bounds> seatRows, Transform driverSeat, List<GameObject> doorPanels)
+    private static Collider BuildBusColliders(Transform bus, Bounds hull, float groundY, float wallBottom,
+        List<Bounds> seatBlocks, List<Bounds> floorFaces, List<Transform> doorLeaves, List<Bounds> bays, float aisleZ, List<GameObject> doorPanels)
     {
         GameObject root = new GameObject("Colliders");
         root.transform.SetParent(bus, false);
         Transform parent = root.transform;
         float top = hull.max.y;
 
-        // Staircases, and the door openings they sit in.
-        var stairs = new List<Bounds>();
-        foreach (Transform part in bus)
-        {
-            if (!part.name.StartsWith("Stairs") || part.GetComponentInChildren<MeshRenderer>() == null)
-                continue;
-            Bounds b = CombinedRendererBounds(part.gameObject, null);
-            bool duplicate = stairs.Exists(s => (s.center - b.center).sqrMagnitude < 0.0001f && (s.size - b.size).sqrMagnitude < 0.0001f);
-            if (!duplicate)
-                stairs.Add(b);
-        }
-
-        const float sideTolerance = 0.25f;
+        // Door openings, along each side.
+        var doorBounds = new List<Bounds>();
         var leftOpenings = new List<Vector2>();
         var rightOpenings = new List<Vector2>();
-        foreach (Bounds s in stairs)
+        foreach (Transform leaf in doorLeaves)
         {
-            var opening = new Vector2(s.min.x - 0.05f, s.max.x + 0.05f);
-            if (s.min.z - hull.min.z < sideTolerance)
-                leftOpenings.Add(opening);
-            else if (hull.max.z - s.max.z < sideTolerance)
-                rightOpenings.Add(opening);
+            Bounds b = CombinedRendererBounds(leaf.gameObject, null);
+            doorBounds.Add(b);
+            (b.center.z < hull.center.z ? leftOpenings : rightOpenings).Add(new Vector2(b.min.x - 0.05f, b.max.x + 0.05f));
         }
 
         // Shell.
         AddWorldBox(parent, "Roof", new Vector3(hull.min.x, top - 0.15f, hull.min.z), hull.max);
         AddWorldBox(parent, "FrontWall", new Vector3(hull.min.x, wallBottom, hull.min.z), new Vector3(hull.min.x + WallThickness, top, hull.max.z));
         AddWorldBox(parent, "RearWall", new Vector3(hull.max.x - WallThickness, wallBottom, hull.min.z), new Vector3(hull.max.x, top, hull.max.z));
-        foreach (Vector2 span in SubtractSpans(new Vector2(hull.min.x, hull.max.x), leftOpenings))
-            AddWorldBox(parent, "LeftWall", new Vector3(span.x, wallBottom, hull.min.z), new Vector3(span.y, top, hull.min.z + WallThickness));
-        foreach (Vector2 span in SubtractSpans(new Vector2(hull.min.x, hull.max.x), rightOpenings))
-            AddWorldBox(parent, "RightWall", new Vector3(span.x, wallBottom, hull.max.z - WallThickness), new Vector3(span.y, top, hull.max.z));
+        // Side walls in two bands: below the deck they're also open at the luggage bays (both
+        // sides), above it only at the doors.
+        float bayTop = wallBottom;
+        var bayOpenings = new List<Vector2>();
+        foreach (Bounds bay in bays)
+        {
+            bayOpenings.Add(new Vector2(bay.min.x, bay.max.x));
+            bayTop = Mathf.Max(bayTop, bay.max.y);
+        }
+        var leftLow = new List<Vector2>(leftOpenings);
+        leftLow.AddRange(bayOpenings);
+        var rightLow = new List<Vector2>(rightOpenings);
+        rightLow.AddRange(bayOpenings);
+        Vector2 hullSpan = new Vector2(hull.min.x, hull.max.x);
+        if (bayTop > wallBottom)
+        {
+            foreach (Vector2 span in SubtractSpans(hullSpan, leftLow))
+                AddWorldBox(parent, "LeftWall", new Vector3(span.x, wallBottom, hull.min.z), new Vector3(span.y, bayTop, hull.min.z + WallThickness));
+            foreach (Vector2 span in SubtractSpans(hullSpan, rightLow))
+                AddWorldBox(parent, "RightWall", new Vector3(span.x, wallBottom, hull.max.z - WallThickness), new Vector3(span.y, bayTop, hull.max.z));
+        }
+        foreach (Vector2 span in SubtractSpans(hullSpan, leftOpenings))
+            AddWorldBox(parent, "LeftWall", new Vector3(span.x, bayTop, hull.min.z), new Vector3(span.y, top, hull.min.z + WallThickness));
+        foreach (Vector2 span in SubtractSpans(hullSpan, rightOpenings))
+            AddWorldBox(parent, "RightWall", new Vector3(span.x, bayTop, hull.max.z - WallThickness), new Vector3(span.y, top, hull.max.z));
 
-        // Placeholder doors filling each opening (a solid, visible leaf, shown while closed).
-        Material doorMaterial = GetOrCreateLitMaterial("BusDoor", new Color(0.25f, 0.32f, 0.4f));
-        foreach (Vector2 opening in leftOpenings)
-            doorPanels.Add(AddDoorPanel(bus, doorMaterial, new Vector3(opening.x, groundY + 0.35f, hull.min.z), new Vector3(opening.y, top - 0.15f, hull.min.z + 0.06f)));
-        foreach (Vector2 opening in rightOpenings)
-            doorPanels.Add(AddDoorPanel(bus, doorMaterial, new Vector3(opening.x, groundY + 0.35f, hull.max.z - 0.06f), new Vector3(opening.y, top - 0.15f, hull.max.z)));
+        // Each door leaf blocks its opening while shut; BusInterior slides it open.
+        for (int i = 0; i < doorLeaves.Count; i++)
+        {
+            Bounds b = doorBounds[i];
+            bool left = b.center.z < hull.center.z;
+            Vector3 min = new Vector3(b.min.x - 0.05f, groundY + 0.35f, left ? hull.min.z : hull.max.z - 0.06f);
+            Vector3 max = new Vector3(b.max.x + 0.05f, top - 0.15f, left ? hull.min.z + 0.06f : hull.max.z);
+            AddDoorCollider(doorLeaves[i], min, max);
+            doorPanels.Add(doorLeaves[i].gameObject);
+        }
 
-        // Stairwells (floor plan rectangles, x/z), reaching out to the side they open onto.
+        // Floors and steps: a slab under each upward face of the floor mesh.
+        foreach (Bounds face in floorFaces)
+        {
+            if (face.size.x < 0.05f || face.size.z < 0.05f)
+                continue;
+            AddWorldBox(parent, "Floor", new Vector3(face.min.x, face.max.y - 0.12f, face.min.z), face.max);
+        }
+
+        // Bottom plate at wheel-center height, open under the lowest steps of each doorway so
+        // they can be reached from the ground.
         var stairwells = new List<Rect>();
-        foreach (Bounds s in stairs)
+        foreach (Bounds door in doorBounds)
         {
-            float minZ = s.min.z - hull.min.z < sideTolerance ? hull.min.z : s.min.z;
-            float maxZ = hull.max.z - s.max.z < sideTolerance ? hull.max.z : s.max.z;
-            stairwells.Add(Rect.MinMaxRect(s.min.x, minZ, s.max.x, maxZ));
+            float outerZ = door.center.z < hull.center.z ? hull.min.z : hull.max.z;
+            float innerZ = outerZ;
+            foreach (Bounds face in FacesInDoorway(floorFaces, door, aisleZ, wallBottom + 0.25f))
+                innerZ = outerZ > hull.center.z ? Mathf.Min(innerZ, face.min.z) : Mathf.Max(innerZ, face.max.z);
+            if (!Mathf.Approximately(innerZ, outerZ))
+                stairwells.Add(Rect.MinMaxRect(door.min.x, Mathf.Min(innerZ, outerZ), door.max.x, Mathf.Max(innerZ, outerZ)));
         }
-
-        Transform floorPart = bus.Find("Floor");
-        if (floorPart != null)
-        {
-            Bounds floorBounds = CombinedRendererBounds(floorPart.gameObject, null);
-            Rect floorRect = Rect.MinMaxRect(floorBounds.min.x, floorBounds.min.z, floorBounds.max.x, floorBounds.max.z);
-            foreach (Rect piece in SubtractRects(floorRect, stairwells))
-                AddWorldBox(parent, "Floor", new Vector3(piece.xMin, floorBounds.min.y, piece.yMin), new Vector3(piece.xMax, floorBounds.max.y, piece.yMax));
-        }
-
-        // Bottom plate at the old hull-box bottom (same ground clearance as before), open
-        // under the stairs so they can be reached from the ground.
         Rect footprint = Rect.MinMaxRect(hull.min.x, hull.min.z, hull.max.x, hull.max.z);
         foreach (Rect piece in SubtractRects(footprint, stairwells))
             AddWorldBox(parent, "BottomPlate", new Vector3(piece.xMin, wallBottom, piece.yMin), new Vector3(piece.xMax, wallBottom + 0.1f, piece.yMax));
 
-        // Stair ramps: from the outer/lower edge to the inner/upper edge. Side-door stairs rise
-        // inward from the side; others rise toward the floor along the bus.
-        float lowestRampStart = groundY + 0.4f; // keep clear of the road; one step up from the ground
-        Bounds floorArea = floorPart != null ? CombinedRendererBounds(floorPart.gameObject, null) : hull;
-        int rampIndex = 0;
-        foreach (Bounds s in stairs)
-        {
-            Vector3 low, high, across;
-            float width;
-            float bottom = Mathf.Max(s.min.y, lowestRampStart);
-            if (s.min.z - hull.min.z < sideTolerance || hull.max.z - s.max.z < sideTolerance)
-            {
-                bool leftSide = s.min.z - hull.min.z < sideTolerance;
-                float outerZ = leftSide ? hull.min.z : hull.max.z;
-                float innerZ = leftSide ? s.max.z : s.min.z;
-                low = new Vector3(s.center.x, bottom, outerZ);
-                high = new Vector3(s.center.x, s.max.y, innerZ);
-                across = Vector3.right;
-                width = s.size.x;
-            }
-            else
-            {
-                bool risesTowardRear = s.center.x < floorArea.min.x || s.center.x < floorArea.center.x;
-                low = new Vector3(risesTowardRear ? s.min.x : s.max.x, bottom, s.center.z);
-                high = new Vector3(risesTowardRear ? s.max.x : s.min.x, s.max.y, s.center.z);
-                across = Vector3.forward;
-                width = s.size.z;
-            }
-            AddRamp(parent, $"StairRamp_{rampIndex++}", low, high, across, width);
-        }
-
-        // Seats (one box per side row) and every other part inside (driver seat, platforms).
-        foreach (Bounds row in seatRows)
-            AddWorldBox(parent, "Seats", row.min, row.max);
+        foreach (Bounds block in seatBlocks)
+            AddWorldBox(parent, "Seats", block.min, block.max);
 
         Collider driverSeatCollider = null;
-        foreach (Transform part in bus)
+        foreach (string name in SolidParts)
         {
-            string name = part.name;
-            if (name == "Body" || name == "Floor" || name.StartsWith("Stairs") || name.Contains("Mirror") ||
-                name == "DoorPanel" || // our own door leaves: they carry their own (switchable) collider
-                name.StartsWith("Seat", System.StringComparison.OrdinalIgnoreCase) ||
-                System.Array.IndexOf(AllWheelNames, name) >= 0 ||
-                part.GetComponentInChildren<MeshRenderer>() == null)
+            Transform part = bus.Find(name);
+            if (part == null)
                 continue;
-
             Bounds b = CombinedRendererBounds(part.gameObject, null);
-            if (!hull.Contains(b.center))
-                continue;
             BoxCollider box = AddWorldBox(parent, name, b.min, b.max);
-            if (name.StartsWith("Driver"))
+            if (name == DriverSeatName)
                 driverSeatCollider = box;
         }
-
-        // Older models have no separate driver seat part: a seat-sized box at the driver seat.
-        if (driverSeatCollider == null && driverSeat != null)
+        foreach (string name in SolidPieceParts)
         {
-            Vector3 p = driverSeat.position;
-            driverSeatCollider = AddWorldBox(parent, "DriverSeat", p + new Vector3(-0.3f, -0.5f, -0.3f), p + new Vector3(0.3f, 0.3f, 0.3f));
+            Transform part = bus.Find(name);
+            if (part == null)
+                continue;
+            foreach (Bounds piece in MeshPieces(part))
+            {
+                // Flat panels get some thickness.
+                Vector3 pad = Vector3.Max(Vector3.zero, Vector3.one * 0.04f - piece.size) * 0.5f;
+                AddWorldBox(parent, name, piece.min - pad, piece.max + pad);
+            }
         }
 
         return driverSeatCollider;
     }
 
-    // A door leaf: a visible cube whose collider blocks the opening while the doors are shut.
-    private static GameObject AddDoorPanel(Transform bus, Material material, Vector3 worldMin, Vector3 worldMax)
+    // A collider over a door's opening, on the leaf so it moves with it (axis-aligned with the
+    // bus, whatever the leaf's own rotation).
+    private static void AddDoorCollider(Transform leaf, Vector3 worldMin, Vector3 worldMax)
     {
-        GameObject panel = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        panel.name = "DoorPanel";
-        panel.transform.SetParent(bus, false);
-        panel.transform.position = (worldMin + worldMax) * 0.5f;
-        Vector3 lossy = bus.lossyScale;
+        GameObject colliderObj = new GameObject("DoorCollider");
+        colliderObj.transform.SetParent(leaf, false);
+        colliderObj.transform.SetPositionAndRotation((worldMin + worldMax) * 0.5f, leaf.root.rotation);
+        BoxCollider box = colliderObj.AddComponent<BoxCollider>();
+        Vector3 lossy = colliderObj.transform.lossyScale;
         Vector3 size = worldMax - worldMin;
-        panel.transform.localScale = new Vector3(Mathf.Abs(size.x) / lossy.x, Mathf.Abs(size.y) / lossy.y, Mathf.Abs(size.z) / lossy.z);
-        panel.GetComponent<Renderer>().sharedMaterial = material;
-        return panel;
+        box.size = new Vector3(Mathf.Abs(size.x / lossy.x), Mathf.Abs(size.y / lossy.y), Mathf.Abs(size.z / lossy.z));
     }
 
     // Axis-aligned box given in world space (the bus is unrotated at build time); the size is
@@ -1187,23 +1313,6 @@ public static class PlayerSceneSetup
         Vector3 size = worldMax - worldMin;
         box.size = new Vector3(Mathf.Abs(size.x) / lossy.x, Mathf.Abs(size.y) / lossy.y, Mathf.Abs(size.z) / lossy.z);
         return box;
-    }
-
-    // A thin sloped slab whose top surface runs from low to high.
-    private static void AddRamp(Transform parent, string name, Vector3 low, Vector3 high, Vector3 across, float width)
-    {
-        const float thickness = 0.1f;
-        Vector3 slope = high - low;
-        Vector3 normal = Vector3.Cross(slope, across).normalized;
-        if (normal.y < 0f)
-            normal = -normal;
-
-        GameObject obj = new GameObject(name);
-        obj.transform.SetParent(parent, false);
-        obj.transform.SetPositionAndRotation((low + high) * 0.5f - normal * thickness * 0.5f, Quaternion.LookRotation(slope, normal));
-        BoxCollider box = obj.AddComponent<BoxCollider>();
-        Vector3 lossy = obj.transform.lossyScale; // uniform bus scale
-        box.size = new Vector3(width / lossy.x, thickness / lossy.y, slope.magnitude / lossy.z);
     }
 
     // 1D: a span minus some openings.
@@ -1275,73 +1384,327 @@ public static class PlayerSceneSetup
         return point.transform;
     }
 
-    private static void CreateDispenser(Transform bus, string name, PrimitiveType shape, DrinkType drink, Vector3 floorPosition, string prompt)
+    // Resources/DrinkProps: the models for what's in hand (DrinkVisual loads it at runtime).
+    private static void SetupDrinkProps()
     {
-        GameObject dispenser = GameObject.CreatePrimitive(shape);
-        dispenser.name = name;
-        dispenser.transform.SetParent(bus, false);
-        Vector3 worldSize = new Vector3(0.35f, 1f, 0.35f);
-        Vector3 lossy = bus.lossyScale;
-        // Unity's cylinder primitive is 2 units tall, the cube 1.
-        float heightUnits = shape == PrimitiveType.Cylinder ? 2f : 1f;
-        dispenser.transform.localScale = new Vector3(worldSize.x / lossy.x, worldSize.y / heightUnits / lossy.y, worldSize.z / lossy.z);
-        dispenser.transform.position = floorPosition + Vector3.up * worldSize.y * 0.5f;
-
-        Renderer renderer = dispenser.GetComponent<Renderer>();
-        renderer.sharedMaterial = new Material(renderer.sharedMaterial) { color = DrinkTypes.DisplayColor(drink) };
-
-        RefreshmentDispenser refreshment = dispenser.AddComponent<RefreshmentDispenser>();
-        typeof(RefreshmentDispenser).GetField("drinkType", PrivateInstance)?.SetValue(refreshment, drink);
-        SetPrompt(refreshment, prompt);
+        const string path = "Assets/Resources/DrinkProps.asset";
+        if (!AssetDatabase.IsValidFolder("Assets/Resources"))
+            AssetDatabase.CreateFolder("Assets", "Resources");
+        DrinkProps props = AssetDatabase.LoadAssetAtPath<DrinkProps>(path);
+        if (props == null)
+        {
+            props = ScriptableObject.CreateInstance<DrinkProps>();
+            AssetDatabase.CreateAsset(props, path);
+        }
+        props.cupModel = AssetDatabase.LoadAssetAtPath<GameObject>(CupModelPath);
+        props.cupMaterial = GetOrCreateLitMaterial("Cup", new Color(0.95f, 0.95f, 0.92f));
+        props.cupHeight = CupHeight;
+        props.heldModels = new[]
+        {
+            // Tea on its saucer; the tea fills the glass above its thick base, below the rim.
+            new DrinkProps.HeldModel
+            {
+                drink = DrinkType.Tea, model = LoadModel(TeaGlassModelPath), height = TeaGlassHeight,
+                liquidBottom = 0.018f, liquidTop = 0.088f, liquidDiameter = 0.034f,
+            },
+            new DrinkProps.HeldModel { drink = DrinkType.Water, model = LoadModel(WaterBottleModelPath), height = 0.17f },
+            new DrinkProps.HeldModel { drink = DrinkType.Cologne, model = LoadModel(CologneModelPath), material = CologneMaterial(), height = CologneHeight },
+            new DrinkProps.HeldModel { drink = DrinkType.Cake, model = LoadModel(CakeModelPath), height = 0.03f },
+            new DrinkProps.HeldModel { drink = DrinkType.Juice, model = LoadModel(JuiceBoxModelPath), height = 0.101f },
+            new DrinkProps.HeldModel { drink = DrinkType.Soda, model = LoadModel(SodaBottleModelPath), height = 0.13f },
+        };
+        EditorUtility.SetDirty(props);
     }
 
-    // Bus_Big.glb has no materials of its own, so glTFast gives every part a generated default
-    // material living inside the .glb import - re-exporting the model can regenerate or
-    // break it (pink bus). Project-owned URP Lit materials don't depend on the import.
-    private const string BusMaterialFolder = "Assets/Materials/Bus";
+    public const string KettleModelPath = "Assets/Models/equipments/Kettle.glb";
+    public const string CupModelPath = "Assets/Models/equipments/Cartoon_Cup.glb";
+    public const float CupHeight = 0.09f;
+    public const string CologneModelPath = "Assets/Models/equipments/Cologne.glb";
+    public const float CologneHeight = 0.15f;
+    public const string TeaGlassModelPath = "Assets/Models/equipments/Tea_Glass.glb";
+    public const float TeaGlassHeight = 0.099f;
+    public const string WaterBottleModelPath = "Assets/Models/equipments/Water_Bottle.glb";
+    public const string WaterDispenserModelPath = "Assets/Models/equipments/Water_Dispenser.glb";
+    public const string CakeModelPath = "Assets/Models/equipments/Cake_Wrapped.glb";
+    public const string JuiceBoxModelPath = "Assets/Models/equipments/Juice_Box.glb";
+    public const string SodaBottleModelPath = "Assets/Models/equipments/Soda_Bottle.glb";
+    public const string ServingTrayModelPath = "Assets/Models/equipments/Serving_Tray.glb";
 
-    private static void ApplyBusMaterials(Transform bus)
+    private static GameObject LoadModel(string path) => AssetDatabase.LoadAssetAtPath<GameObject>(path);
+
+    // The cologne model has no material of its own: pale lemon-green, like lemon kolonya.
+    private static Material CologneMaterial() => GetOrCreateLitMaterial("Cologne", new Color(0.8f, 0.93f, 0.55f));
+
+    // Tea, water, cologne, cake, juice and soda side by side along the model's galley counter, front to back:
+    // each an invisible, aimable section of the counter with its things on top, lined up along
+    // the aisle-side edge.
+    private static void BuildGalleyDispensers(Transform bus, Transform galley, float floorY, float aisleZ)
     {
-        Material bodyMaterial = GetOrCreateLitMaterial("BusBody", new Color(0.86f, 0.86f, 0.82f));
-        Material wheelMaterial = GetOrCreateLitMaterial("BusWheel", new Color(0.12f, 0.12f, 0.12f));
-        Material seatMaterial = GetOrCreateLitMaterial("BusSeat", new Color(0.2f, 0.3f, 0.55f));
-        Material floorMaterial = GetOrCreateLitMaterial("BusFloor", new Color(0.35f, 0.33f, 0.3f));
+        Bounds g = CombinedRendererBounds(galley.gameObject, null);
 
-        // The body mesh is a single-sided shell facing outward: from inside the bus its walls
-        // would be culled (see-through). Render both faces.
-        bodyMaterial.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
-        EditorUtility.SetDirty(bodyMaterial);
-
-        foreach (Transform part in bus)
+        // The counter top: the highest upward face covering most of the galley.
+        float top = floorY + 0.95f;
+        float bestTop = float.MinValue;
+        foreach (Bounds face in UpwardFaces(galley))
         {
-            string name = part.name;
-            Material material =
-                System.Array.IndexOf(AllWheelNames, name) >= 0 ? wheelMaterial :
-                name.Contains("Seat") ? seatMaterial :
-                name == "Floor" || name.StartsWith("Stairs") ? floorMaterial :
-                bodyMaterial;
+            if (face.size.x * face.size.z > g.size.x * g.size.z * 0.5f)
+                bestTop = Mathf.Max(bestTop, face.max.y);
+        }
+        if (bestTop > floorY + 0.5f)
+            top = bestTop;
 
-            foreach (Renderer renderer in part.GetComponentsInChildren<Renderer>(true))
-            {
-                var materials = new Material[Mathf.Max(1, renderer.sharedMaterials.Length)];
-                for (int i = 0; i < materials.Length; i++)
-                    materials[i] = material;
-                renderer.sharedMaterials = materials;
-            }
+        float aisleSide = Mathf.Sign(aisleZ - g.center.z);
+        float propsZ = (aisleSide > 0f ? g.max.z : g.min.z) - aisleSide * 0.25f;
+        var stands = new (string name, DrinkType drink, string prompt)[]
+        {
+            ("TeaDispenser", DrinkType.Tea, "E - Çay al"),
+            ("WaterDispenser", DrinkType.Water, "E - Su al"),
+            ("CologneDispenser", DrinkType.Cologne, "E - Kolonya al"),
+            ("CakeDispenser", DrinkType.Cake, "E - Kek al"),
+            ("JuiceDispenser", DrinkType.Juice, "E - Meyve suyu al"),
+            ("SodaDispenser", DrinkType.Soda, "E - Soda al"),
+        };
+        float width = g.size.x / stands.Length;
+        for (int i = 0; i < stands.Length; i++)
+        {
+            Bounds section = new Bounds();
+            section.SetMinMax(new Vector3(g.min.x + width * i, floorY, g.min.z), new Vector3(g.min.x + width * (i + 1), top, g.max.z));
+            CreateDispenser(bus, stands[i].name, stands[i].drink, section, false,
+                new Vector3(section.center.x, top, propsZ), stands[i].prompt);
         }
     }
 
-    private static Material GetOrCreateLitMaterial(string name, Color color)
+    // A free-standing serving stand (for a bus model without a galley).
+    private static void CreateStand(Transform bus, string name, DrinkType drink, Vector3 floorPosition, string prompt)
     {
-        string path = $"{BusMaterialFolder}/{name}.mat";
+        const float counterHeight = 0.95f;
+        Bounds counter = new Bounds(floorPosition + Vector3.up * counterHeight * 0.5f, new Vector3(0.42f, counterHeight, 0.36f));
+        CreateDispenser(bus, name, drink, counter, true, floorPosition + Vector3.up * counterHeight, prompt);
+    }
+
+    // A serving counter (the aimable, solid part with the RefreshmentDispenser - a visible box,
+    // or an invisible one over part of the model) and what's on it - the kettle and tea
+    // glasses, a water jug and cups, cologne bottles - around propsWorld. Built in world units
+    // under a root that cancels the bus scale.
+    private static void CreateDispenser(Transform bus, string name, DrinkType drink, Bounds counterWorld, bool visibleCounter, Vector3 propsWorld, string prompt)
+    {
+        GameObject root = new GameObject(name);
+        root.transform.SetParent(bus, false);
+        root.transform.position = new Vector3(counterWorld.center.x, counterWorld.min.y, counterWorld.center.z);
+        Vector3 lossy = bus.lossyScale;
+        root.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        GameObject counter;
+        if (visibleCounter)
+        {
+            counter = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Color counterColor = drink switch
+            {
+                DrinkType.Tea => new Color(0.45f, 0.3f, 0.2f),
+                DrinkType.Water => new Color(0.75f, 0.85f, 0.95f),
+                DrinkType.Cologne => new Color(0.55f, 0.75f, 0.5f),
+                _ => new Color(0.6f, 0.45f, 0.3f),
+            };
+            counter.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial($"Stand_{drink}", counterColor);
+        }
+        else
+        {
+            counter = new GameObject();
+            counter.AddComponent<BoxCollider>();
+        }
+        counter.name = "Counter";
+        counter.transform.SetParent(root.transform, false);
+        counter.transform.localScale = counterWorld.size;
+        counter.transform.localPosition = new Vector3(0f, counterWorld.size.y * 0.5f, 0f);
+
+        RefreshmentDispenser refreshment = counter.AddComponent<RefreshmentDispenser>();
+        typeof(RefreshmentDispenser).GetField("drinkType", PrivateInstance)?.SetValue(refreshment, drink);
+        SetPrompt(refreshment, prompt);
+
+        Transform top = new GameObject("OnTop").transform;
+        top.SetParent(root.transform, false);
+        top.position = propsWorld;
+
+        // Laid out front to back across the counter (the galley sections are narrow).
+        GameObject cupModel = LoadModel(CupModelPath);
+        Material cupMaterial = GetOrCreateLitMaterial("Cup", new Color(0.95f, 0.95f, 0.92f));
+        switch (drink)
+        {
+            case DrinkType.Tea:
+                GameObject kettleModel = LoadModel(KettleModelPath);
+                if (kettleModel != null)
+                    PlaceProp(ModelFit.Instantiate(kettleModel, top, 0.26f, null, "Kettle"), new Vector3(0f, 0f, -0.1f));
+                else
+                    PlaceProp(Primitive(PrimitiveType.Cylinder, top, new Vector3(0.16f, 0.13f, 0.16f), Color.gray), new Vector3(0f, 0.13f, -0.1f));
+                GameObject teaGlass = LoadModel(TeaGlassModelPath);
+                if (teaGlass != null)
+                    AddModels(top, teaGlass, TeaGlassHeight, null, "TeaGlass", new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.175f));
+                else
+                    AddCups(top, cupModel, cupMaterial, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.15f));
+                break;
+            case DrinkType.Water:
+                GameObject waterDispenser = LoadModel(WaterDispenserModelPath);
+                if (waterDispenser != null)
+                    PlaceProp(ModelFit.Instantiate(waterDispenser, top, 0.28f, null, "WaterDispenser"), new Vector3(0f, 0f, -0.08f));
+                else
+                    PlaceProp(Primitive(PrimitiveType.Cylinder, top, new Vector3(0.16f, 0.18f, 0.16f), new Color(0.55f, 0.8f, 1f)), new Vector3(0f, 0.18f, -0.08f));
+                AddItems(top, drink, WaterBottleModelPath, 0.17f, null, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.13f));
+                break;
+            case DrinkType.Cologne:
+                AddItems(top, drink, CologneModelPath, CologneHeight, CologneMaterial(), new Vector3(0f, 0f, -0.05f), new Vector3(0f, 0f, 0.07f));
+                break;
+            case DrinkType.Cake:
+                AddItems(top, drink, CakeModelPath, 0.03f, null, new Vector3(0f, 0f, -0.07f), Vector3.zero, new Vector3(0f, 0f, 0.07f));
+                break;
+            case DrinkType.Juice:
+                // Juice boxes on the serving tray, turned lengthwise across the counter.
+                float trayFloor = 0f;
+                GameObject tray = LoadModel(ServingTrayModelPath);
+                if (tray != null)
+                {
+                    GameObject placed = ModelFit.Instantiate(tray, top, 0.02f, null, "ServingTray");
+                    placed.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
+                    trayFloor = 0.004f;
+                }
+                AddItems(top, drink, JuiceBoxModelPath, 0.101f, null,
+                    new Vector3(0f, trayFloor, -0.08f), new Vector3(0f, trayFloor, 0f), new Vector3(0f, trayFloor, 0.08f));
+                break;
+            default:
+                AddItems(top, drink, SodaBottleModelPath, 0.13f, null, new Vector3(0f, 0f, -0.06f), Vector3.zero, new Vector3(0f, 0f, 0.06f));
+                break;
+        }
+    }
+
+    // The item's model at each position, or a small primitive in its color.
+    private static void AddItems(Transform parent, DrinkType drink, string modelPath, float height, Material material, params Vector3[] positions)
+    {
+        GameObject model = LoadModel(modelPath);
+        if (model != null)
+        {
+            AddModels(parent, model, height, material, drink.ToString(), positions);
+            return;
+        }
+        foreach (Vector3 position in positions)
+            PlaceProp(Primitive(PrimitiveType.Cylinder, parent, new Vector3(0.05f, 0.05f, 0.05f), DrinkTypes.DisplayColor(drink)), position + Vector3.up * 0.05f);
+    }
+
+    private static void AddModels(Transform parent, GameObject model, float height, Material material, string name, params Vector3[] positions)
+    {
+        foreach (Vector3 position in positions)
+            PlaceProp(ModelFit.Instantiate(model, parent, height, material, name), position);
+    }
+
+    private static void AddCups(Transform parent, GameObject cupModel, Material material, params Vector3[] positions)
+    {
+        foreach (Vector3 position in positions)
+        {
+            if (cupModel != null)
+                PlaceProp(ModelFit.Instantiate(cupModel, parent, CupHeight, material, "Cup"), position);
+            else
+                PlaceProp(Primitive(PrimitiveType.Cylinder, parent, new Vector3(0.06f, CupHeight * 0.5f, 0.06f), Color.white), position + Vector3.up * CupHeight * 0.5f);
+        }
+    }
+
+    private static void PlaceProp(GameObject prop, Vector3 localPosition) => prop.transform.localPosition = localPosition;
+
+    // Decorative primitive with no collider (the counter is what's aimed at and bumped into).
+    private static GameObject Primitive(PrimitiveType shape, Transform parent, Vector3 scale, Color color)
+    {
+        GameObject prop = GameObject.CreatePrimitive(shape);
+        Object.DestroyImmediate(prop.GetComponent<Collider>());
+        prop.transform.SetParent(parent, false);
+        prop.transform.localScale = scale;
+        prop.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial($"Prop_{ColorUtility.ToHtmlStringRGB(color)}", color);
+        return prop;
+    }
+
+    // The model's materials as project-owned URP Lit copies (Assets/Materials/Bus/<name>):
+    // glTFast's own live inside the .glb import, which re-exporting the model can regenerate
+    // or break (pink bus). Each copy is made once from the model's color, metalness and
+    // roughness; edits made to it afterwards are kept.
+    private const string BusMaterialFolder = "Assets/Materials/Bus";
+    private const string StopMaterialFolder = "Assets/Materials/Stop";
+
+    private static void ApplyBusMaterials(Transform bus) => ApplyModelMaterials(bus, BusMaterialFolder);
+
+    private static void ApplyModelMaterials(Transform model, string folder)
+    {
+        var copies = new Dictionary<Material, Material>();
+        foreach (Renderer renderer in model.GetComponentsInChildren<Renderer>(true))
+        {
+            Material[] materials = renderer.sharedMaterials;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                Material source = materials[i];
+                if (source == null)
+                    continue;
+                if (!copies.TryGetValue(source, out Material copy))
+                {
+                    copy = GetOrCreateModelMaterial(source, folder);
+                    copies[source] = copy;
+                }
+                materials[i] = copy;
+            }
+            renderer.sharedMaterials = materials;
+        }
+    }
+
+    private static Material GetOrCreateModelMaterial(Material source, string folder)
+    {
+        string name = string.Join("_", source.name.Split(Path.GetInvalidFileNameChars()));
+        if (AssetDatabase.LoadAssetAtPath<Material>($"{folder}/{name}.mat") is Material existing)
+            return existing;
+
+        Color color = source.HasProperty("baseColorFactor") ? source.GetColor("baseColorFactor")
+            : source.HasProperty("_BaseColor") ? source.GetColor("_BaseColor")
+            : Color.white;
+        Material material = GetOrCreateLitMaterial(name, color, folder);
+        material.SetFloat("_Metallic", FloatProperty(source, 0f, "metallicFactor", "_Metallic"));
+        material.SetFloat("_Smoothness", 1f - FloatProperty(source, 0.5f, "roughnessFactor"));
+        // Every surface of the model is double-sided (the body shell is seen from inside too).
+        material.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
+        if (color.a < 0.99f)
+            MakeTransparent(material);
+        EditorUtility.SetDirty(material);
+        return material;
+    }
+
+    private static float FloatProperty(Material material, float fallback, params string[] names)
+    {
+        foreach (string name in names)
+        {
+            if (material.HasProperty(name))
+                return material.GetFloat(name);
+        }
+        return fallback;
+    }
+
+    // URP Lit switched to alpha-blended (the window glass).
+    private static void MakeTransparent(Material material)
+    {
+        material.SetFloat("_Surface", 1f);
+        material.SetFloat("_Blend", 0f);
+        material.SetOverrideTag("RenderType", "Transparent");
+        material.SetFloat("_SrcBlend", (float)UnityEngine.Rendering.BlendMode.SrcAlpha);
+        material.SetFloat("_DstBlend", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        material.SetFloat("_SrcBlendAlpha", (float)UnityEngine.Rendering.BlendMode.One);
+        material.SetFloat("_DstBlendAlpha", (float)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+        material.SetFloat("_ZWrite", 0f);
+        material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+        material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+    }
+
+    private static Material GetOrCreateLitMaterial(string name, Color color, string folder = BusMaterialFolder)
+    {
+        string path = $"{folder}/{name}.mat";
         Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
         if (material != null)
             return material;
 
         if (!AssetDatabase.IsValidFolder("Assets/Materials"))
             AssetDatabase.CreateFolder("Assets", "Materials");
-        if (!AssetDatabase.IsValidFolder(BusMaterialFolder))
-            AssetDatabase.CreateFolder("Assets/Materials", "Bus");
+        if (!AssetDatabase.IsValidFolder(folder))
+            AssetDatabase.CreateFolder("Assets/Materials", Path.GetFileName(folder));
 
         Shader shader = Shader.Find("Universal Render Pipeline/Lit");
         material = shader != null
@@ -1351,6 +1714,161 @@ public static class PlayerSceneSetup
         material.color = color; // URP Lit's [MainColor] is _BaseColor
         AssetDatabase.CreateAsset(material, path);
         return material;
+    }
+
+    // The bus stop, as a prefab made from Assets/Models/stops/BusStop.glb: project-owned
+    // materials (like the bus) and box colliders on its solid parts (the model has none).
+    // TripManager places it so its Point_BusDoor meets the bus's front door.
+    private const string BusStopModelPath = "Assets/Models/stops/BusStop.glb";
+    private const string BusStopPrefabPath = "Assets/Prefabs/BusStop.prefab";
+    private static readonly string[] SolidStopParts =
+    {
+        "Platform", "Bench", "TrashBin", "SignPole", "SignPanel", "Detail_TicketBooth", "Detail_Timetable", "Detail_Planter",
+    };
+
+    private static GameObject BuildBusStopPrefab() =>
+        BuildStopPrefab(BusStopModelPath, BusStopPrefabPath, "BusStop", SolidStopParts, "stops use placeholder shapes");
+
+    // The rest stop (Assets/Models/stops/RestStop.glb), the same way. Its tea garden and benches
+    // stay walk-through: passengers head for them on the break. The buildings get a box per
+    // separate piece of their mesh - one box round the market would fill in the canopy in front
+    // of its door, where people stand.
+    private const string RestStopModelPath = "Assets/Models/stops/RestStop.glb";
+    private const string RestStopPrefabPath = "Assets/Prefabs/RestStop.prefab";
+    private static readonly string[] SolidRestStopParts = { "Platform", "Plaza", "Building", "WC", "Pylon" };
+    private static readonly string[] PiecewiseRestStopParts = { "Building", "WC" };
+
+    private static GameObject BuildRestStopPrefab() =>
+        BuildStopPrefab(RestStopModelPath, RestStopPrefabPath, "RestStop", SolidRestStopParts, "rest stops use the bus stop", PiecewiseRestStopParts);
+
+    private static GameObject BuildStopPrefab(string modelPath, string prefabPath, string name, string[] solidParts, string fallback,
+        string[] piecewiseParts = null)
+    {
+        GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
+        if (asset == null)
+        {
+            Debug.LogWarning($"{name} model not found at {modelPath} - {fallback}.");
+            return null;
+        }
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        instance.name = name;
+        instance.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        ApplyModelMaterials(instance.transform, StopMaterialFolder);
+        Physics.SyncTransforms();
+
+        // One box per solid part (its whole renderer bounds) - named parts only, not their
+        // glTF sub-nodes, so nothing gets boxed twice.
+        foreach (Transform part in instance.GetComponentsInChildren<Transform>(true))
+        {
+            string partName = part.name;
+            bool solid = System.Array.Exists(solidParts, prefix => partName.StartsWith(prefix));
+            bool insideSolid = part.parent != null && System.Array.Exists(solidParts, prefix => part.parent.name.StartsWith(prefix));
+            if (!solid || insideSolid || part.GetComponentInChildren<Renderer>() == null)
+                continue;
+            if (piecewiseParts != null && System.Array.Exists(piecewiseParts, prefix => partName.StartsWith(prefix)))
+            {
+                foreach (Bounds piece in MeshPieces(part))
+                {
+                    Vector3 pad = Vector3.Max(Vector3.zero, Vector3.one * 0.04f - piece.size) * 0.5f; // flat panels get some thickness
+                    AddWorldBox(instance.transform, $"{partName}_Collider", piece.min - pad, piece.max + pad);
+                }
+                continue;
+            }
+            Bounds b = CombinedRendererBounds(part.gameObject, null);
+            AddWorldBox(instance.transform, $"{partName}_Collider", b.min, b.max);
+        }
+
+        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
+        Object.DestroyImmediate(instance);
+        return prefab;
+    }
+
+    // The roadside props (Assets/Models/environment/RoadsideProps.glb) as a prefab with
+    // project-owned materials: one Prop_* child per prop, which RoadGenerator copies along the
+    // road. Visual only - no colliders.
+    private const string RoadsidePropsModelPath = "Assets/Models/environment/RoadsideProps.glb";
+    private const string RoadsidePropsPrefabPath = "Assets/Prefabs/RoadsideProps.prefab";
+    private const string EnvironmentMaterialFolder = "Assets/Materials/Environment";
+
+    private static GameObject BuildRoadsidePropsPrefab()
+    {
+        GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(RoadsidePropsModelPath);
+        if (asset == null)
+        {
+            Debug.LogWarning($"Roadside props not found at {RoadsidePropsModelPath} - the road has no props.");
+            return null;
+        }
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        instance.name = "RoadsideProps";
+        instance.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        ApplyModelMaterials(instance.transform, EnvironmentMaterialFolder);
+        foreach (Renderer renderer in instance.GetComponentsInChildren<Renderer>(true))
+            renderer.shadowCastingMode = renderer.name.StartsWith("Prop_Tree") || renderer.transform.parent.name.StartsWith("Prop_Tree")
+                ? UnityEngine.Rendering.ShadowCastingMode.On
+                : UnityEngine.Rendering.ShadowCastingMode.Off;
+
+        // The props may sit under a scene root node: bring every Prop_* up to the top.
+        foreach (Transform prop in instance.GetComponentsInChildren<Transform>(true))
+        {
+            if (prop.name.StartsWith("Prop_") && prop.parent != instance.transform)
+                prop.SetParent(instance.transform, true);
+        }
+
+        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(instance, RoadsidePropsPrefabPath);
+        Object.DestroyImmediate(instance);
+        return prefab;
+    }
+
+    // The road pieces (Assets/Models/environment/RoadModules.glb) as a prefab: project-owned
+    // materials, and each mesh replaced by a saved copy - RoadGenerator reads the vertices at
+    // run time to bend them along the road, which the import's own meshes don't allow in a build.
+    private const string RoadModulesModelPath = "Assets/Models/environment/RoadModules.glb";
+    private const string RoadModulesPrefabPath = "Assets/Prefabs/RoadModules.prefab";
+    private const string RoadModuleMeshFolder = "Assets/Prefabs/RoadModuleMeshes";
+
+    private static GameObject BuildRoadModulesPrefab()
+    {
+        GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(RoadModulesModelPath);
+        if (asset == null)
+        {
+            Debug.LogWarning($"Road modules not found at {RoadModulesModelPath} - the road is drawn plain.");
+            return null;
+        }
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
+        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        instance.name = "RoadModules";
+        instance.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        ApplyModelMaterials(instance.transform, EnvironmentMaterialFolder);
+
+        // Every Road_* at the top, whatever scene node the export put them under.
+        foreach (Transform module in instance.GetComponentsInChildren<Transform>(true))
+        {
+            if (module.name.StartsWith("Road_") && module.parent != instance.transform)
+                module.SetParent(instance.transform, true);
+        }
+
+        if (!AssetDatabase.IsValidFolder(RoadModuleMeshFolder))
+            AssetDatabase.CreateFolder("Assets/Prefabs", Path.GetFileName(RoadModuleMeshFolder));
+        foreach (MeshFilter filter in instance.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter.sharedMesh == null)
+                continue;
+            string path = $"{RoadModuleMeshFolder}/{filter.gameObject.name}.asset";
+            AssetDatabase.DeleteAsset(path);
+            Mesh copy = Object.Instantiate(filter.sharedMesh);
+            copy.name = filter.gameObject.name;
+            AssetDatabase.CreateAsset(copy, path);
+            filter.sharedMesh = copy;
+        }
+
+        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(instance, RoadModulesPrefabPath);
+        Object.DestroyImmediate(instance);
+        return prefab;
     }
 
     private static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
@@ -1605,19 +2123,19 @@ public static class PlayerSceneSetup
         panelRect.sizeDelta = new Vector2(920f, 700f);
         panel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
 
-        Text title = CreateLabel(panel.transform, "Skill Tree", 28, FontStyle.Bold);
+        Text title = CreateLabel(panel.transform, "Yetenekler", 28, FontStyle.Bold);
         RectTransform titleRect = title.GetComponent<RectTransform>();
         titleRect.anchorMin = new Vector2(0.5f, 1f);
         titleRect.anchorMax = new Vector2(0.5f, 1f);
         titleRect.anchoredPosition = new Vector2(0f, -30f);
         titleRect.sizeDelta = new Vector2(400f, 40f);
 
-        Text pointsText = CreateLabel(panel.transform, "Skill Points: 0", 18, FontStyle.Normal);
+        Text pointsText = CreateLabel(panel.transform, "Yetenek puanı: 0", 18, FontStyle.Normal);
         RectTransform pointsRect = pointsText.GetComponent<RectTransform>();
         pointsRect.anchorMin = new Vector2(0.5f, 1f);
         pointsRect.anchorMax = new Vector2(0.5f, 1f);
         pointsRect.anchoredPosition = new Vector2(0f, -75f);
-        pointsRect.sizeDelta = new Vector2(400f, 30f);
+        pointsRect.sizeDelta = new Vector2(800f, 30f);
 
         GameObject treeAreaObj = new GameObject("TreeArea", typeof(RectTransform));
         treeAreaObj.transform.SetParent(panel.transform, false);
@@ -1643,9 +2161,8 @@ public static class PlayerSceneSetup
         buttonRowLayout.childControlWidth = true;
         buttonRowLayout.childControlHeight = true;
 
-        Button addPointButton = CreateButton(buttonRow.transform, "Add Skill Point");
-        Button resetButton = CreateButton(buttonRow.transform, "Reset");
-        Button closeButton = CreateButton(buttonRow.transform, "Close (T)");
+        Button resetButton = CreateButton(buttonRow.transform, "Sıfırla (puanlar iade)");
+        Button closeButton = CreateButton(buttonRow.transform, "Kapat (T)");
 
         canvasObj.SetActive(true);
 
@@ -1657,17 +2174,12 @@ public static class PlayerSceneSetup
         menuType.GetField("treeArea", PrivateInstance)?.SetValue(menu, treeAreaRect);
         menuType.GetField("treeData", PrivateInstance)?.SetValue(menu, treeData);
         menuType.GetField("pointsText", PrivateInstance)?.SetValue(menu, pointsText);
-        menuType.GetField("addPointButton", PrivateInstance)?.SetValue(menu, addPointButton);
         menuType.GetField("resetButton", PrivateInstance)?.SetValue(menu, resetButton);
         menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
     }
 
-    // Creates the default skill tree content - an "Orientation" root feeding three example
-    // branches (movement, baggage handling, item handling) with a converging
-    // multi-prerequisite node (Baggage Expert) to demonstrate that a node can require more
-    // than one prior unlock at once. Root is free (cost 0); everything past it costs
-    // points, spent via node clicks and earned only through the "Add Skill Point" button
-    // since there's no XP/leveling system yet.
+    // The conductor's skills: a free root and three branches - service, baggage, the road -
+    // each node a real effect (see Skills). Points come from levelling up (CareerProgress).
     //
     // Built purely in memory (no AssetDatabase.CreateAsset/Refresh) rather than as a saved
     // .asset - creating a brand-new folder and forcing a refresh in the middle of this
@@ -1681,19 +2193,19 @@ public static class PlayerSceneSetup
 
         data.nodes = new[]
         {
-            new SkillNodeDefinition { id = "root", displayName = "Orientation", description = "Completed onboarding as a bus attendant.", position = new Vector2(-20f, 230f), prerequisiteIds = new string[0], cost = 0 },
+            new SkillNodeDefinition { id = "root", displayName = "Muavin Adayı", description = "İşe başladın.", position = new Vector2(0f, 175f), prerequisiteIds = new string[0], cost = 0 },
 
-            new SkillNodeDefinition { id = "move1", displayName = "Sprint Training", description = "Basics of moving quickly around the bus.", position = new Vector2(-320f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
-            new SkillNodeDefinition { id = "move2", displayName = "Sprinter", description = "Sustain a faster sprint for longer.", position = new Vector2(-320f, -50f), prerequisiteIds = new[] { "move1" }, cost = 1 },
-            new SkillNodeDefinition { id = "move3", displayName = "Marathoner", description = "Sprint indefinitely without tiring.", position = new Vector2(-320f, -190f), prerequisiteIds = new[] { "move2" }, cost = 2 },
+            new SkillNodeDefinition { id = Skills.PatientPassengers, displayName = "Sabırlı Yolcular", description = "İstekler %40 daha uzun bekler.", position = new Vector2(-280f, 60f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.SteadyTray, displayName = "Dengeli Tepsi", description = "İçecekler %40 daha az dökülür.", position = new Vector2(-280f, -55f), prerequisiteIds = new[] { Skills.PatientPassengers }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.WarmWelcome, displayName = "Güler Yüz", description = "Bahşişler iki katı.", position = new Vector2(-280f, -170f), prerequisiteIds = new[] { Skills.SteadyTray }, cost = 2 },
 
-            new SkillNodeDefinition { id = "bag1", displayName = "Quick Hands", description = "Pick up baggage faster.", position = new Vector2(0f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
-            new SkillNodeDefinition { id = "bag2", displayName = "Heavy Lifter", description = "Carry oversized baggage with ease.", position = new Vector2(0f, -50f), prerequisiteIds = new[] { "bag1" }, cost = 1 },
-            new SkillNodeDefinition { id = "bag3", displayName = "Baggage Expert", description = "Master efficient loading of the luggage hold.", position = new Vector2(0f, -190f), prerequisiteIds = new[] { "bag2", "move2" }, cost = 2 },
+            new SkillNodeDefinition { id = Skills.QuickFeet, displayName = "Çevik Adımlar", description = "%15 daha hızlı yürür ve koşarsın.", position = new Vector2(0f, 60f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.TidyHold, displayName = "Düzenli Bagaj", description = "Bagaj beklemek yolcuyu %70 daha az kızdırır.", position = new Vector2(0f, -55f), prerequisiteIds = new[] { Skills.QuickFeet }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.BaggageMaster, displayName = "Bagaj Ustası", description = "Teslim edilen her bagaja +25 TL.", position = new Vector2(0f, -170f), prerequisiteIds = new[] { Skills.TidyHold }, cost = 2 },
 
-            new SkillNodeDefinition { id = "hand1", displayName = "Steady Grip", description = "Hold and carry items more securely.", position = new Vector2(320f, 90f), prerequisiteIds = new[] { "root" }, cost = 1 },
-            new SkillNodeDefinition { id = "hand2", displayName = "Quick Throw", description = "Charge a throw faster.", position = new Vector2(320f, -50f), prerequisiteIds = new[] { "hand1" }, cost = 1 },
-            new SkillNodeDefinition { id = "hand3", displayName = "Power Throw", description = "Throw items with greater force.", position = new Vector2(320f, -190f), prerequisiteIds = new[] { "hand2" }, cost = 2 },
+            new SkillNodeDefinition { id = Skills.SmoothRide, displayName = "Yumuşak Sürüş", description = "Sert sürüş yolcuyu %40 daha az üzer.", position = new Vector2(280f, 60f), prerequisiteIds = new[] { "root" }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.KnowsTheTimetable, displayName = "Tarife Bilgisi", description = "Varış süresine +60 sn.", position = new Vector2(280f, -55f), prerequisiteIds = new[] { Skills.SmoothRide }, cost = 1 },
+            new SkillNodeDefinition { id = Skills.FamiliarFace, displayName = "Tanıdık Yüz", description = "Radar cezaları yarıya iner.", position = new Vector2(280f, -170f), prerequisiteIds = new[] { Skills.KnowsTheTimetable }, cost = 2 },
         };
 
         return data;

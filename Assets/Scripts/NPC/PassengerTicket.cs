@@ -120,6 +120,49 @@ public struct PassengerTicket : INetworkSerializable, System.IEquatable<Passenge
         return -1;
     }
 
+    // Server: a bag with this code went into (true) or came back out of (false) the bus's
+    // luggage bay at the terminal - "delivered" there means loaded.
+    public bool SetLoaded(short code, bool loaded)
+    {
+        for (int i = 0; i < bagCount; i++)
+        {
+            if (GetCode(i) == code)
+            {
+                SetDelivered(i, loaded);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    public bool HasCode(short code)
+    {
+        for (int i = 0; i < bagCount; i++)
+        {
+            if (GetCode(i) == code)
+                return true;
+        }
+        return false;
+    }
+
+    // At the destination every bag is owed back to its owner again.
+    public void ClearDelivered()
+    {
+        for (int i = 0; i < 4; i++)
+            SetDelivered(i, false);
+    }
+
+    public void SetSlot(int index, BaggageSizeCategory size, byte color, short code)
+    {
+        switch (index)
+        {
+            case 0: size0 = size; color0 = color; code0 = code; delivered0 = false; break;
+            case 1: size1 = size; color1 = color; code1 = code; delivered1 = false; break;
+            case 2: size2 = size; color2 = color; code2 = code; delivered2 = false; break;
+            default: size3 = size; color3 = color; code3 = code; delivered3 = false; break;
+        }
+    }
+
     public bool TryDeliver(short code)
     {
         int slot = FindUndeliveredSlot(code);

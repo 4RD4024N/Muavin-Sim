@@ -4,16 +4,13 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 // T toggles a prerequisite-and-cost-gated skill tree, built at runtime from SkillTreeData
-// so nodes can be added/repositioned by editing the data asset alone. Unlock/point state
-// persists via PlayerPrefs the same way SettingsMenu persists sensitivity/volume - same
-// toggle/cursor pattern as SettingsMenu (P), just on a different key so the two don't
-// collide. There's no XP/leveling system yet, so "Add Skill Point" is the only source of
-// points for now; Reset refunds every unlocked node's cost and clears the tree.
+// so nodes can be added/repositioned by editing the data asset alone. Same toggle/cursor
+// pattern as SettingsMenu (P), just on a different key so the two don't collide.
+// Points come from the career: one per level past the first (CareerProgress), minus what the
+// unlocked nodes cost. Unlocks are saved through Skills, which is also what the game reads
+// their effects from. Reset refunds every unlocked node's cost and clears the tree.
 public class SkillTreeMenu : MonoBehaviour
 {
-    private const string UnlockedPrefKey = "Skills.Unlocked";
-    private const string PointsPrefKey = "Skills.Points";
-
     private static readonly Color UnlockedColor = new Color(0.25f, 0.65f, 0.35f, 1f);
     private static readonly Color EligibleColor = new Color(0.25f, 0.4f, 0.7f, 1f);
     private static readonly Color UnaffordableColor = new Color(0.6f, 0.45f, 0.15f, 1f);
@@ -40,13 +37,24 @@ public class SkillTreeMenu : MonoBehaviour
         LoadState();
         BuildTree();
         UpdatePointsLabel();
+        CareerProgress.Changed += HandleCareerChanged;
 
         if (addPointButton != null)
-            addPointButton.onClick.AddListener(OnAddSkillPoint);
+            addPointButton.gameObject.SetActive(false); // points come from levelling up now
         if (resetButton != null)
             resetButton.onClick.AddListener(OnResetTree);
         if (closeButton != null)
             closeButton.onClick.AddListener(CloseMenu);
+    }
+
+    private void OnDestroy() => CareerProgress.Changed -= HandleCareerChanged;
+
+    // A level gained on a finished trip is a new point to spend.
+    private void HandleCareerChanged()
+    {
+        LoadState();
+        RefreshAllNodeVisuals();
+        UpdatePointsLabel();
     }
 
     private void Update()
@@ -124,7 +132,7 @@ public class SkillTreeMenu : MonoBehaviour
         RectTransform rect = nodeObj.GetComponent<RectTransform>();
         rect.anchorMin = new Vector2(0.5f, 0.5f);
         rect.anchorMax = new Vector2(0.5f, 0.5f);
-        rect.sizeDelta = new Vector2(140f, 64f);
+        rect.sizeDelta = new Vector2(190f, 96f);
         rect.anchoredPosition = node.position;
 
         Image background = nodeObj.GetComponent<Image>();
@@ -145,7 +153,8 @@ public class SkillTreeMenu : MonoBehaviour
         text.fontSize = 13;
         text.alignment = TextAnchor.MiddleCenter;
         text.color = Color.white;
-        text.text = $"{node.displayName}\n({FormatCost(node.cost)})";
+        text.supportRichText = true;
+        text.text = $"<b>{node.displayName}</b>\n<size=11>{node.description}</size>\n({FormatCost(node.cost)})";
 
         string id = node.id;
         button.onClick.AddListener(() => OnNodeClicked(id));
@@ -155,7 +164,7 @@ public class SkillTreeMenu : MonoBehaviour
     }
 
     private static string FormatCost(int cost)
-        => cost <= 0 ? "Free" : $"{cost} pt{(cost == 1 ? string.Empty : "s")}";
+        => cost <= 0 ? "Ücretsiz" : $"{cost} puan";
 
     private void OnNodeClicked(string id)
     {
@@ -170,26 +179,12 @@ public class SkillTreeMenu : MonoBehaviour
         UpdatePointsLabel();
     }
 
-    private void OnAddSkillPoint()
-    {
-        skillPoints++;
-        SaveState();
-        RefreshAllNodeVisuals();
-        UpdatePointsLabel();
-    }
-
     // Refunds every unlocked node's cost back into the pool and clears the tree, so the
     // player can freely redistribute points into a different build.
     private void OnResetTree()
     {
-        foreach (string id in unlockedIds)
-        {
-            SkillNodeDefinition node = FindNode(id);
-            if (node != null)
-                skillPoints += node.cost;
-        }
-
         unlockedIds.Clear();
+        skillPoints = CareerProgress.EarnedSkillPoints;
         SaveState();
         RefreshAllNodeVisuals();
         UpdatePointsLabel();
@@ -243,25 +238,32 @@ public class SkillTreeMenu : MonoBehaviour
     private void UpdatePointsLabel()
     {
         if (pointsText != null)
-            pointsText.text = $"Skill Points: {skillPoints}";
+        {
+            int level = CareerProgress.Level;
+            pointsText.text = $"Seviye {level} ({CareerProgress.Xp}/{CareerProgress.XpForLevel(level + 1)} XP)   Yetenek puanı: {skillPoints}";
+        }
     }
 
     private void LoadState()
     {
         unlockedIds.Clear();
-        string saved = PlayerPrefs.GetString(UnlockedPrefKey, string.Empty);
-        if (!string.IsNullOrEmpty(saved))
+        Skills.Reload();
+        foreach (string id in Skills.Unlocked)
         {
-            foreach (string id in saved.Split(','))
-                if (!string.IsNullOrEmpty(id)) unlockedIds.Add(id);
+            if (treeData == null || FindNode(id) != null)
+                unlockedIds.Add(id); // unlocks from an older tree are dropped
         }
 
-        skillPoints = PlayerPrefs.GetInt(PointsPrefKey, 0);
+        // Points left = earned by levelling up - spent on what's unlocked.
+        int spent = 0;
+        foreach (string id in unlockedIds)
+        {
+            SkillNodeDefinition node = treeData != null ? FindNode(id) : null;
+            if (node != null)
+                spent += node.cost;
+        }
+        skillPoints = CareerProgress.EarnedSkillPoints - spent;
     }
 
-    private void SaveState()
-    {
-        PlayerPrefs.SetString(UnlockedPrefKey, string.Join(",", unlockedIds));
-        PlayerPrefs.SetInt(PointsPrefKey, skillPoints);
-    }
+    private void SaveState() => Skills.Save(unlockedIds);
 }

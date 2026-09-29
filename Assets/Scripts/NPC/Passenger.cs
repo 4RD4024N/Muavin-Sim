@@ -7,6 +7,9 @@ using UnityEngine;
 // The server runs all the rules; every peer shows the result (seated pose, the label above
 // their head, short spoken replies).
 //
+// Passengers come from a pool placed in the scene: TripManager puts some of them on each trip
+// (InTrip) and the rest stay hidden until a later one needs them.
+//
 // Runs late so the seat snap in LateUpdate wins over NetworkTransform moving the NPC.
 [DefaultExecutionOrder(1000)]
 public class Passenger : NetworkBehaviour
@@ -27,6 +30,11 @@ public class Passenger : NetworkBehaviour
     [SerializeField] private float thirstDecay = 0.4f;           // per second while a request waits
     [SerializeField] private float servedBonus = 15f;            // for a full cup; scaled by how full
     [SerializeField] private float wrongItemPenalty = 2f;
+    // Speeding scares them: this far over the limit is tolerated, beyond it satisfaction drops
+    // per second per km/h, and now and then someone says so.
+    [SerializeField] private float speedingGraceKmh = 10f;
+    [SerializeField] private float speedingPenalty = 0.03f;
+    [SerializeField] private Vector2 speedingComplaintDelay = new Vector2(20f, 45f);
 
     [Header("Requests (seconds)")]
     [SerializeField] private Vector2 firstRequestDelay = new Vector2(15f, 30f);
@@ -48,6 +56,12 @@ public class Passenger : NetworkBehaviour
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<bool> ticketChecked = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // On the current trip (shown and running) or waiting in the pool (hidden).
+    private readonly NetworkVariable<bool> inTrip = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // How they look this trip (HumanAppearance): a new person every trip.
+    private readonly NetworkVariable<int> appearanceSeed = new NetworkVariable<int>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private CharacterController controller;
     private HumanoidLimbAnimator limbAnimator;
@@ -61,7 +75,17 @@ public class Passenger : NetworkBehaviour
     private float serverSatisfaction;
     private float nextRequestTime;
     private float crashCooldownEnd;
+    private float nextSpeedingComplaint;
 
+    private static readonly string[] SpeedingComplaints =
+    {
+        "Çok hızlı gidiyoruz!",
+        "Muavin bey, kaptana söyleyin yavaşlasın!",
+        "Bu ne hız böyle?!",
+        "Acelemiz yok, yavaş olsun!",
+    };
+
+    public bool InTrip => inTrip.Value;
     public bool IsSeated => seatIndex.Value >= 0;
     public int SeatIndex => seatIndex.Value;
     public float Satisfaction => satisfaction.Value;
@@ -72,7 +96,7 @@ public class Passenger : NetworkBehaviour
     public int TicketSeat => ticketHolder != null ? ticketHolder.Ticket.seatIndex : -1;
     public float RequestSecondsLeft => WantedDrink == DrinkType.None ? 0f
         : Mathf.Max(0f, (float)(requestExpiresAt.Value - ServerNow));
-    public float RequestPatience => requestPatience;
+    public float RequestPatience => requestPatience * (Skills.Has(Skills.PatientPassengers) ? 1.4f : 1f);
 
     private static double ServerNow => NetworkManager.Singleton != null ? NetworkManager.Singleton.ServerTime.Time : Time.timeAsDouble;
 
@@ -90,7 +114,11 @@ public class Passenger : NetworkBehaviour
     public override void OnNetworkSpawn()
     {
         seatIndex.OnValueChanged += HandleSeatChanged;
+        inTrip.OnValueChanged += HandleInTripChanged;
+        appearanceSeed.OnValueChanged += HandleAppearanceChanged;
         ApplySeated();
+        ApplyVisible();
+        ApplyAppearance();
 
         if (IsServer)
         {
@@ -102,6 +130,63 @@ public class Passenger : NetworkBehaviour
     public override void OnNetworkDespawn()
     {
         seatIndex.OnValueChanged -= HandleSeatChanged;
+        inTrip.OnValueChanged -= HandleInTripChanged;
+        appearanceSeed.OnValueChanged -= HandleAppearanceChanged;
+    }
+
+    private void HandleAppearanceChanged(int previous, int current) => ApplyAppearance();
+
+    private void ApplyAppearance()
+    {
+        if (appearanceSeed.Value == 0)
+            return;
+        HumanAppearance appearance = GetComponentInChildren<HumanAppearance>(true);
+        if (appearance != null)
+            appearance.Apply(appearanceSeed.Value, conductor: false);
+    }
+
+    // Server: joins a new trip with a fresh mood and ticket state, looking like 'appearance'
+    // (a HumanAppearance seed).
+    public void ServerBeginTrip(int appearance)
+    {
+        if (!IsServer)
+            return;
+        interior = null;
+        serverSatisfaction = startingSatisfaction;
+        satisfaction.Value = startingSatisfaction;
+        wantedDrink.Value = 0;
+        ticketChecked.Value = false;
+        seatIndex.Value = -1;
+        crashCooldownEnd = 0f;
+        nextSpeedingComplaint = 0f;
+        appearanceSeed.Value = appearance;
+        inTrip.Value = true;
+    }
+
+    // Server: back to the pool (left the destination, or the trip ended).
+    public void ServerEndTrip()
+    {
+        if (!IsServer)
+            return;
+        wantedDrink.Value = 0;
+        seatIndex.Value = -1;
+        inTrip.Value = false;
+    }
+
+    private void HandleInTripChanged(bool previous, bool current) => ApplyVisible();
+
+    // Pool passengers are hidden on every peer: no body, no label, nothing to aim at.
+    private void ApplyVisible()
+    {
+        bool visible = inTrip.Value;
+        foreach (Renderer r in GetComponentsInChildren<Renderer>(true))
+            r.enabled = visible;
+        foreach (Collider c in GetComponents<Collider>())
+        {
+            if (c is CharacterController)
+                continue; // NpcFollower switches the controller itself
+            c.enabled = visible;
+        }
     }
 
     // Server only - called once the passenger has walked up the stairs to their seat
@@ -185,7 +270,7 @@ public class Passenger : NetworkBehaviour
 
     private void Update()
     {
-        if (IsServer && IsSpawned)
+        if (IsServer && IsSpawned && inTrip.Value)
             UpdateSatisfaction(Time.deltaTime);
     }
 
@@ -194,7 +279,7 @@ public class Passenger : NetworkBehaviour
         if (!IsSeated)
         {
             if (ticketHolder != null && !ticketHolder.AllBagsDelivered)
-                serverSatisfaction -= waitingDecay * dt;
+                serverSatisfaction -= waitingDecay * (Skills.Has(Skills.TidyHold) ? 0.3f : 1f) * dt;
         }
         else
         {
@@ -202,22 +287,35 @@ public class Passenger : NetworkBehaviour
                 interior = FindAnyObjectByType<BusInterior>();
 
             float ride = interior != null ? interior.RideAcceleration : 0f;
+            float roughness = Skills.Has(Skills.SmoothRide) ? 0.6f : 1f;
             if (ride > crashAcceleration && Time.time > crashCooldownEnd)
             {
-                serverSatisfaction -= crashPenalty;
+                serverSatisfaction -= crashPenalty * roughness;
                 crashCooldownEnd = Time.time + 2f;
             }
 
+            float overSpeed = (interior != null ? interior.Speed * 3.6f : 0f) - TripManager.SpeedLimitKmh - speedingGraceKmh;
+            if (overSpeed > 0f)
+            {
+                serverSatisfaction -= overSpeed * speedingPenalty * dt;
+                if (Time.time >= nextSpeedingComplaint)
+                {
+                    if (nextSpeedingComplaint > 0f && Random.value < 0.5f)
+                        SayClientRpc(SpeedingComplaints[Random.Range(0, SpeedingComplaints.Length)]);
+                    nextSpeedingComplaint = Time.time + Random.Range(speedingComplaintDelay.x, speedingComplaintDelay.y);
+                }
+            }
+
             if (ride > comfortableAcceleration)
-                serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * dt;
-            else if (wantedDrink.Value == 0)
+                serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * roughness * dt;
+            else if (wantedDrink.Value == 0 && overSpeed <= 0f)
                 serverSatisfaction += calmRecovery * dt;
 
             if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)
             {
                 DrinkType request = DrinkTypes.Requestable[Random.Range(0, DrinkTypes.Requestable.Length)];
                 wantedDrink.Value = (byte)request;
-                requestExpiresAt.Value = ServerNow + requestPatience;
+                requestExpiresAt.Value = ServerNow + RequestPatience;
             }
             else if (wantedDrink.Value != 0)
             {
@@ -286,6 +384,11 @@ public class Passenger : NetworkBehaviour
     {
         if (label == null)
             return;
+        if (!inTrip.Value)
+        {
+            label.text = "";
+            return;
+        }
 
         var text = new System.Text.StringBuilder();
         if (Time.time < speechUntil && !string.IsNullOrEmpty(speech))

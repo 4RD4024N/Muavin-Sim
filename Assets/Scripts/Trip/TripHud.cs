@@ -8,7 +8,8 @@ using UnityEngine.UI;
 //                 break time left) and the head count and ticket checks
 //   under it    - short announcements (TripHud.Toast)
 //   top right   - open passenger requests, the most urgent first, with time left
-//   center      - the end-of-trip report
+//   center      - the end-of-trip report (added to the career on every peer), with the
+//                 button that starts the next trip
 public class TripHud : MonoBehaviour
 {
     private static TripHud instance;
@@ -19,6 +20,7 @@ public class TripHud : MonoBehaviour
     private Text requestsText;
     private GameObject reportPanel;
     private Text reportText;
+    private Text reportButtonLabel;
     private readonly Queue<string> toasts = new Queue<string>();
     private float toastUntil;
     private float refreshTimer;
@@ -88,42 +90,68 @@ public class TripHud : MonoBehaviour
         reportPanel.transform.SetParent(transform, false);
         RectTransform rect = (RectTransform)reportPanel.transform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
-        rect.sizeDelta = new Vector2(620f, 560f);
+        rect.sizeDelta = new Vector2(660f, 820f);
         reportPanel.GetComponent<Image>().color = new Color(0.08f, 0.09f, 0.12f, 0.94f);
 
-        reportText = CreateText(reportPanel.transform, 26, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(560f, 460f));
+        reportText = CreateText(reportPanel.transform, 24, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(600f, 700f));
 
         GameObject buttonObj = new GameObject("Close", typeof(RectTransform), typeof(Image), typeof(Button));
         buttonObj.transform.SetParent(reportPanel.transform, false);
         RectTransform buttonRect = (RectTransform)buttonObj.transform;
         buttonRect.anchorMin = buttonRect.anchorMax = buttonRect.pivot = new Vector2(0.5f, 0f);
         buttonRect.anchoredPosition = new Vector2(0f, 24f);
-        buttonRect.sizeDelta = new Vector2(200f, 50f);
+        buttonRect.sizeDelta = new Vector2(260f, 54f);
         buttonObj.GetComponent<Image>().color = new Color(0.25f, 0.45f, 0.8f);
-        buttonObj.GetComponent<Button>().onClick.AddListener(CloseReport);
-        Text label = CreateText(buttonObj.transform, 26, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(200f, 50f));
-        label.text = "Kapat";
+        buttonObj.GetComponent<Button>().onClick.AddListener(OnReportButton);
+        reportButtonLabel = CreateText(buttonObj.transform, 26, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(260f, 54f));
+        reportButtonLabel.text = "Sonraki sefer";
 
         reportPanel.SetActive(false);
     }
 
     private void OpenReport(TripReport r)
     {
+        // Into the career on every peer (the crew shares the takings).
+        int levelsGained = CareerProgress.AddTrip(r);
+
+        TripManager trip = TripManager.Instance;
+        string route = trip != null ? $"{trip.OriginName} → {trip.DestinationName}" : "";
         string Money(int amount) => amount >= 0 ? $"<color=#7CE07C>+{amount} TL</color>" : $"<color=#F07070>{amount} TL</color>";
+        int level = CareerProgress.Level;
+        string career =
+            $"\n<b>Kariyer</b>: +{r.xp} XP - Seviye {level} ({CareerProgress.Xp}/{CareerProgress.XpForLevel(level + 1)} XP)\n" +
+            $"Kasa: {CareerProgress.Money} TL   Sefer: {CareerProgress.TripsCompleted}\n" +
+            (levelsGained > 0 ? $"<color=#F2D24B><b>Seviye atladın! +{levelsGained} yetenek puanı (T)</b></color>\n" : "");
+
         reportText.text =
-            "<size=34><b>Sefer Raporu</b></size>\n\n" +
+            $"<size=34><b>Sefer {r.tripNumber} Raporu</b></size>\n<size=20>{route}</size>\n\n" +
             $"Tahsil edilen biletler: {Money(r.fares)}\n" +
             (r.uncheckedTickets > 0 ? $"Kontrol edilmeyen bilet: {r.uncheckedTickets} ({Money(-r.lostFares)} kayıp)\n" : "") +
             $"Bahşiş (memnun yolcular): {Money(r.tips)}\n" +
             (r.lateMinutes > 0 ? $"Gecikme ({r.lateMinutes} dk): {Money(-r.latePenalty)}\n" : "Zamanında kalkış\n") +
             (r.leftBehind > 0 ? $"Yolda bırakılan yolcu ({r.leftBehind}): {Money(-r.leftBehindPenalty)}\n" : "") +
             (r.missedStops > 0 ? $"Kaçırılan durak ({r.missedStops}): {Money(-r.missedStopPenalty)}\n" : "") +
+            (r.speedingTickets > 0 ? $"Hız cezası ({r.speedingTickets} radar): {Money(-r.speedingFines)}\n" : "") +
+            (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
+            $"Teslim edilen bagaj: {r.bagsDelivered}" + (r.bagBonus > 0 ? $" ({Money(r.bagBonus)})" : "") + "\n" +
+            (r.undeliveredBags > 0 ? $"Teslim edilmeyen bagaj ({r.undeliveredBags}): {Money(-r.undeliveredPenalty)}\n" : "") +
             $"\nOrtalama memnuniyet: %{r.averageSatisfaction:0}\n" +
-            $"\n<size=32><b>Toplam: {Money(r.total)}</b></size>";
+            $"\n<size=32><b>Toplam: {Money(r.total)}</b></size>\n" + career;
+
+        // The host starts the next trip; the others just close the report and wait for it.
+        bool host = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
+        reportButtonLabel.text = host ? "Sonraki sefer" : "Kapat";
         reportPanel.SetActive(true);
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         LocalPlayer()?.SetUiFocusLocked(true);
+    }
+
+    private void OnReportButton()
+    {
+        CloseReport();
+        if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer)
+            TripManager.Instance?.RequestNextTrip();
     }
 
     private void CloseReport()
@@ -164,7 +192,7 @@ public class TripHud : MonoBehaviour
             return;
         }
 
-        statusText.text = StatusLine(trip) + "\n" + CountsLine(trip);
+        statusText.text = StatusLine(trip) + ArrivalLine(trip) + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();
     }
 
@@ -182,36 +210,84 @@ public class TripHud : MonoBehaviour
         {
             case TripManager.Phase.Boarding:
                 float left = trip.SecondsLeft;
+                string where = $"<b>{trip.OriginName}</b> → {trip.DestinationName}";
                 return left >= 0f
-                    ? $"<b>Otogar</b> - kalkışa <b>{Clock(left)}</b>"
-                    : $"<b>Otogar</b> - <color=#F07070>kalkış {Clock(left)} gecikti!</color>";
+                    ? $"{where} - kalkışa <b>{Clock(left)}</b>"
+                    : $"{where} - <color=#F07070>kalkış {Clock(left)} gecikti!</color>";
             case TripManager.Phase.ToRestStop:
-                return $"Mola tesisine <b>{Distance(trip.DistanceToStop)}</b>";
+                return $"Mola tesisine {Approach(trip)}";
             case TripManager.Phase.RestStop:
                 float rest = trip.SecondsLeft;
                 return rest >= 0f ? $"<b>Mola</b> - kalkışa {Clock(rest)}" : "<b>Mola bitti</b> - yoklama yapıp yola çık";
             case TripManager.Phase.ToDestination:
-                return $"{trip.DestinationName}: <b>{Distance(trip.DistanceToStop)}</b>";
+                return $"{trip.DestinationName}: {Approach(trip)}";
+            case TripManager.Phase.Arrived:
+                return $"<b>Bagaj teslimi</b> - bölmeden çıkar (R), sahibine ver (E) - {Clock(Mathf.Max(0f, trip.SecondsLeft))}";
             default:
-                return "<b>Sefer tamamlandı</b>";
+                bool host = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
+                return host ? "<b>Sefer tamamlandı</b> - raporda \"Sonraki sefer\"" : "<b>Sefer tamamlandı</b> - sonraki sefer bekleniyor";
         }
+    }
+
+    // Distance to the stop - close in, how far the front door is from its mark.
+    private static string Approach(TripManager trip)
+    {
+        float along = trip.DistanceToStop;
+        if (trip.CurrentStop == TripManager.StopKind.None || Mathf.Abs(along) > 40f)
+            return $"<b>{Distance(Mathf.Abs(along))}</b>";
+        if (Mathf.Abs(along) <= 2f)
+            return "<color=#7CE07C><b>ön kapı hizada</b></color> - dur, kapıyı aç (F)";
+        return along > 0f
+            ? $"ön kapı işarete <b>{along:0.0} m</b> - ilerle"
+            : $"<color=#F2D24B>ön kapı işareti <b>{-along:0.0} m</b> geçti - geri gel</color>";
+    }
+
+    // Time left until the timetable's arrival (once on the road).
+    private static string ArrivalLine(TripManager trip)
+    {
+        if (!trip.HasArrivalTime)
+            return "";
+        float left = trip.ArrivalSecondsLeft;
+        return left >= 0f
+            ? $"   <size=24>Varışa: <b>{Clock(left)}</b></size>"
+            : $"   <size=24><color=#F07070>Varış {Clock(left)} gecikti</color></size>";
     }
 
     // Head count (who's in their seat) and ticket checks.
     private static string CountsLine(TripManager trip)
     {
-        int seated = 0, checkedTickets = 0;
+        int seated = 0, checkedTickets = 0, onTrip = 0, bags = 0, bagsDone = 0;
         foreach (Passenger passenger in Passenger.All)
         {
-            if (passenger == null || !passenger.IsSpawned || !passenger.IsSeated)
+            if (passenger == null || !passenger.IsSpawned || !passenger.InTrip)
+                continue;
+            onTrip++;
+            PassengerTicketHolder holder = passenger.GetComponent<PassengerTicketHolder>();
+            if (holder != null)
+            {
+                PassengerTicket ticket = holder.Ticket;
+                for (int i = 0; i < ticket.bagCount; i++)
+                {
+                    bags++;
+                    if (ticket.GetDelivered(i))
+                        bagsDone++;
+                }
+            }
+            if (!passenger.IsSeated)
                 continue;
             seated++;
             if (passenger.TicketChecked)
                 checkedTickets++;
         }
-        int expected = Mathf.Max(0, Passenger.All.Count - trip.LeftBehind);
+        int expected = Mathf.Max(0, onTrip - trip.LeftBehind);
         string heads = seated >= expected ? $"<color=#7CE07C>{seated}/{expected}</color>" : $"<color=#F2D24B>{seated}/{expected}</color>";
-        string line = $"Otobüste: {heads}   Bilet kontrolü: {checkedTickets}/{seated}";
+        string line;
+        if (trip.CurrentPhase == TripManager.Phase.Boarding)
+            line = $"Bagaj bölmede: {bagsDone}/{bags}   Otobüste: {heads}   Bilet kontrolü: {checkedTickets}/{seated}";
+        else if (trip.CurrentPhase >= TripManager.Phase.Arrived)
+            line = $"Teslim edilen bagaj: {bagsDone}/{bags}";
+        else
+            line = $"Otobüste: {heads}   Bilet kontrolü: {checkedTickets}/{seated}";
         if (trip.LeftBehind > 0)
             line += $"   <color=#F07070>Yolda kalan: {trip.LeftBehind}</color>";
         return $"<size=22>{line}</size>";
@@ -222,7 +298,7 @@ public class TripHud : MonoBehaviour
         var open = new List<Passenger>();
         foreach (Passenger passenger in Passenger.All)
         {
-            if (passenger != null && passenger.IsSpawned && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
+            if (passenger != null && passenger.IsSpawned && passenger.InTrip && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
                 open.Add(passenger);
         }
         if (open.Count == 0)

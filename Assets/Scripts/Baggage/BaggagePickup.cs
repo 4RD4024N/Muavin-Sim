@@ -1,50 +1,222 @@
+using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 
-// Tags a PickupInteractable as a piece of baggage so PlayerController knows its grid
-// footprint while held and BaggageCompartment can convert the held instance in place
-// instead of destroying it and spawning a fresh prefab copy.
+// A piece of baggage from the scene's pool. TripManager hands it to a passenger for a trip
+// (a delivery code, a spot on the ground next to them); the conductor carries it to the bus
+// and stows it in a luggage bay (left click), takes it back out (R) and at the destination
+// hands it to its owner (E). Between trips, and while stowed, the networked object is parked
+// out of sight - a stowed bag is drawn by each peer as a local copy in the bay's grid (see
+// BaggageCompartment), which rides along with the bus without any networked movement.
 [RequireComponent(typeof(PickupInteractable))]
-public class BaggagePickup : MonoBehaviour
+public class BaggagePickup : NetworkBehaviour
 {
-    [SerializeField] private BaggageItemData data;
-    // 0 = not tied to any passenger's ticket (e.g. the free-standing test pickups near the
-    // compartment) - real 3-digit delivery codes are always >= 100, so 0 is a safe sentinel.
-    [SerializeField] private short deliveryCode;
+    public static readonly List<BaggagePickup> All = new List<BaggagePickup>();
 
-    private BaggageCompartment placedCompartment;
-    private Vector3Int placedOrigin;
-    private Vector3Int placedGridSize;
+    // Out of the way: under the ground, each bag in its own spot.
+    private static readonly Vector3 ParkOrigin = new Vector3(-150f, -30f, -150f);
+
+    [SerializeField] private BaggageItemData data;
+    [SerializeField] private BaggageSizeCategory sizeCategory;
+    [SerializeField] private byte colorIndex;
+    [SerializeField] private int poolIndex;
+
+    // 0 = not in use this trip. Real codes are 100-999.
+    private readonly NetworkVariable<short> deliveryCode = new NetworkVariable<short>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // Where in a bay it's stowed, turned how many quarter turns, and which bay (-1 = not
+    // stowed). Declared in that order so a peer receiving a stow gets the spot before the bay
+    // and never draws the bag (or fills cells) at a stale spot in between.
+    private readonly NetworkVariable<Vector3Int> stowedOrigin = new NetworkVariable<Vector3Int>(
+        Vector3Int.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> stowedTurns = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> stowedIn = new NetworkVariable<int>(
+        -1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    private PickupInteractable pickup;
+    private Renderer[] renderers;
+    private Collider bodyCollider;
+
+    // Local copy shown in a bay while stowed, and the cells it took there.
+    private GameObject stowedCopy;
+    private BaggageCompartment stowedCompartment;
+    private Vector3Int stowedCells;
+    private Vector3Int stowedFootprint;
 
     public BaggageItemData Data => data;
-    public short DeliveryCode => deliveryCode;
-    public bool IsPlacedInCompartment => placedCompartment != null;
+    public BaggageSizeCategory SizeCategory => sizeCategory;
+    public byte ColorIndex => colorIndex;
+    public short DeliveryCode => deliveryCode.Value;
+    public bool InUse => deliveryCode.Value != 0;
+    public bool IsStowed => stowedIn.Value >= 0;
+    public PickupInteractable Pickup => pickup;
 
-    public void SetData(BaggageItemData value)
+    public static Vector3Int Footprint(Vector3Int size, int turns) =>
+        turns % 2 == 0 ? size : new Vector3Int(size.y, size.x, size.z);
+
+    public void SetData(BaggageItemData value, BaggageSizeCategory size, byte color, int index)
     {
         data = value;
+        sizeCategory = size;
+        colorIndex = color;
+        poolIndex = index;
     }
 
-    public void SetDeliveryCode(short value)
+    private void Awake()
     {
-        deliveryCode = value;
+        pickup = GetComponent<PickupInteractable>();
+        renderers = GetComponentsInChildren<Renderer>(true);
+        bodyCollider = GetComponent<Collider>();
     }
 
-    // Remembered only so Retrieve (R) can tell the grid its cells are free again - the
-    // compartment doesn't track this itself since PickupInteractable, not BaggageCompartment,
-    // is the source of truth for whether the bag is still actually sitting there. gridSize is
-    // the footprint actually used at placement (may be rotated 90 degrees from data.gridSize).
-    public void MarkPlaced(BaggageCompartment compartment, Vector3Int origin, Vector3Int gridSize)
+    private void OnEnable() => All.Add(this);
+    private void OnDisable() => All.Remove(this);
+
+    public override void OnNetworkSpawn()
     {
-        placedCompartment = compartment;
-        placedOrigin = origin;
-        placedGridSize = gridSize;
+        deliveryCode.OnValueChanged += (_, _) => ApplyState();
+        stowedIn.OnValueChanged += (_, _) => ApplyState();
+        stowedOrigin.OnValueChanged += (_, _) => ApplyState();
+        stowedTurns.OnValueChanged += (_, _) => ApplyState();
+        ApplyState();
+
+        if (IsServer)
+            ServerPark();
     }
 
-    public void MarkRetrieved()
+    public override void OnNetworkDespawn() => RemoveStowedCopy();
+
+    // Every peer: show the real bag only while it's in play on the ground or in someone's
+    // hands, and the bay copy while stowed.
+    private void ApplyState()
     {
-        if (placedCompartment != null)
-            placedCompartment.RemovePlaced(placedOrigin, placedGridSize, gameObject);
+        bool visible = InUse && !IsStowed;
+        foreach (Renderer r in renderers)
+        {
+            if (r != null)
+                r.enabled = visible;
+        }
+        if (bodyCollider != null && !visible)
+            bodyCollider.enabled = false;
+        else if (bodyCollider != null && !pickup.IsHeld)
+            bodyCollider.enabled = true;
 
-        placedCompartment = null;
+        RemoveStowedCopy();
+        if (InUse && IsStowed)
+            CreateStowedCopy();
     }
+
+    private void CreateStowedCopy()
+    {
+        BaggageCompartment compartment = BaggageCompartment.Get(stowedIn.Value);
+        if (compartment == null || data == null)
+            return;
+
+        int turns = stowedTurns.Value;
+        Vector3Int footprint = Footprint(data.gridSize, turns);
+        compartment.Occupy(stowedOrigin.Value, footprint, data);
+        stowedCompartment = compartment;
+        stowedCells = stowedOrigin.Value;
+        stowedFootprint = footprint;
+
+        // The bag's own model (its child), copied without any of the networked parts.
+        stowedCopy = new GameObject($"Stowed_{deliveryCode.Value}");
+        stowedCopy.transform.SetParent(compartment.transform, false);
+        stowedCopy.transform.SetPositionAndRotation(
+            compartment.GridToWorld(stowedCells, footprint),
+            compartment.transform.rotation * Quaternion.Euler(0f, turns * 90f, 0f));
+        foreach (Transform child in transform)
+        {
+            GameObject model = Instantiate(child.gameObject, stowedCopy.transform, false);
+            foreach (Renderer r in model.GetComponentsInChildren<Renderer>(true))
+                r.enabled = true;
+        }
+
+        // What R aims at to take it back out.
+        BoxCollider source = bodyCollider as BoxCollider;
+        BoxCollider aim = stowedCopy.AddComponent<BoxCollider>();
+        aim.isTrigger = true;
+        if (source != null)
+        {
+            aim.center = source.center;
+            aim.size = source.size;
+        }
+        stowedCopy.AddComponent<StowedBag>().Bag = this;
+    }
+
+    private void RemoveStowedCopy()
+    {
+        if (stowedCompartment != null)
+            stowedCompartment.Free(stowedCells, stowedFootprint);
+        stowedCompartment = null;
+        if (stowedCopy != null)
+            Destroy(stowedCopy);
+        stowedCopy = null;
+    }
+
+    // --- Server: the trip hands bags out and takes them back ---
+
+    public void ServerAssign(short code, Vector3 groundPosition)
+    {
+        if (!IsServer)
+            return;
+        stowedIn.Value = -1;
+        deliveryCode.Value = code;
+        pickup.ServerRelease();
+        pickup.ServerTeleport(groundPosition, Quaternion.Euler(0f, Random.Range(0f, 360f), 0f));
+        pickup.ServerSetFrozen(false);
+    }
+
+    // Out of play: no code, not stowed, frozen under the ground.
+    public void ServerPark()
+    {
+        if (!IsServer)
+            return;
+        deliveryCode.Value = 0;
+        stowedIn.Value = -1;
+        pickup.ServerRelease();
+        pickup.ServerSetFrozen(true);
+        pickup.ServerTeleport(ParkOrigin + new Vector3(poolIndex % 10, 0f, poolIndex / 10) * 1.5f, Quaternion.identity);
+    }
+
+    // --- Stowing (left click with the bag in hand) and taking out (R) ---
+
+    public void RequestStow(int compartmentIndex, Vector3Int origin, int turns) =>
+        StowServerRpc(compartmentIndex, origin, (byte)(turns & 3));
+
+    public void RequestTakeOut() => TakeOutServerRpc();
+
+    [Rpc(SendTo.Server)]
+    private void StowServerRpc(int compartmentIndex, Vector3Int origin, byte turns, RpcParams rpcParams = default)
+    {
+        if (!InUse || IsStowed || pickup.HolderClientId != rpcParams.Receive.SenderClientId)
+            return;
+        BaggageCompartment compartment = BaggageCompartment.Get(compartmentIndex);
+        if (compartment == null || !compartment.CanPlace(origin, Footprint(data.gridSize, turns)))
+            return;
+
+        stowedOrigin.Value = origin;
+        stowedTurns.Value = turns;
+        stowedIn.Value = compartmentIndex;
+        pickup.ServerRelease();
+        pickup.ServerSetFrozen(true);
+        pickup.ServerTeleport(ParkOrigin + new Vector3(poolIndex % 10, 0f, poolIndex / 10) * 1.5f, Quaternion.identity);
+        TripManager.Instance?.OnBagStowed(this, true);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void TakeOutServerRpc(RpcParams rpcParams = default)
+    {
+        if (!InUse || !IsStowed || pickup.IsHeld)
+            return;
+        ulong requester = rpcParams.Receive.SenderClientId;
+        stowedIn.Value = -1;
+        pickup.ServerSetFrozen(false);
+        pickup.ServerGiveTo(requester);
+        TripManager.Instance?.OnBagStowed(this, false);
+    }
+
+    // Server: handed to its owner at the destination - out of play again.
+    public void ServerDelivered() => ServerPark();
 }

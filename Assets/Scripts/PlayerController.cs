@@ -90,6 +90,7 @@ public class PlayerController : NetworkBehaviour
     private BaggageCompartment aimedCompartment;
     private Vector3Int aimedOrigin;
     private bool aimedPlacementValid;
+    private StowedBag aimedStowedBag; // a bag in a luggage bay, for R
     private bool dropButtonHeld;
     private bool throwCommitted;
     private float chargeTime;
@@ -112,6 +113,7 @@ public class PlayerController : NetworkBehaviour
         NetworkVariableWritePermission.Server);
 
     private GameObject cupVisual;
+    private Transform cupLiquid;
 
     // How full the cup still is (owner only; sent along when serving). The bus lurching,
     // sudden starts/stops, sprinting and jumping slosh it out.
@@ -157,6 +159,11 @@ public class PlayerController : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
+        // Conductors wear the uniform; face and hair follow the player, the same on every peer.
+        HumanAppearance appearance = GetComponentInChildren<HumanAppearance>(true);
+        if (appearance != null)
+            appearance.Apply(unchecked((int)OwnerClientId * 7919 + 101), conductor: true);
+
         netIsCrouching.OnValueChanged += HandleCrouchChanged;
         HandleCrouchChanged(netIsCrouching.Value, netIsCrouching.Value);
         heldDrink.OnValueChanged += HandleHeldDrinkChanged;
@@ -226,6 +233,8 @@ public class PlayerController : NetworkBehaviour
 
     private void OnCrouch(InputAction.CallbackContext context)
     {
+        if (drivingVehicle != null)
+            return; // C is cruise control while driving
         netIsCrouching.Value = !netIsCrouching.Value;
     }
 
@@ -274,7 +283,9 @@ public class PlayerController : NetworkBehaviour
         // instead of opening their ticket - checked here (not inside
         // PassengerTicketHolder.Interact) because it depends on what's in the player's
         // hands, which only PlayerController knows.
-        if (currentInteractable is PassengerTicketHolder ticketHolder &&
+        // Only at the destination: at the terminal bags go into the luggage bay instead.
+        bool unloading = TripManager.Instance != null && TripManager.Instance.CurrentPhase == TripManager.Phase.Arrived;
+        if (unloading && currentInteractable is PassengerTicketHolder ticketHolder &&
             heldPickup != null && heldBaggage != null && heldBaggage.DeliveryCode != 0 &&
             ticketHolder.Ticket.FindUndeliveredSlot(heldBaggage.DeliveryCode) >= 0)
         {
@@ -347,29 +358,24 @@ public class PlayerController : NetworkBehaviour
     // other peers, so they see it at the player's side instead).
     private void HandleHeldDrinkChanged(byte previous, byte current)
     {
+        if (cupVisual != null)
+            Destroy(cupVisual);
+        cupVisual = null;
+        cupLiquid = null;
+
         DrinkType drink = (DrinkType)current;
         if (drink == DrinkType.None)
-        {
-            if (cupVisual != null)
-                cupVisual.SetActive(false);
             return;
-        }
-
-        if (cupVisual == null)
-        {
-            cupVisual = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
-            cupVisual.name = "HeldCup";
-            Destroy(cupVisual.GetComponent<Collider>());
-            bool inFrontOfCamera = IsOwner && holdPoint != null;
-            cupVisual.transform.SetParent(inFrontOfCamera ? holdPoint : transform, false);
-            cupVisual.transform.localPosition = inFrontOfCamera ? new Vector3(0.25f, -0.1f, -0.3f) : new Vector3(0.35f, 1.1f, 0.35f);
-            cupVisual.transform.localScale = new Vector3(0.08f, 0.06f, 0.08f);
-        }
 
         if (previous != current)
             drinkFill = 1f; // a fresh cup
-        cupVisual.GetComponent<Renderer>().material.color = DrinkTypes.DisplayColor(drink);
-        cupVisual.SetActive(true);
+
+        bool inFrontOfCamera = IsOwner && holdPoint != null;
+        GameObject anchor = new GameObject("HeldDrink");
+        anchor.transform.SetParent(inFrontOfCamera ? holdPoint : transform, false);
+        anchor.transform.localPosition = inFrontOfCamera ? new Vector3(0.22f, -0.16f, -0.35f) : new Vector3(0.3f, 1.0f, 0.35f);
+        DrinkVisual.Create(drink, anchor.transform, out cupLiquid);
+        cupVisual = anchor;
         UpdateCupVisual();
     }
 
@@ -393,6 +399,8 @@ public class PlayerController : NetworkBehaviour
             lost += sprintSpillRate * deltaTime;
         if (jumped)
             lost += jumpSpill;
+        if (Skills.Has(Skills.SteadyTray))
+            lost *= 0.6f;
 
         if (lost <= 0f)
             return;
@@ -405,10 +413,9 @@ public class PlayerController : NetworkBehaviour
 
     private void UpdateCupVisual()
     {
-        if (cupVisual == null || !IsOwner)
+        if (cupLiquid == null || !IsOwner)
             return;
-        float fill = DrinkTypes.CanSpill(HeldDrink) ? Mathf.Max(0.1f, drinkFill) : 1f;
-        cupVisual.transform.localScale = new Vector3(0.08f, 0.06f * fill, 0.08f);
+        DrinkVisual.SetFill(cupLiquid, drinkFill);
     }
 
     public void NotifyHoldingPickup(PickupInteractable pickup)
@@ -416,12 +423,7 @@ public class PlayerController : NetworkBehaviour
         heldPickup = pickup;
         heldBaggage = pickup != null ? pickup.GetComponent<BaggagePickup>() : null;
         baggageRotationSteps = 0;
-
-        // No-ops for a fresh (never-placed) pickup - only matters when this is a bag being
-        // taken back out of a compartment via Retrieve (R), which needs to free its grid
-        // cells now that it's no longer sitting there.
-        if (heldBaggage != null && heldBaggage.IsPlacedInCompartment)
-            heldBaggage.MarkRetrieved();
+        BaggageCompartment.SetGuidesVisible(heldBaggage != null);
     }
 
     public void NotifyReleasedPickup(PickupInteractable pickup)
@@ -432,6 +434,7 @@ public class PlayerController : NetworkBehaviour
         heldPickup = null;
         heldBaggage = null;
         ClearAimedCompartment();
+        BaggageCompartment.SetGuidesVisible(false);
     }
 
     // PageUp/PageDown spin the held bag 90 degrees at a time around the vertical axis
@@ -895,6 +898,8 @@ public class PlayerController : NetworkBehaviour
             Physics.SyncTransforms();
 
         float currentSpeed = isCrouching ? crouchSpeed : (sprintHeld ? sprintSpeed : moveSpeed);
+        if (Skills.Has(Skills.QuickFeet))
+            currentSpeed *= 1.15f;
         controller.Move(moveDirection * currentSpeed * Time.deltaTime);
 
         bool jumped = false;
@@ -933,7 +938,9 @@ public class PlayerController : NetworkBehaviour
             Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, placementRange, ~0, QueryTriggerInteraction.Collide))
         {
             hitCompartment = hitInfo.collider.GetComponentInParent<BaggageCompartment>();
-            hitPoint = hitInfo.point;
+            // Looking into the bay picks the spot on its floor, so bags can go to the far side.
+            if (hitCompartment != null)
+                hitPoint = hitCompartment.AimPoint(new Ray(cameraTransform.position, cameraTransform.forward), hitInfo.point);
         }
 
         if (hitCompartment == null)
@@ -975,47 +982,76 @@ public class PlayerController : NetworkBehaviour
         if (aimedCompartment == null || !aimedPlacementValid)
             return;
 
-        Vector3Int itemSize = HeldBaggageFootprint;
-        Vector3 worldPosition = aimedCompartment.GridToWorld(aimedOrigin, itemSize);
-        Quaternion worldRotation = aimedCompartment.transform.rotation * HeldBaggageRotation;
-
-        aimedCompartment.PlaceHeldInstance(heldBaggage.Data, itemSize, aimedOrigin, heldPickup.gameObject, worldRotation);
-        heldPickup.RequestPlace(worldPosition, worldRotation);
-
-        NotifyReleasedPickup(heldPickup);
+        // The server checks the spot is still free, takes the bag out of our hands and every
+        // peer shows it in the bay (see BaggagePickup).
+        heldBaggage.RequestStow(aimedCompartment.Index, aimedOrigin, baggageRotationSteps);
+        aimedCompartment.HidePreview();
     }
 
-    // R retrieves a placed bag back into hand - separate from E (Interact), which only
-    // ever picks up bags that were never placed, so the two never fight over the same key.
+    // R takes a bag back out of a luggage bay into hand - separate from E (Interact), which
+    // picks up bags lying around, so the two never fight over the same key.
     private void OnRetrieveBaggage(InputAction.CallbackContext context)
     {
-        if (heldPickup != null)
+        if (heldPickup != null || HeldDrink != DrinkType.None || aimedStowedBag == null || aimedStowedBag.Bag == null)
             return;
 
-        PickupInteractable target = currentInteractable as PickupInteractable;
-        if (target == null || !target.IsPlaced)
-            return;
+        aimedStowedBag.Bag.RequestTakeOut();
+    }
 
-        target.RequestRetrieve();
+    // The stowed bag copy under the crosshair, if nothing else is nearer.
+    private StowedBag FindAimedStowedBag(Vector3 origin, Vector3 direction)
+    {
+        RaycastHit[] hits = Physics.RaycastAll(origin, direction, placementRange, ~0, QueryTriggerInteraction.Collide);
+        System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+        foreach (RaycastHit hit in hits)
+        {
+            if (hit.collider.transform.IsChildOf(transform))
+                continue;
+            StowedBag stowed = hit.collider.GetComponent<StowedBag>();
+            if (stowed != null)
+                return stowed;
+            if (!hit.collider.isTrigger)
+                return null; // something solid in front of it
+        }
+        return null;
     }
 
     private void UpdateInteractionTarget()
     {
-        Interactable hitInteractable = cameraTransform != null
+        // Looking into a luggage bay wins over the bus's own colliders behind it (which would
+        // otherwise offer driving): a stowed bag to take out with empty hands, or the spot to
+        // stow the one in hand.
+        aimedStowedBag = heldPickup == null && cameraTransform != null
+            ? FindAimedStowedBag(cameraTransform.position, cameraTransform.forward)
+            : null;
+        bool stowing = heldBaggage != null && aimedCompartment != null;
+
+        currentInteractable = aimedStowedBag == null && !stowing && cameraTransform != null
             ? FindAimedInteractable(cameraTransform.position, cameraTransform.forward)
             : null;
-
-        if (hitInteractable != currentInteractable)
-        {
-            currentInteractable = hitInteractable;
-            if (interactionPromptRoot != null)
-                interactionPromptRoot.SetActive(currentInteractable != null);
-        }
+        bool showPrompt = currentInteractable != null || aimedStowedBag != null || stowing;
+        if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != showPrompt)
+            interactionPromptRoot.SetActive(showPrompt);
 
         // Rewritten every frame: some prompts depend on changing state (a passenger's drink
         // request, what's in hand, inside/outside the bus).
-        if (currentInteractable != null && interactionPromptText != null)
+        if (interactionPromptText == null)
+            return;
+        if (currentInteractable != null)
             interactionPromptText.text = PromptFor(currentInteractable);
+        else if (aimedStowedBag != null && aimedStowedBag.Bag != null)
+            interactionPromptText.text = $"R - Bagajı çıkar ({BagLabel(aimedStowedBag.Bag)})";
+        else if (stowing)
+            interactionPromptText.text = aimedPlacementValid
+                ? "Sol tık - Bölmeye yerleştir   PgUp/PgDn - döndür"
+                : "Buraya sığmıyor - başka yere bak ya da döndür (PgUp/PgDn)";
+    }
+
+    // "Kod 123 - Ayşe Yılmaz": which passenger a bag belongs to.
+    private static string BagLabel(BaggagePickup bag)
+    {
+        PassengerTicketHolder owner = PassengerTicketHolder.FindByBagCode(bag.DeliveryCode);
+        return owner != null ? $"Kod {bag.DeliveryCode} - {owner.PassengerName}" : $"Kod {bag.DeliveryCode}";
     }
 
     // Nearest solid hit wins. Triggers are skipped - BaggageCompartment's AimCollider is a
@@ -1058,8 +1094,8 @@ public class PlayerController : NetworkBehaviour
     {
         switch (target)
         {
-            case PickupInteractable pickup when pickup.IsPlaced:
-                return "Press R to retrieve";
+            case PickupInteractable pickup when pickup.GetComponent<BaggagePickup>() is BaggagePickup bag && bag.InUse:
+                return $"E - Bagajı al ({BagLabel(bag)})";
             case PassengerTicketHolder holder:
                 Passenger passenger = holder.GetComponent<Passenger>();
                 if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && HeldDrink != DrinkType.None)
@@ -1071,7 +1107,10 @@ public class PlayerController : NetworkBehaviour
                     return "E - Bileti kontrol et";
                 if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
                     return $"{DrinkTypes.DisplayName(passenger.WantedDrink)} istiyor - E: bilet";
-                return holder.Prompt;
+                if (heldBaggage != null && holder.Ticket.HasCode(heldBaggage.DeliveryCode)
+                    && TripManager.Instance != null && TripManager.Instance.CurrentPhase == TripManager.Phase.Arrived)
+                    return $"E - Bagajı teslim et ({holder.PassengerName})";
+                return $"E - Bileti gör ({holder.PassengerName})";
             default:
                 return target.Prompt;
         }

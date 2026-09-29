@@ -9,9 +9,9 @@ using UnityEngine;
 // multiples of 1/loopLength, pulses wrap around the end, noise is filtered circularly - so
 // the loop point is inaudible.
 //
-// Tuned against Assets/Sounds/Military Diesel Truck Turbo Whistle.mp3 by comparing octave-band
-// spectra: at idle the turbo whistle (~1.45 kHz) is as loud as the engine, whose energy sits
-// at ~120 Hz-1 kHz with little deep bass; spooled up, the whistle climbs to ~5 kHz and leads.
+// Started from Assets/Sounds/Military Diesel Truck Turbo Whistle.mp3 (octave-band spectra),
+// then made deeper: the firing fundamental and low engine orders carry a heavy bass, and the
+// turbo is a quieter, cleaner whistle (~1.45 kHz at idle, ~5 kHz spooled up) above it.
 [RequireComponent(typeof(AudioSource))]
 [RequireComponent(typeof(AudioLowPassFilter))]
 public class VehicleEngineAudio : MonoBehaviour
@@ -22,23 +22,23 @@ public class VehicleEngineAudio : MonoBehaviour
     [SerializeField] private float volume = 0.8f;
     // Volume and brightness off-throttle (x) vs full throttle (y).
     [SerializeField] private Vector2 loadVolume = new Vector2(0.55f, 1f);
-    [SerializeField] private Vector2 loadCutoffHz = new Vector2(2900f, 11000f);
+    [SerializeField] private Vector2 loadCutoffHz = new Vector2(2200f, 9000f);
 
     [Header("Turbo whistle")]
-    // A high whine from the engine bay: clearly there at idle (~1.45 kHz), climbing to ~5 kHz
-    // and getting louder as it spools up with rpm and load, lagging behind the engine like a
-    // real turbo. It pulses with the firings (turboPulseDepth).
-    [SerializeField] private float turboVolume = 0.41f;
-    [SerializeField, Range(0f, 1f)] private float turboIdleLevel = 0.63f;
+    // A whistle from the engine bay: faint at idle (~1.45 kHz), climbing to ~5 kHz and getting
+    // louder as it spools up with rpm and load, lagging behind the engine like a real turbo.
+    // It pulses slightly with the firings (turboPulseDepth).
+    [SerializeField] private float turboVolume = 0.24f;
+    [SerializeField, Range(0f, 1f)] private float turboIdleLevel = 0.45f;
     [SerializeField] private Vector2 turboPitch = new Vector2(0.52f, 1.78f);
-    [SerializeField, Range(0f, 1f)] private float turboPulseDepth = 0.35f;
+    [SerializeField, Range(0f, 1f)] private float turboPulseDepth = 0.12f;
     [SerializeField] private float turboSpoolUpSeconds = 1.2f;
     [SerializeField] private float turboSpoolDownSeconds = 0.6f;
 
     [Header("Exhaust")]
     // Deep exhaust note under the engine: a low boom and puff of air on every firing, a bit
     // louder under load. Same timing and pitch as the engine loop.
-    [SerializeField] private float exhaustVolume = 0.2f;
+    [SerializeField] private float exhaustVolume = 0.3f;
     [SerializeField] private Vector2 exhaustLoad = new Vector2(0.6f, 1f);
 
     [Header("Gear shift hiss")]
@@ -149,7 +149,7 @@ public class VehicleEngineAudio : MonoBehaviour
     }
 
     // Exhaust loop at recordedRpm, same length and firing times as the engine loop: each
-    // firing is a low boom (~165-205 Hz at recordedRpm, ~80-100 Hz at idle) plus a puff of
+    // firing is a low boom (~110-140 Hz at recordedRpm, ~55-70 Hz at idle) plus a puff of
     // low-passed air.
     private AudioClip BuildExhaustLoop()
     {
@@ -163,8 +163,8 @@ public class VehicleEngineAudio : MonoBehaviour
         float[] cylinderStrength = { 1f, 0.9f, 1.06f, 0.94f, 1.03f, 0.88f };
 
         float[] air = ProceduralAudio.WhiteNoise(length, random);
-        ProceduralAudio.CircularLowPass(air, 760f);
-        ProceduralAudio.CircularLowPass(air, 760f);
+        ProceduralAudio.CircularLowPass(air, 600f);
+        ProceduralAudio.CircularLowPass(air, 600f);
         float[] envelope = new float[length];
 
         int pulseLength = Mathf.RoundToInt(0.08f * SampleRate);
@@ -173,13 +173,13 @@ public class VehicleEngineAudio : MonoBehaviour
         {
             float strength = cylinderStrength[f % Cylinders] * (0.9f + 0.2f * (float)random.NextDouble());
             int start = Mathf.RoundToInt((f + 0.5f) * firingInterval);
-            float boomHz = 165f + 40f * (float)random.NextDouble();
+            float boomHz = 110f + 30f * (float)random.NextDouble();
             for (int i = 0; i < pulseLength; i++)
             {
                 float t = (float)i / SampleRate;
                 float attack = t < attackSeconds ? 0.5f - 0.5f * Mathf.Cos(Mathf.PI * t / attackSeconds) : 1f;
                 int index = (start + i) % length;
-                samples[index] += strength * attack * Mathf.Sin(2f * Mathf.PI * boomHz * t) * Mathf.Exp(-t / 0.025f);
+                samples[index] += strength * attack * Mathf.Sin(2f * Mathf.PI * boomHz * t) * Mathf.Exp(-t / 0.035f);
                 envelope[index] += strength * attack * Mathf.Exp(-t / 0.015f);
             }
         }
@@ -187,45 +187,32 @@ public class VehicleEngineAudio : MonoBehaviour
         for (int i = 0; i < length; i++)
             samples[i] += air[i] * (0.15f + envelope[i]) * 4f; // heavily filtered noise is quiet
 
-        ProceduralAudio.CircularHighPass(samples, 190f);
-        ProceduralAudio.CircularHighPass(samples, 190f);
+        ProceduralAudio.CircularHighPass(samples, 70f);
+        ProceduralAudio.CircularHighPass(samples, 70f);
         return ProceduralAudio.ToClip("ExhaustLoop", samples, 0.9f);
     }
 
-    // A short burst of compressed air: bright noise with a quick attack and ~0.3 s tail.
-    private static AudioClip BuildShiftHiss()
-    {
-        int length = Mathf.RoundToInt(0.45f * SampleRate);
-        var random = new System.Random(2468);
-        float[] samples = ProceduralAudio.BandNoise(length, 1500f, 9000f, random);
-        for (int i = 0; i < length; i++)
-        {
-            float t = (float)i / SampleRate;
-            float attack = Mathf.Clamp01(t / 0.01f);
-            float release = Mathf.Clamp01((0.45f - t) / 0.05f); // fade the very end to silence
-            samples[i] *= attack * Mathf.Exp(-t / 0.12f) * release;
-        }
-        return ProceduralAudio.ToClip("ShiftHiss", samples, 0.9f);
-    }
+    // A short burst of compressed air with a ~0.3 s tail.
+    private static AudioClip BuildShiftHiss() => ProceduralAudio.AirHiss("ShiftHiss", 0.45f, 0.12f, 1500f, 9000f, 2468);
 
-    // One second of turbo whine: two close tones (a slow shimmer between them), a faint
-    // overtone and airy noise. All tones are whole hertz, so one second loops seamlessly.
+    // One second of turbo whistle: one clean tone with a faint octave and a breath of air -
+    // no second, beating tone, which made it a whine rather than a whistle. All tones are
+    // whole hertz, so one second loops seamlessly.
     private AudioClip BuildTurboLoop()
     {
         int length = SampleRate;
         float[] samples = new float[length];
         var random = new System.Random(4321);
 
-        float[] noise = ProceduralAudio.BandNoise(length, 1500f, 7000f, random); // a little air
+        float[] noise = ProceduralAudio.BandNoise(length, 2400f, 3400f, random); // air around the tone
 
         float overtonePhase = (float)random.NextDouble() * Mathf.PI * 2f;
         for (int i = 0; i < length; i++)
         {
             float t = (float)i / SampleRate;
-            samples[i] = 0.6f * Mathf.Sin(2f * Mathf.PI * 2800f * t)
-                         + 0.35f * Mathf.Sin(2f * Mathf.PI * 2807f * t)
-                         + 0.04f * Mathf.Sin(2f * Mathf.PI * 5600f * t + overtonePhase)
-                         + 0.12f * noise[i];
+            samples[i] = Mathf.Sin(2f * Mathf.PI * 2800f * t)
+                         + 0.03f * Mathf.Sin(2f * Mathf.PI * 5600f * t + overtonePhase)
+                         + 0.05f * noise[i];
         }
 
         return ProceduralAudio.ToClip("TurboWhineLoop", samples, 0.8f);
@@ -257,8 +244,8 @@ public class VehicleEngineAudio : MonoBehaviour
             float strength = cylinderStrength[f % Cylinders] * (0.92f + 0.16f * (float)random.NextDouble());
             // Half an interval in, so no pulse starts right at the loop point.
             int start = Mathf.RoundToInt((f + 0.5f) * firingInterval + (float)(random.NextDouble() - 0.5) * 12f);
-            float thumpHz = 300f + 75f * (float)random.NextDouble();
-            float clatterHz = 2100f + 1050f * (float)random.NextDouble();
+            float thumpHz = 170f + 50f * (float)random.NextDouble();
+            float clatterHz = 1600f + 800f * (float)random.NextDouble();
             float clatterPhase = (float)random.NextDouble() * Mathf.PI * 2f;
 
             int pulseLength = Mathf.RoundToInt(0.035f * SampleRate);
@@ -267,21 +254,22 @@ public class VehicleEngineAudio : MonoBehaviour
             {
                 float t = (float)i / SampleRate;
                 float attack = t < attackSeconds ? 0.5f - 0.5f * Mathf.Cos(Mathf.PI * t / attackSeconds) : 1f;
-                float thump = attack * Mathf.Sin(2f * Mathf.PI * thumpHz * t) * Mathf.Exp(-t / 0.004f);
+                float thump = attack * Mathf.Sin(2f * Mathf.PI * thumpHz * t) * Mathf.Exp(-t / 0.007f);
                 float clatter = attack * Mathf.Sin(2f * Mathf.PI * clatterHz * t + clatterPhase) * Mathf.Exp(-t / 0.0018f)
                                 * (0.6f + 0.4f * (float)random.NextDouble());
                 int index = (start + i) % length;
                 if (index < 0)
                     index += length;
-                samples[index] += strength * (0.35f * thump + 0.3f * clatter);
+                samples[index] += strength * (0.45f * thump + 0.22f * clatter);
                 envelope[index] += strength * Mathf.Exp(-t / 0.006f);
             }
         }
 
-        // Engine orders (multiples of crank speed): firing harmonics, where most of the
-        // engine's tone is. All are whole multiples of 1/loopSeconds.
-        float[] orders = { 6f, 9f, 12f, 18f };
-        float[] orderGain = { 0.015f, 0.048f, 0.05f, 0.1f };
+        // Engine orders (multiples of crank speed): the firing fundamental (3rd order, 60 Hz
+        // at recordedRpm) and its harmonics - the low ones give the deep note. All are whole
+        // multiples of 1/loopSeconds.
+        float[] orders = { 1.5f, 3f, 6f, 9f, 12f, 18f };
+        float[] orderGain = { 0.03f, 0.09f, 0.07f, 0.05f, 0.04f, 0.06f };
         for (int o = 0; o < orders.Length; o++)
         {
             float hz = Mathf.Round(crankHz * orders[o] * loopSeconds) / loopSeconds;
@@ -293,9 +281,8 @@ public class VehicleEngineAudio : MonoBehaviour
         for (int i = 0; i < length; i++)
             samples[i] += noise[i] * (0.08f + 0.9f * envelope[i]) * 0.55f;
 
-        // Little deep bass, like the reference (the exhaust layer carries the undertone).
-        ProceduralAudio.CircularHighPass(samples, 260f);
-        ProceduralAudio.CircularHighPass(samples, 260f);
+        // Only rumble below the firing fundamental is taken out.
+        ProceduralAudio.CircularHighPass(samples, 35f);
         return ProceduralAudio.ToClip("DieselEngineLoop", samples, 0.9f);
     }
 }

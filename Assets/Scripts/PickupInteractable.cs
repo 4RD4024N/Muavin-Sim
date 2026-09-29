@@ -20,6 +20,8 @@ public class PickupInteractable : Interactable
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Server);
 
+    // Frozen: out of play - kinematic and not pick-up-able (a bag stowed in a luggage bay, or
+    // parked between trips; see BaggagePickup).
     private readonly NetworkVariable<bool> isPlaced = new NetworkVariable<bool>(
         false,
         NetworkVariableReadPermission.Everyone,
@@ -28,6 +30,7 @@ public class PickupInteractable : Interactable
     public Rigidbody Body { get; private set; }
     public bool IsHeld => holderClientId.Value != UnheldSentinel;
     public bool IsPlaced => isPlaced.Value;
+    public ulong HolderClientId => holderClientId.Value;
 
     private Collider bodyCollider;
 
@@ -87,19 +90,57 @@ public class PickupInteractable : Interactable
         RequestReleaseServerRpc(impulse);
     }
 
-    // Baggage placement: unlike a drop/throw, the item is meant to come to rest exactly
-    // where the grid says it fits, so no impulse is applied and it's marked placed so it
-    // can't be picked back up (matches auto-placed NPC bags, which are never held).
-    public void RequestPlace(Vector3 worldPosition, Quaternion worldRotation)
+    // --- Server-side control (BaggagePickup moves bags in and out of play) ---
+
+    public void ServerSetFrozen(bool frozen)
     {
-        RequestPlaceServerRpc(worldPosition, worldRotation);
+        if (!IsServer)
+            return;
+        isPlaced.Value = frozen;
+        if (!frozen && Body != null)
+            Body.useGravity = true;
     }
 
-    // Reverses a placement (Retrieve/R): clears isPlaced and hands the item back to
-    // whoever asked for it, same ownership/holder transfer as a fresh pickup.
-    public void RequestRetrieve()
+    // Out of anyone's hands, back to the server's authority.
+    public void ServerRelease()
     {
-        RequestRetrieveServerRpc();
+        if (!IsServer)
+            return;
+        if (holderClientId.Value != UnheldSentinel)
+            holderClientId.Value = UnheldSentinel;
+        if (OwnerClientId != NetworkManager.ServerClientId)
+            NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+    }
+
+    // Straight into a player's hands (taking a bag out of a luggage bay).
+    public void ServerGiveTo(ulong clientId)
+    {
+        if (!IsServer)
+            return;
+        NetworkObject.ChangeOwnership(clientId);
+        holderClientId.Value = clientId;
+    }
+
+    // Only while the server has authority over it (not held by a client).
+    public void ServerTeleport(Vector3 position, Quaternion rotation)
+    {
+        if (!IsServer)
+            return;
+        if (Body != null)
+        {
+            if (!Body.isKinematic)
+            {
+                Body.linearVelocity = Vector3.zero;
+                Body.angularVelocity = Vector3.zero;
+            }
+            Body.position = position;
+            Body.rotation = rotation;
+        }
+        NetworkTransform networkTransform = GetComponent<NetworkTransform>();
+        if (networkTransform != null && IsOwner)
+            networkTransform.Teleport(position, rotation, transform.localScale);
+        else
+            transform.SetPositionAndRotation(position, rotation);
     }
 
     // Delivering a bag to its passenger: the server (not the client) checks the code
@@ -154,46 +195,6 @@ public class PickupInteractable : Interactable
     }
 
     [Rpc(SendTo.Server)]
-    private void RequestPlaceServerRpc(Vector3 worldPosition, Quaternion worldRotation, RpcParams rpcParams = default)
-    {
-        if (holderClientId.Value != rpcParams.Receive.SenderClientId)
-            return;
-
-        holderClientId.Value = UnheldSentinel;
-        NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
-        isPlaced.Value = true;
-
-        // Parenting under the compartment (BaggageCompartment.PlaceHeldInstance, done
-        // locally by whoever placed it) is peer-local, same as the hand-attach above -
-        // AutoObjectParentSync is off, so only the world position/rotation set here is
-        // what actually replicates to every client.
-        transform.SetPositionAndRotation(worldPosition, worldRotation);
-
-        if (Body != null)
-        {
-            // No linearVelocity/angularVelocity reset here - the body is already
-            // kinematic at this point (it was kinematic while held), and Unity doesn't
-            // allow setting angularVelocity on a kinematic Rigidbody ("Setting angular
-            // velocity of a kinematic body is not supported"). A kinematic body ignores
-            // velocity during simulation anyway, so there's nothing to clear.
-            Body.isKinematic = true;
-            Body.useGravity = false;
-        }
-    }
-
-    [Rpc(SendTo.Server)]
-    private void RequestRetrieveServerRpc(RpcParams rpcParams = default)
-    {
-        if (!IsPlaced || IsHeld)
-            return;
-
-        ulong requesterId = rpcParams.Receive.SenderClientId;
-        isPlaced.Value = false;
-        NetworkObject.ChangeOwnership(requesterId);
-        holderClientId.Value = requesterId;
-    }
-
-    [Rpc(SendTo.Server)]
     private void RequestDeliverServerRpc(NetworkObjectReference targetNpc, short deliveryCode, RpcParams rpcParams = default)
     {
         if (holderClientId.Value != rpcParams.Receive.SenderClientId)
@@ -202,33 +203,18 @@ public class PickupInteractable : Interactable
         if (!targetNpc.TryGet(out NetworkObject npcObject))
             return;
 
-        PassengerTicketHolder ticketHolder = npcObject.GetComponent<PassengerTicketHolder>();
-        if (ticketHolder == null || !ticketHolder.TryDeliverBag(deliveryCode))
+        // Bags are handed back only at the destination - at the terminal they go into the bay.
+        if (TripManager.Instance == null || TripManager.Instance.CurrentPhase != TripManager.Phase.Arrived)
             return;
 
-        // Deactivate the GameObject on every peer BEFORE clearing holderClientId. Clearing
-        // holderClientId first (as release/place do) fires ApplyHolderState on the
-        // holder's own client while the object is still active, which unparents it from
-        // HoldPoint with worldPositionStays true - since nothing then repositions it, it
-        // was left floating in mid-air right where the hand had been, for however long
-        // remained before despawn actually landed (occasionally never, if that
-        // replication got lost). Deactivating first means ApplyHolderState's unparent (and
-        // the despawn itself) both happen to an already-invisible object, so there's never
-        // a visible floating-bag frame. This has to be a ClientRpc broadcast from here -
-        // simply calling gameObject.SetActive(false) locally would only affect the server's
-        // own copy, not the object every client is currently rendering.
-        HideBeforeDeliveryClientRpc();
+        BaggagePickup baggage = GetComponent<BaggagePickup>();
+        PassengerTicketHolder ticketHolder = npcObject.GetComponent<PassengerTicketHolder>();
+        if (baggage == null || baggage.DeliveryCode != deliveryCode || ticketHolder == null || !ticketHolder.TryDeliverBag(deliveryCode))
+            return;
 
-        holderClientId.Value = UnheldSentinel;
-        NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
-
-        NetworkObject.Despawn(false);
-    }
-
-    [ClientRpc]
-    private void HideBeforeDeliveryClientRpc()
-    {
-        gameObject.SetActive(false);
+        // Out of play until the next trip hands it out again (hidden on every peer).
+        baggage.ServerDelivered();
+        TripManager.Instance.OnBagDelivered();
     }
 
     private void HandleHolderChanged(ulong previous, ulong current)
@@ -236,13 +222,8 @@ public class PickupInteractable : Interactable
         ApplyHolderState(current);
     }
 
-    private void HandlePlacedChanged(bool previous, bool current)
-    {
-        ApplyPhysicsAuthority();
-
-        if (current && bodyCollider != null)
-            bodyCollider.enabled = true;
-    }
+    // Whether its collider is on is BaggagePickup's call (hidden while out of play).
+    private void HandlePlacedChanged(bool previous, bool current) => ApplyPhysicsAuthority();
 
     private void ApplyHolderState(ulong holder)
     {
@@ -254,9 +235,8 @@ public class PickupInteractable : Interactable
         if (holder == UnheldSentinel)
         {
             // Not held: make sure this peer's local copy isn't left dangling parented to
-            // whoever's hand last held it - unless it was just placed into a baggage
-            // compartment, which intentionally reparents it there (see PlaceHeldInstance).
-            if (!IsPlaced && transform.parent != null)
+            // whoever's hand last held it.
+            if (transform.parent != null)
                 transform.SetParent(null, true);
 
             NotifyLocalPlayerReleased();
@@ -284,9 +264,8 @@ public class PickupInteractable : Interactable
         if (Body == null)
             return;
 
-        // Placed bags stay kinematic/gravity-off forever - a normal held->released
-        // transition would otherwise re-enable physics on whichever peer currently
-        // owns the object once holderClientId clears, undoing the placement freeze.
+        // Frozen bags stay kinematic - a normal held->released transition would otherwise
+        // re-enable physics on whichever peer owns the object once holderClientId clears.
         if (IsPlaced)
         {
             Body.isKinematic = true;

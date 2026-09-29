@@ -1,10 +1,11 @@
 using System;
 using UnityEngine;
 
-// Coach diesel + 12-speed automated manual gearbox (ZF TraXon-style ratios): the engine pulls
-// hardest low down (flat torque 1000-1400 rpm), rated power around 1700-1900 rpm, governor
-// at ~2050 rpm. Tuned with the bus's 8 t mass and the drag in Vehicle for 0-50 km/h in ~10 s,
-// 0-100 in ~50 s and ~110 km/h flat out, like a real coach.
+// Coach diesel + 12-speed automated manual gearbox (ZF TraXon overdrive-style ratios): the
+// engine pulls hardest low down (flat torque 1000-1400 rpm) and holds most of it up to rated
+// power around 1900 rpm, governor at ~2050 rpm. Tuned with the bus's 8 t mass and the drag in
+// Vehicle for 0-50 km/h in ~8 s and a 150 km/h top speed, reached in the overdrive 12th at
+// ~1900 rpm; the gears are a little long, so each one pulls for a while before the next.
 //
 // Automatic by default (pulls away in a higher gear like a real AMT); Shift/Ctrl shift by
 // hand and switch to manual, M goes back to automatic.
@@ -16,9 +17,9 @@ public class VehicleDrivetrain
 {
     [Tooltip("Engine torque (Nm) by rpm at full throttle.")]
     [SerializeField] private AnimationCurve torqueCurve = new AnimationCurve(
-        new Keyframe(600f, 520f), new Keyframe(800f, 700f), new Keyframe(1000f, 850f),
-        new Keyframe(1400f, 850f), new Keyframe(1700f, 780f), new Keyframe(1900f, 700f),
-        new Keyframe(2000f, 640f), new Keyframe(2150f, 0f));
+        new Keyframe(600f, 670f), new Keyframe(800f, 910f), new Keyframe(1000f, 1100f),
+        new Keyframe(1400f, 1100f), new Keyframe(1700f, 1090f), new Keyframe(1900f, 1060f),
+        new Keyframe(2000f, 980f), new Keyframe(2150f, 0f));
     [SerializeField] private float idleRpm = 600f;
     [SerializeField] private float redlineRpm = 2050f; // governor cuts fuel here
     // Engine drag with the throttle closed (engine braking), Nm at idle and at redline.
@@ -31,15 +32,15 @@ public class VehicleDrivetrain
 
     [Header("Gearbox")]
     [SerializeField] private float[] forwardRatios =
-        { 16.69f, 12.92f, 9.93f, 7.67f, 5.90f, 4.57f, 3.66f, 2.83f, 2.17f, 1.68f, 1.29f, 1.00f };
+        { 12.92f, 10.00f, 7.75f, 6.00f, 4.64f, 3.59f, 2.78f, 2.15f, 1.67f, 1.29f, 1.00f, 0.84f };
     [SerializeField] private float reverseRatio = 15.54f;
-    [SerializeField] private float finalDrive = 3.2f;
+    [SerializeField] private float finalDrive = 3.0f;
     [SerializeField, Range(0.5f, 1f)] private float efficiency = 0.92f;
     // Automatic mode pulls away in this gear (an empty coach doesn't need the crawler gears).
-    [SerializeField] private int autoStartGear = 4;
+    [SerializeField] private int autoStartGear = 3;
     // Automatic shift points at light (x) and full (y) throttle.
-    [SerializeField] private Vector2 upshiftRpm = new Vector2(1300f, 1950f);
-    [SerializeField] private Vector2 downshiftRpm = new Vector2(850f, 1250f);
+    [SerializeField] private Vector2 upshiftRpm = new Vector2(1350f, 1900f);
+    [SerializeField] private Vector2 downshiftRpm = new Vector2(850f, 1200f);
     // Automated manual: drive is cut while the clutch is open during a shift.
     [SerializeField] private float shiftDuration = 0.6f;
 
@@ -50,7 +51,7 @@ public class VehicleDrivetrain
     private float shiftTimer;
 
     // 1..n forward, -1 reverse.
-    public int Gear { get; private set; } = 4;
+    public int Gear { get; private set; } = 3;
     public bool Manual { get; private set; }
     public float Rpm { get; private set; }
     public float Boost { get; private set; } // turbo, 0-1

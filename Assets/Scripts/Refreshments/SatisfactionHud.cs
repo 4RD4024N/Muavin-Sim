@@ -31,7 +31,7 @@ public class SatisfactionHud : MonoBehaviour
         RectTransform rect = textObj.AddComponent<RectTransform>();
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0f, 1f);
         rect.anchoredPosition = new Vector2(20f, -20f);
-        rect.sizeDelta = new Vector2(600f, 120f);
+        rect.sizeDelta = new Vector2(700f, 160f);
 
         text = textObj.AddComponent<Text>();
         text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
@@ -60,7 +60,7 @@ public class SatisfactionHud : MonoBehaviour
         float total = 0f;
         foreach (Passenger passenger in Passenger.All)
         {
-            if (passenger == null || !passenger.IsSpawned || !passenger.IsSeated)
+            if (passenger == null || !passenger.IsSpawned || !passenger.InTrip || !passenger.IsSeated)
                 continue;
             seated++;
             total += passenger.Satisfaction;
@@ -69,6 +69,8 @@ public class SatisfactionHud : MonoBehaviour
         }
 
         var lines = new System.Text.StringBuilder();
+        int level = CareerProgress.Level;
+        lines.AppendLine($"<size=22>Seviye {level} ({CareerProgress.Xp}/{CareerProgress.XpForLevel(level + 1)} XP)   Kasa: {CareerProgress.Money} TL</size>");
         if (seated > 0)
         {
             float average = total / seated;

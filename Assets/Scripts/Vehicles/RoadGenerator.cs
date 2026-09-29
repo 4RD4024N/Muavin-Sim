@@ -1,199 +1,731 @@
 using System.Collections.Generic;
+using Unity.Netcode;
 using UnityEngine;
 
-// Purely visual and local - every peer runs it off the bus's own (replicated) transform.
-// Keeps a chain of short road segments that always reaches aheadDistance in front of the bus
-// and removes segments once they fall behindDistance behind it. New segments bend gradually
-// toward the point ahead of the bus, so the road follows the bus's heading through turns.
+// The road the bus drives on: a path of nodes every nodeSpacing meters that the server lays out
+// ahead of the bus with gentle random curves, and drops behind it. The nodes are replicated, so
+// every peer builds the same road from them - the asphalt with its markings and a collider the
+// wheels drive on, a wide grass strip on each side (the world past the ground plane), and the
+// roadside props (RoadsideProps.prefab, from Assets/Models/environment/RoadsideProps.glb):
+// trees, bushes, rocks, guardrails, delineators, street lights, a kilometer stone every km and
+// now and then a direction sign to the destination. Props go where a hash of the node's index
+// says, so they match on every peer too.
+//
+// Traffic keeps right: the bus's lane is the right half, and stops and radars (TripManager)
+// stand just past the right edge. Q (Vehicle.RoadEnabled) hides the whole road.
 [RequireComponent(typeof(Vehicle))]
-public class RoadGenerator : MonoBehaviour
+public class RoadGenerator : NetworkBehaviour
 {
-    [SerializeField] private float aheadDistance = 10f;
-    [SerializeField] private float behindDistance = 10f;
-    [SerializeField] private float segmentLength = 2f;
+    public struct RoadNode : INetworkSerializable, System.IEquatable<RoadNode>
+    {
+        public Vector3 position;  // center line, on the ground
+        public float heading;     // degrees, around up (0 = world +Z)
+        public float distance;    // meters along the road from where it was laid out
+        public int index;         // counts up along the road; seeds the props
+
+        public Vector3 Direction => Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
+
+        public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
+        {
+            serializer.SerializeValue(ref position);
+            serializer.SerializeValue(ref heading);
+            serializer.SerializeValue(ref distance);
+            serializer.SerializeValue(ref index);
+        }
+
+        public bool Equals(RoadNode other) => index == other.index && position == other.position;
+    }
+
+    public static RoadGenerator Instance { get; private set; }
+
     [SerializeField] private float roadWidth = 12f;
-    [SerializeField] private float roadHeight = 0.02f; // just above the ground plane to avoid z-fighting
+    [SerializeField] private float nodeSpacing = 8f;     // two guardrail modules
+    [SerializeField] private float aheadDistance = 600f;
+    [SerializeField] private float behindDistance = 150f;
+    [SerializeField] private float grassWidth = 120f;    // on each side
+    [SerializeField] private float maxCurvePerNode = 1.5f; // degrees; ~300 m tightest radius
+    [SerializeField] private float curveChangePerNode = 0.25f;
+    [SerializeField] private float rebuildIfOffRoad = 60f; // meters from the road
+    [SerializeField] private float roadHeight = 0.02f;   // just above the ground plane to avoid z-fighting
     [SerializeField] private float colliderThickness = 0.2f;
-    [SerializeField] private float maxTurnPerSegment = 10f;
+    [SerializeField] private GameObject propsKit;        // RoadsideProps prefab: one Prop_* child per prop
+    // RoadModules prefab (Assets/Models/environment/RoadModules.glb): one Road_* child per 8 m
+    // piece of road - asphalt, markings, shoulders, verge - bent along each stretch's curve.
+    // Plain asphalt and lines drawn in code without it.
+    [SerializeField] private GameObject roadModules;
     [SerializeField] private Material roadMaterial;
 
-    private readonly List<Transform> activeSegments = new List<Transform>();
-    private readonly Stack<Transform> pooledSegments = new Stack<Transform>();
-    private Vector3 chainEnd;
-    private Vector3 chainDirection;
-    private bool hasChain;
-    private Mesh segmentMesh;
-    private BoxCollider hullCollider;
+    // A road module's mesh in its own space: along the road is local -X (0 .. -length), the
+    // right side +Z, up +Y.
+    private class RoadModule
+    {
+        public Vector3[] vertices;
+        public int[][] submeshes;
+        public Material[] materials;
+        public float length;
+    }
+
+    private readonly Dictionary<string, RoadModule> modules = new Dictionary<string, RoadModule>();
+
+    private NetworkList<RoadNode> nodes;
+
+    // Server: how the road bends next.
+    private float curve;
+    private int nextIndex;
+
+    // Local (every peer): what's built for each node (the stretch from it to the next).
+    private readonly Dictionary<int, GameObject> built = new Dictionary<int, GameObject>();
+    private readonly Dictionary<string, GameObject> props = new Dictionary<string, GameObject>();
+    private Material lineMaterial;
+    private Material grassMaterial;
     private Vehicle vehicle;
+    private bool shown = true;
+
+    public float RoadWidth => roadWidth;
+    public bool HasRoad => nodes != null && nodes.Count >= 2 && shown;
 
     private void Awake()
     {
-        hullCollider = GetComponent<BoxCollider>();
+        nodes = new NetworkList<RoadNode>();
         vehicle = GetComponent<Vehicle>();
-
-        // Slightly longer than the spacing so consecutive segments overlap through bends.
-        segmentMesh = BuildSegmentMesh(segmentLength * 1.15f, roadWidth);
+        Instance = this;
 
         if (roadMaterial == null)
-        {
-            roadMaterial = new Material(Shader.Find("Universal Render Pipeline/Lit"));
-            roadMaterial.color = new Color(0.12f, 0.12f, 0.13f);
-        }
-    }
+            roadMaterial = NewMaterial(new Color(0.12f, 0.12f, 0.13f));
+        lineMaterial = NewMaterial(new Color(0.9f, 0.9f, 0.88f));
+        grassMaterial = NewMaterial(new Color(0.32f, 0.45f, 0.22f));
 
-    private void LateUpdate()
-    {
-        // Toggled off (Q, see Vehicle): clear the road; the chain is rebuilt from scratch
-        // around the bus's current position once it's switched back on.
-        if (vehicle != null && !vehicle.RoadEnabled)
+        if (propsKit != null)
         {
-            if (hasChain)
+            foreach (Transform child in propsKit.transform)
             {
-                for (int i = activeSegments.Count - 1; i >= 0; i--)
-                    ReleaseSegment(i);
-                hasChain = false;
+                if (child.name.StartsWith("Prop_"))
+                    props[child.name] = child.gameObject;
             }
+        }
+
+        if (roadModules != null)
+        {
+            foreach (Transform child in roadModules.transform)
+            {
+                RoadModule module = child.name.StartsWith("Road_") ? ReadModule(child) : null;
+                if (module != null)
+                    modules[child.name] = module;
+            }
+        }
+    }
+
+    // All of a module's meshes merged into one, in the module root's space: the import splits a
+    // piece of road into one object per material (asphalt, shoulder, lines, ...) and may sit
+    // them offset under the root. Each keeps its material as a submesh of its own.
+    private static RoadModule ReadModule(Transform root)
+    {
+        var vertices = new List<Vector3>();
+        var submeshes = new List<int[]>();
+        var materials = new List<Material>();
+        foreach (MeshFilter filter in root.GetComponentsInChildren<MeshFilter>(true))
+        {
+            MeshRenderer renderer = filter.GetComponent<MeshRenderer>();
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null || renderer == null)
+                continue;
+
+            Matrix4x4 toRoot = root.worldToLocalMatrix * filter.transform.localToWorldMatrix;
+            int first = vertices.Count;
+            foreach (Vector3 v in mesh.vertices)
+                vertices.Add(toRoot.MultiplyPoint3x4(v));
+            Material[] rendererMaterials = renderer.sharedMaterials;
+            for (int s = 0; s < mesh.subMeshCount; s++)
+            {
+                int[] triangles = mesh.GetTriangles(s);
+                for (int i = 0; i < triangles.Length; i++)
+                    triangles[i] += first;
+                submeshes.Add(triangles);
+                materials.Add(rendererMaterials[Mathf.Min(s, rendererMaterials.Length - 1)]);
+            }
+        }
+        if (vertices.Count == 0)
+            return null;
+
+        float length = 0.01f;
+        foreach (Vector3 v in vertices)
+            length = Mathf.Max(length, -v.x);
+        return new RoadModule { vertices = vertices.ToArray(), submeshes = submeshes.ToArray(), materials = materials.ToArray(), length = length };
+    }
+
+    private static Material NewMaterial(Color color)
+    {
+        Material material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        material.color = color;
+        material.SetFloat("_Smoothness", 0.1f);
+        return material;
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        nodes.OnListChanged += HandleNodesChanged;
+        RebuildAll();
+    }
+
+    public override void OnNetworkDespawn()
+    {
+        nodes.OnListChanged -= HandleNodesChanged;
+        ClearBuilt();
+    }
+
+    public override void OnDestroy()
+    {
+        if (Instance == this)
+            Instance = null;
+        ClearBuilt();
+        base.OnDestroy();
+    }
+
+    // --- Server: laying the road out ---
+
+    private Vector3 BusCenter
+    {
+        get
+        {
+            BoxCollider hull = GetComponent<BoxCollider>();
+            Vector3 center = hull != null ? transform.TransformPoint(hull.center) : transform.position;
+            center.y = 0f;
+            return center;
+        }
+    }
+
+    private Vector3 BusForward
+    {
+        get
+        {
+            Vector3 forward = -transform.right; // matches Vehicle.cs's forward
+            forward.y = 0f;
+            return forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.forward;
+        }
+    }
+
+    // Server: a fresh road under the bus as it stands, the bus in the right lane - with its
+    // right side 'rightEdgeFromCenter' meters from the bus's center line to the road's edge.
+    public void ServerResetUnderBus(float busCenterFromRoadCenter)
+    {
+        if (!IsServer)
+            return;
+        Vector3 forward = BusForward;
+        Vector3 right = Vector3.Cross(Vector3.up, forward);
+        Vector3 roadCenter = BusCenter - right * busCenterFromRoadCenter;
+        nodes.Clear();
+        curve = 0f;
+        float heading = Quaternion.LookRotation(forward).eulerAngles.y;
+        Vector3 start = roadCenter - forward * behindDistance;
+        for (float d = 0f; d <= behindDistance + 60f; d += nodeSpacing)
+            nodes.Add(new RoadNode { position = start + forward * d, heading = heading, distance = d, index = nextIndex++ });
+    }
+
+    private void FixedUpdate()
+    {
+        if (!IsServer || !IsSpawned)
+            return;
+
+        if (nodes.Count < 2)
+        {
+            ServerResetUnderBus(roadWidth * 0.25f);
             return;
         }
 
-        // The bus Transform's origin is the model's import pivot, meters off to the side of
-        // the visible hull - measure from the hull collider's center instead.
-        Vector3 busPosition = hullCollider != null ? transform.TransformPoint(hullCollider.center) : transform.position;
-        busPosition.y = roadHeight;
-
-        Vector3 forward = -transform.right; // matches Vehicle.cs's forward
-        forward.y = 0f;
-        if (forward.sqrMagnitude < 0.0001f)
-            return;
-        forward.Normalize();
-
-        // Distances are counted from the bumpers, not the middle of a 12 m bus.
-        float halfLength = hullCollider != null ? hullCollider.size.x * Mathf.Abs(transform.lossyScale.x) * 0.5f : 0f;
-        float ahead = halfLength + aheadDistance;
-        float behind = halfLength + behindDistance;
-
-        // Start over when the chain no longer makes sense for where the bus is (first frame,
-        // reversed well past it, or the bus jumped).
-        Vector3 toChainEnd = chainEnd - busPosition;
-        toChainEnd.y = 0f;
-        bool chainTooFarAhead = Vector3.Dot(toChainEnd, forward) > ahead + segmentLength * 2f;
-        bool chainTooFarAway = toChainEnd.magnitude > ahead + behind + segmentLength * 4f;
-        if (!hasChain || chainTooFarAhead || chainTooFarAway)
-            ResetChain(busPosition, forward, behind);
-
-        Vector3 target = busPosition + forward * ahead;
-        float maxTurnRadians = maxTurnPerSegment * Mathf.Deg2Rad;
-
-        // Bounded so a bad state can never spin this loop forever.
-        for (int i = 0; i < 64; i++)
+        float progress = ProgressAlong(BusCenter, out float offRoad);
+        if (offRoad > rebuildIfOffRoad)
         {
-            Vector3 toTarget = target - chainEnd;
-            toTarget.y = 0f;
-            if (Vector3.Dot(toTarget, forward) < segmentLength)
+            ServerResetUnderBus(roadWidth * 0.25f);
+            return;
+        }
+
+        // Ahead: gentle curves that drift, now straight, now bending a little either way.
+        for (int guard = 0; guard < 16 && nodes[nodes.Count - 1].distance < progress + aheadDistance; guard++)
+        {
+            RoadNode last = nodes[nodes.Count - 1];
+            curve = Mathf.Clamp(curve + Random.Range(-curveChangePerNode, curveChangePerNode), -maxCurvePerNode, maxCurvePerNode);
+            if (Random.value < 0.02f)
+                curve = 0f; // a straight stretch
+            float heading = last.heading + curve;
+            Vector3 direction = Quaternion.Euler(0f, heading, 0f) * Vector3.forward;
+            nodes.Add(new RoadNode
+            {
+                position = last.position + direction * nodeSpacing,
+                heading = heading,
+                distance = last.distance + nodeSpacing,
+                index = nextIndex++,
+            });
+        }
+
+        // Behind: dropped once well past.
+        while (nodes.Count > 2 && nodes[1].distance < progress - behindDistance)
+            nodes.RemoveAt(0);
+    }
+
+    // --- Queries (any peer) ---
+
+    // How far along the road the point is (projected onto its nearest stretch), and how far
+    // off to the side.
+    public float ProgressAlong(Vector3 point, out float sideways)
+    {
+        sideways = float.MaxValue;
+        float best = 0f;
+        for (int i = 0; i + 1 < nodes.Count; i++)
+        {
+            Vector3 a = nodes[i].position, b = nodes[i + 1].position;
+            Vector3 ab = b - a;
+            ab.y = 0f;
+            Vector3 ap = point - a;
+            ap.y = 0f;
+            float t = Mathf.Clamp01(Vector3.Dot(ap, ab) / Mathf.Max(0.0001f, ab.sqrMagnitude));
+            Vector3 closest = a + ab * t;
+            Vector3 off = point - closest;
+            off.y = 0f;
+            if (off.magnitude < sideways)
+            {
+                sideways = off.magnitude;
+                best = nodes[i].distance + t * nodeSpacing;
+            }
+        }
+        return best;
+    }
+
+    // The road's center line and direction 'meters' further along than 'from'. False when the
+    // road doesn't reach that far (or there is none).
+    public bool SampleAhead(Vector3 from, float meters, out Vector3 center, out Vector3 direction)
+    {
+        center = default;
+        direction = Vector3.forward;
+        if (!HasRoad)
+            return false;
+        float target = ProgressAlong(from, out _) + meters;
+        for (int i = 0; i + 1 < nodes.Count; i++)
+        {
+            if (nodes[i + 1].distance < target)
+                continue;
+            float t = Mathf.InverseLerp(nodes[i].distance, nodes[i + 1].distance, target);
+            center = Vector3.Lerp(nodes[i].position, nodes[i + 1].position, t);
+            direction = Vector3.Slerp(nodes[i].Direction, nodes[i + 1].Direction, t).normalized;
+            return true;
+        }
+        return false;
+    }
+
+    // --- Building it (every peer) ---
+
+    private void Update()
+    {
+        RecoverIfFallen();
+
+        // A stop was placed (or went): redo the stretches around it so the roadside there is
+        // left clear for it.
+        TripManager trip = TripManager.Instance;
+        Vector3 stopKey = trip != null && trip.CurrentStop != TripManager.StopKind.None ? trip.StopPosition : Vector3.zero;
+        if (stopKey != lastStopKey)
+        {
+            RedressAround(lastStopKey);
+            RedressAround(stopKey);
+            lastStopKey = stopKey;
+        }
+
+        bool show = vehicle == null || vehicle.RoadEnabled;
+        if (show != shown)
+        {
+            shown = show;
+            foreach (GameObject stretch in built.Values)
+            {
+                if (stretch != null)
+                    stretch.SetActive(show);
+            }
+        }
+    }
+
+    // Safety net, on the peer simulating the bus: fallen through the world (off the edge of
+    // everything, or a gap), it's put back in the right lane where it left the road, facing
+    // along it, stopped.
+    private const float FallenBelow = -3f;
+
+    private void RecoverIfFallen()
+    {
+        Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
+        if (body == null || body.isKinematic || transform.position.y > FallenBelow || !HasRoad)
+            return;
+        if (!SampleAhead(BusCenter, 0f, out Vector3 center, out Vector3 direction))
+            return;
+
+        Vector3 right = Vector3.Cross(Vector3.up, direction);
+        Vector3 target = center + right * roadWidth * 0.25f;
+        Vector3 offset = transform.position - BusCenter; // root vs. hull center, flat
+        offset.y = 0f;
+        Quaternion rotation = Quaternion.LookRotation(right, Vector3.up); // local -X (the front) along the road
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
+        body.position = new Vector3(target.x, 0.5f, target.z) + rotation * Quaternion.Inverse(transform.rotation) * offset;
+        body.rotation = rotation;
+        transform.SetPositionAndRotation(body.position, rotation);
+        Physics.SyncTransforms();
+        TripHud.Toast("Otobüs yola geri alındı.");
+    }
+
+    private Vector3 lastStopKey;
+
+    private void RedressAround(Vector3 point)
+    {
+        if (point == Vector3.zero)
+            return;
+        for (int i = 0; i + 1 < nodes.Count; i++)
+        {
+            Vector3 off = nodes[i].position - point;
+            off.y = 0f;
+            if (off.magnitude < 60f)
+                BuildStretch(nodes[i], nodes[i + 1]);
+        }
+    }
+
+    // A roadside prop by name (Prop_SpeedSign, ...), for anything else that stands by the road.
+    public GameObject CreateProp(string prop, Vector3 position, Quaternion rotation, Transform parent)
+    {
+        if (!props.TryGetValue(prop, out GameObject template))
+            return null;
+        GameObject instance = Instantiate(template, position, rotation, parent);
+        instance.name = prop;
+        return instance;
+    }
+
+    private void HandleNodesChanged(NetworkListEvent<RoadNode> change)
+    {
+        switch (change.Type)
+        {
+            case NetworkListEvent<RoadNode>.EventType.Add:
+                // A new node finishes the stretch from the one before it.
+                if (nodes.Count >= 2)
+                    BuildStretch(nodes[nodes.Count - 2], nodes[nodes.Count - 1]);
                 break;
-
-            Vector3 direction = Vector3.RotateTowards(chainDirection, toTarget.normalized, maxTurnRadians, 0f);
-            direction.y = 0f;
-            direction.Normalize();
-
-            PlaceSegment(chainEnd, direction);
-            chainEnd += direction * segmentLength;
-            chainDirection = direction;
-        }
-
-        for (int i = activeSegments.Count - 1; i >= 0; i--)
-        {
-            Vector3 offset = activeSegments[i].position - busPosition;
-            offset.y = 0f;
-            if (Vector3.Dot(offset, forward) < -behind)
-                ReleaseSegment(i);
+            case NetworkListEvent<RoadNode>.EventType.RemoveAt:
+            case NetworkListEvent<RoadNode>.EventType.Remove:
+                RemoveStretch(change.Value.index);
+                break;
+            default:
+                RebuildAll();
+                break;
         }
     }
 
-    private void ResetChain(Vector3 busPosition, Vector3 forward, float behind)
+    private void RebuildAll()
     {
-        for (int i = activeSegments.Count - 1; i >= 0; i--)
-            ReleaseSegment(i);
-
-        chainEnd = busPosition - forward * behind;
-        chainDirection = forward;
-        hasChain = true;
+        ClearBuilt();
+        for (int i = 0; i + 1 < nodes.Count; i++)
+            BuildStretch(nodes[i], nodes[i + 1]);
     }
 
-    private void PlaceSegment(Vector3 start, Vector3 direction)
+    private void ClearBuilt()
     {
-        Transform segment = pooledSegments.Count > 0 ? pooledSegments.Pop() : CreateSegment();
-        Vector3 center = start + direction * (segmentLength * 0.5f);
-        center.y = roadHeight;
-        segment.SetPositionAndRotation(center, Quaternion.LookRotation(direction, Vector3.up));
-        segment.gameObject.SetActive(true);
-        activeSegments.Add(segment);
+        foreach (GameObject stretch in built.Values)
+            DestroyStretch(stretch);
+        built.Clear();
     }
 
-    private void ReleaseSegment(int index)
+    private void RemoveStretch(int index)
     {
-        Transform segment = activeSegments[index];
-        activeSegments.RemoveAt(index);
-        segment.gameObject.SetActive(false);
-        pooledSegments.Push(segment);
-    }
-
-    private Transform CreateSegment()
-    {
-        GameObject segmentObj = new GameObject("RoadSegment");
-        segmentObj.transform.SetParent(transform.parent, false);
-        segmentObj.AddComponent<MeshFilter>().sharedMesh = segmentMesh;
-
-        MeshRenderer meshRenderer = segmentObj.AddComponent<MeshRenderer>();
-        meshRenderer.sharedMaterial = roadMaterial;
-        meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-
-        // Solid road the wheels' ground rays land on. Its top face is flush with the ground
-        // (the mesh is only lifted roadHeight to avoid z-fighting): a 2 cm step at the road
-        // edge jolted the wheels every time they crossed it.
-        BoxCollider roadCollider = segmentObj.AddComponent<BoxCollider>();
-        roadCollider.size = new Vector3(roadWidth, colliderThickness, segmentLength * 1.15f);
-        roadCollider.center = new Vector3(0f, -roadHeight - colliderThickness * 0.5f, 0f);
-        return segmentObj.transform;
-    }
-
-    private void OnDestroy()
-    {
-        foreach (Transform segment in activeSegments)
+        if (built.TryGetValue(index, out GameObject stretch))
         {
-            if (segment != null)
-                Destroy(segment.gameObject);
-        }
-        foreach (Transform segment in pooledSegments)
-        {
-            if (segment != null)
-                Destroy(segment.gameObject);
+            DestroyStretch(stretch);
+            built.Remove(index);
         }
     }
 
-    private static Mesh BuildSegmentMesh(float length, float width)
-    {
-        float halfWidth = width * 0.5f;
-        float halfLength = length * 0.5f;
+    // Meshes made here for a stretch (not the props' shared ones) go with it.
+    private const string RuntimeMeshPrefix = "Road:";
 
-        Mesh mesh = new Mesh { name = "RoadSegment" };
-        mesh.vertices = new[]
+    private static void DestroyStretch(GameObject stretch)
+    {
+        if (stretch == null)
+            return;
+        foreach (MeshFilter filter in stretch.GetComponentsInChildren<MeshFilter>(true))
         {
-            new Vector3(-halfWidth, 0f, -halfLength),
-            new Vector3(halfWidth, 0f, -halfLength),
-            new Vector3(halfWidth, 0f, halfLength),
-            new Vector3(-halfWidth, 0f, halfLength),
-        };
-        mesh.uv = new[]
+            if (filter.sharedMesh != null && filter.sharedMesh.name.StartsWith(RuntimeMeshPrefix))
+                Destroy(filter.sharedMesh);
+        }
+        Destroy(stretch);
+    }
+
+    // The stretch from node a to node b: asphalt, lines, grass, props.
+    private void BuildStretch(RoadNode a, RoadNode b)
+    {
+        RemoveStretch(a.index);
+        GameObject stretch = new GameObject($"Road_{a.index}");
+        stretch.SetActive(shown);
+        built[a.index] = stretch;
+
+        Vector3 rightA = Vector3.Cross(Vector3.up, a.Direction);
+        Vector3 rightB = Vector3.Cross(Vector3.up, b.Direction);
+        Vector3 up = Vector3.up * roadHeight;
+        float half = roadWidth * 0.5f;
+
+        RoadModule module = ModuleFor(a, b);
+        if (module != null)
         {
-            new Vector2(0f, 0f),
-            new Vector2(1f, 0f),
-            new Vector2(1f, 1f),
-            new Vector2(0f, 1f),
-        };
-        mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+            AddModule(stretch, module, a, b, rightA, rightB);
+        }
+        else
+        {
+            // Asphalt, and the edge lines and a dash down the middle just above it.
+            AddStrip(stretch, "Asphalt", roadMaterial, a.position, b.position, rightA, rightB, -half, half, roadHeight);
+            AddStrip(stretch, "EdgeLine", lineMaterial, a.position, b.position, rightA, rightB, half - 0.45f, half - 0.3f, roadHeight + 0.005f);
+            AddStrip(stretch, "EdgeLine", lineMaterial, a.position, b.position, rightA, rightB, -half + 0.3f, -half + 0.45f, roadHeight + 0.005f);
+            Vector3 dashEnd = Vector3.Lerp(a.position, b.position, 0.5f);
+            AddStrip(stretch, "CenterDash", lineMaterial, a.position, dashEnd, rightA, Vector3.Lerp(rightA, rightB, 0.5f), -0.08f, 0.08f, roadHeight + 0.005f);
+        }
+
+        // Grass beyond the edges (under the ground plane where that exists).
+        AddStrip(stretch, "Grass", grassMaterial, a.position, b.position, rightA, rightB, half, half + grassWidth, -0.01f);
+        AddStrip(stretch, "Grass", grassMaterial, a.position, b.position, rightA, rightB, -half - grassWidth, -half, -0.01f);
+
+        // Solid ground: the road flush with the ground (the mesh is only lifted roadHeight to
+        // avoid z-fighting: a step at the edge jolted the wheels), the grass either side. On a
+        // curve neighboring boxes fan apart toward their far ends - up to ~3.3 m apart 126 m
+        // out at the sharpest bend - so each reaches 5 m into its neighbors to leave no gap
+        // to fall through (they're flush, so the overlap is harmless).
+        Vector3 mid = (a.position + b.position) * 0.5f;
+        Quaternion along = Quaternion.LookRotation(b.position - a.position, Vector3.up);
+        float length = Vector3.Distance(a.position, b.position) + 10f;
+        GameObject solid = new GameObject("Collider");
+        solid.transform.SetParent(stretch.transform, false);
+        solid.transform.SetPositionAndRotation(mid, along);
+        BoxCollider box = solid.AddComponent<BoxCollider>();
+        box.size = new Vector3(roadWidth + grassWidth * 2f, colliderThickness, length);
+        box.center = new Vector3(0f, -colliderThickness * 0.5f, 0f);
+
+        if (props.Count > 0)
+            PlaceProps(stretch, a, b, rightA);
+    }
+
+    // Which piece of road goes here: the bus-stop piece (no verge on the right, the curb for the
+    // stop) along the front of a stop; otherwise 200 m blocks of no-passing now and then, a
+    // patched stretch here and there, plain road the rest.
+    private RoadModule ModuleFor(RoadNode a, RoadNode b)
+    {
+        if (modules.Count == 0)
+            return null;
+        if (AlongStopFrontage((a.position + b.position) * 0.5f, a.Direction) && modules.TryGetValue("Road_BusStop", out RoadModule stop))
+            return stop;
+        string name = Hash(a.index / 25, 40) < 0.25f ? "Road_NoPassing" : Hash(a.index, 41) < 0.12f ? "Road_Patched" : "Road_Straight";
+        if (modules.TryGetValue(name, out RoadModule module) || modules.TryGetValue("Road_Straight", out module))
+            return module;
+        return null;
+    }
+
+    // Is this point of the road in front of the stop's platform (along the road, either way)?
+    private static bool AlongStopFrontage(Vector3 point, Vector3 direction)
+    {
+        TripManager trip = TripManager.Instance;
+        if (trip == null || trip.CurrentStop == TripManager.StopKind.None)
+            return false;
+        float halfFrontage = trip.CurrentStop == TripManager.StopKind.RestStop ? 17f : 9f;
+        Vector3 off = point - trip.StopPosition;
+        off.y = 0f;
+        return Mathf.Abs(Vector3.Dot(off, direction)) < halfFrontage && off.magnitude < 20f;
+    }
+
+    // The module bent onto the stretch from a to b: each vertex slides along the curve by how
+    // far along the module it is, and out along the road's local right by its sideways offset.
+    private void AddModule(GameObject stretch, RoadModule module, RoadNode a, RoadNode b, Vector3 rightA, Vector3 rightB)
+    {
+        var vertices = new Vector3[module.vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3 p = module.vertices[i];
+            float t = Mathf.Clamp01(-p.x / module.length);
+            Vector3 right = Vector3.Lerp(rightA, rightB, t).normalized;
+            vertices[i] = Vector3.Lerp(a.position, b.position, t) + right * p.z + Vector3.up * (p.y + roadHeight);
+        }
+
+        var mesh = new Mesh { name = RuntimeMeshPrefix + "Module" };
+        mesh.vertices = vertices;
+        mesh.subMeshCount = module.submeshes.Length;
+        for (int s = 0; s < module.submeshes.Length; s++)
+            mesh.SetTriangles(module.submeshes[s], s);
         mesh.RecalculateNormals();
         mesh.RecalculateBounds();
-        return mesh;
+
+        GameObject obj = new GameObject("Road");
+        obj.transform.SetParent(stretch.transform, false);
+        obj.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer renderer = obj.AddComponent<MeshRenderer>();
+        renderer.sharedMaterials = module.materials;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+    }
+
+    // A flat quad between two cross-sections of the road, from 'inner' to 'outer' meters right
+    // of the center line (negative = left).
+    private static void AddStrip(GameObject parent, string name, Material material, Vector3 a, Vector3 b,
+        Vector3 rightA, Vector3 rightB, float inner, float outer, float height)
+    {
+        Vector3 lift = Vector3.up * height;
+        var mesh = new Mesh { name = RuntimeMeshPrefix + name };
+        mesh.vertices = new[]
+        {
+            a + rightA * inner + lift, a + rightA * outer + lift,
+            b + rightB * outer + lift, b + rightB * inner + lift,
+        };
+        mesh.triangles = new[] { 0, 2, 1, 0, 3, 2 };
+        mesh.normals = new[] { Vector3.up, Vector3.up, Vector3.up, Vector3.up };
+        mesh.RecalculateBounds();
+
+        GameObject obj = new GameObject(name);
+        obj.transform.SetParent(parent.transform, false);
+        obj.AddComponent<MeshFilter>().sharedMesh = mesh;
+        MeshRenderer renderer = obj.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+    }
+
+    // --- Props ---
+
+    // Stretches of 25 nodes (200 m) share a character: guardrail or delineators, lit or not.
+    private static float Hash(int index, int salt)
+    {
+        unchecked
+        {
+            uint h = (uint)index * 374761393u + (uint)salt * 668265263u;
+            h = (h ^ (h >> 13)) * 1274126177u;
+            h ^= h >> 16;
+            return (h & 0xFFFFFF) / (float)0x1000000;
+        }
+    }
+
+    private void PlaceProps(GameObject stretch, RoadNode a, RoadNode b, Vector3 right)
+    {
+        Vector3 direction = a.Direction;
+        float half = roadWidth * 0.5f;
+        int block = a.index / 25;
+        bool nearStop = NearStop(a.position);
+
+        for (int sideSign = -1; sideSign <= 1; sideSign += 2)
+        {
+            Vector3 side = right * sideSign;
+            // Facing: a prop's front (local +X) toward oncoming traffic, its road side (local -Z)
+            // toward the road.
+            Quaternion facing = Quaternion.LookRotation(side, Vector3.up);
+            bool keepClear = nearStop && sideSign > 0; // a stop stands here
+
+            if (!keepClear)
+            {
+                if (Hash(block, sideSign + 10) < 0.35f)
+                {
+                    // Guardrail: two 4 m modules per 8 m node. A module runs 4 m along its local
+                    // -X from its origin: forward along the road on the right, back on the left.
+                    for (int m = 0; m < 2; m++)
+                    {
+                        float from = sideSign > 0 ? m * 4f : m * 4f + 4f;
+                        Spawn(stretch, "Prop_Guardrail", a.position + direction * from + side * (half + 0.8f), facing);
+                    }
+                }
+                else if (a.index % 5 == 0)
+                {
+                    Spawn(stretch, "Prop_Delineator", a.position + side * (half + 0.7f), facing);
+                }
+
+                if (Hash(block, sideSign + 20) < 0.2f && a.index % 6 == 0)
+                    Spawn(stretch, "Prop_StreetLight", a.position + side * (half + 1.5f), facing);
+            }
+
+            // Trees, bushes and rocks, off in the fields.
+            int count = Mathf.FloorToInt(Hash(a.index, sideSign + 30) * 3f);
+            for (int n = 0; n < count; n++)
+            {
+                float r1 = Hash(a.index, sideSign * 100 + n * 7 + 1);
+                float r2 = Hash(a.index, sideSign * 100 + n * 7 + 2);
+                float r3 = Hash(a.index, sideSign * 100 + n * 7 + 3);
+                float away = half + (keepClear ? StopClearance(a.position) : 8f) + r1 * 35f;
+                Vector3 at = a.position + direction * (r2 * nodeSpacing) + side * away;
+                string kind = r3 < 0.25f ? "Prop_TreePine" : r3 < 0.45f ? "Prop_TreePoplar" : r3 < 0.7f ? "Prop_TreeRound" : r3 < 0.88f ? "Prop_Bush" : "Prop_Rock";
+                GameObject prop = Spawn(stretch, kind, at, Quaternion.Euler(0f, r1 * 360f, 0f));
+                if (prop != null)
+                    prop.transform.localScale = Vector3.one * (0.8f + r2 * 0.45f);
+            }
+        }
+
+        // A kilometer stone every km, on the right.
+        int kmHere = Mathf.FloorToInt(a.distance / 1000f);
+        if (Mathf.FloorToInt(b.distance / 1000f) > kmHere && !nearStop)
+        {
+            GameObject stone = Spawn(stretch, "Prop_KmStone", b.position + right * (half + 1.2f), Quaternion.LookRotation(right, Vector3.up));
+            AddSignText(stone, "Point_SignText", $"{kmHere + 1}", 0.012f, Color.black);
+        }
+
+        // Now and then a direction sign: where the bus is headed and how far.
+        if (a.index % 150 == 75 && !nearStop)
+            AddDirectionSign(stretch, a, right, half);
+    }
+
+    private void AddDirectionSign(GameObject stretch, RoadNode node, Vector3 right, float half)
+    {
+        TripManager trip = TripManager.Instance;
+        if (trip == null)
+            return;
+        float remaining = trip.RoadDistanceToDestination;
+        if (remaining <= 0f)
+            return;
+        // The sign stands this much further than where the bus is now.
+        float ahead = node.distance - ProgressAlong(BusCenter, out _);
+        float km = Mathf.Max(0f, (remaining - ahead) / 1000f);
+        GameObject sign = Spawn(stretch, "Prop_DirectionSign", node.position + right * (half + 3f), Quaternion.LookRotation(right, Vector3.up));
+        AddSignText(sign, "Point_SignText", trip.DestinationCity.ToUpper(new System.Globalization.CultureInfo("tr-TR")), 0.045f, Color.white);
+        AddSignText(sign, "Point_SignText2", km >= 1f ? $"{km:0} km" : $"{km * 1000f:0} m", 0.045f, Color.white);
+    }
+
+    // How deep a clear strip the stop here needs on the right (0 = no stop here): the rest
+    // stop reaches ~32 m back from the road and 40 m along it, a bus stop ~5 m by 14 m.
+    private static float StopClearance(Vector3 point)
+    {
+        TripManager trip = TripManager.Instance;
+        if (trip == null || trip.CurrentStop == TripManager.StopKind.None)
+            return 0f;
+        bool restStop = trip.CurrentStop == TripManager.StopKind.RestStop;
+        Vector3 off = point - trip.StopPosition;
+        off.y = 0f;
+        return off.magnitude < (restStop ? 35f : 25f) ? (restStop ? 38f : 18f) : 0f;
+    }
+
+    private static bool NearStop(Vector3 point) => StopClearance(point) > 0f;
+
+    private GameObject Spawn(GameObject stretch, string prop, Vector3 position, Quaternion rotation)
+    {
+        if (!props.TryGetValue(prop, out GameObject template))
+            return null;
+        GameObject instance = Instantiate(template, position, rotation, stretch.transform);
+        instance.name = prop;
+        return instance;
+    }
+
+    // Text on a sign's Point_* marker, readable from its front (local +X).
+    public static void AddSignText(GameObject sign, string marker, string text, float characterSize, Color color)
+    {
+        if (sign == null)
+            return;
+        Transform point = null;
+        foreach (Transform t in sign.GetComponentsInChildren<Transform>(true))
+        {
+            if (t.name == marker)
+            {
+                point = t;
+                break;
+            }
+        }
+        if (point == null)
+            return;
+        GameObject textObj = new GameObject("Text");
+        textObj.transform.SetParent(point, false);
+        textObj.transform.localRotation = Quaternion.LookRotation(Vector3.left, Vector3.up);
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        TextMesh mesh = textObj.AddComponent<TextMesh>();
+        mesh.font = font;
+        mesh.text = text;
+        mesh.fontSize = 60;
+        mesh.characterSize = characterSize;
+        mesh.anchor = TextAnchor.MiddleCenter;
+        mesh.color = color;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
     }
 }

@@ -33,15 +33,22 @@ public class Vehicle : Interactable
     // and stops more slowly. Suspension is re-sized for the new mass.
     [SerializeField] private float massPerPassenger = 75f;
     [SerializeField] private float massPerBag = 15f;
-    [SerializeField] private float maxSpeed = 31f;         // speed limiter, ~110 km/h like a coach
+    [SerializeField] private float maxSpeed = 41.7f;       // speed limiter, 150 km/h
     [SerializeField] private float reverseMaxSpeed = 6f;
     // Resistance a real bus fights: air (drag coefficient x frontal area, m²) and tire rolling.
-    [SerializeField] private float dragArea = 4.8f;
+    // 3.1 is a streamlined modern coach (Cd ~0.33 over ~9.4 m²); a boxier 4.8 held the engine
+    // to ~130 km/h.
+    [SerializeField] private float dragArea = 3.1f;
     [SerializeField] private float rollingResistance = 0.008f;
     // Small leftover damping; the real drag above does the rest (0.05 used to cap top speed).
     [SerializeField] private float bodyLinearDamping = 0.002f;
     [SerializeField] private float maxSteerAngle = 30f;
     [SerializeField] private float steerSpeed = 60f;
+
+    [Header("Cruise control (C)")]
+    [SerializeField] private float cruiseMinSpeed = 5f; // m/s, ~18 km/h
+    [SerializeField] private float cruiseGain = 0.5f;          // throttle per m/s below the set speed
+    [SerializeField] private float cruiseIntegralGain = 0.08f; // how fast the held throttle adapts
     // Share of each wheel's sideways slip removed per physics step. Higher = the bus follows
     // the front wheels more tightly; close to 1 starts making the yaw oscillate.
     [SerializeField, Range(0.05f, 1f)] private float lateralGrip = 0.85f;
@@ -141,6 +148,9 @@ public class Vehicle : Interactable
     private float accelerator;
     private float brakeAmount;
     private bool handbrake;
+    // Cruise control (driver's machine only): the held speed in m/s, 0 when off.
+    private float cruiseSpeed;
+    private float cruiseThrottle;
 
     // Dashboard/sound readouts.
     public float ForwardSpeed { get; private set; } // m/s along the bus, negative in reverse
@@ -151,6 +161,7 @@ public class Vehicle : Interactable
     // Current gear (-1 reverse); every change fires the shift hiss on all peers.
     public int Gear => SimulatesLocally ? drivetrain.Gear : netGear.Value;
     public bool Handbrake => handbrake;
+    public float CruiseSpeed => cruiseSpeed;
     public bool EngineRunning => IsOccupied;
     public string GearLabel => drivetrain.GearLabel;
     public string GearModeLabel => drivetrain.ModeLabel;
@@ -254,7 +265,7 @@ public class Vehicle : Interactable
 
     // Driver keys, same raw-keyboard style as the P/T menu toggles: Q toggles road laying,
     // Shift/Ctrl shift up/down (switching the gearbox to manual), M back to automatic,
-    // Space pulls/releases the handbrake.
+    // Space pulls/releases the handbrake, C sets/cancels cruise control at the current speed.
     // The gearbox lives on the driver's machine, which is the one simulating the bus.
     private void Update()
     {
@@ -274,7 +285,22 @@ public class Vehicle : Interactable
             handbrake = !handbrake;
         if (keyboard.fKey.wasPressedThisFrame)
             RequestToggleDoorsServerRpc();
+        if (keyboard.cKey.wasPressedThisFrame)
+            ToggleCruise();
     }
+
+    private void ToggleCruise()
+    {
+        if (cruiseSpeed > 0f || ForwardSpeed < cruiseMinSpeed || drivetrain.Gear == -1)
+        {
+            CancelCruise();
+            return;
+        }
+        cruiseSpeed = Mathf.Min(ForwardSpeed, maxSpeed);
+        cruiseThrottle = Mathf.Clamp01(accelerator > 0.05f ? accelerator : 0.4f);
+    }
+
+    private void CancelCruise() => cruiseSpeed = 0f;
 
     [Rpc(SendTo.Server)]
     private void RequestToggleDoorsServerRpc(RpcParams rpcParams = default)
@@ -384,6 +410,7 @@ public class Vehicle : Interactable
         inputActions.Player.Interact.performed -= OnExitPressed;
         inputActions.Player.Disable();
         driveInput = Vector2.zero;
+        CancelCruise();
     }
 
     private void OnDriveInput(InputAction.CallbackContext context)
@@ -470,10 +497,25 @@ public class Vehicle : Interactable
                 accelerator = Mathf.Abs(forwardSpeed) < limit ? Mathf.Abs(throttle) : 0f; // speed limiter
             }
         }
+        else if (driving && cruiseSpeed > 0f)
+        {
+            // Cruise control: throttle from how far below the set speed the bus is, on top of
+            // a held throttle that slowly adapts to what the road needs (hills, load). It
+            // doesn't brake - rolling faster downhill just closes the throttle.
+            float error = cruiseSpeed - forwardSpeed;
+            cruiseThrottle = Mathf.Clamp01(cruiseThrottle + error * cruiseIntegralGain * dt);
+            accelerator = forwardSpeed < maxSpeed ? Mathf.Clamp01(cruiseThrottle + error * cruiseGain) : 0f;
+            wantReverse = false;
+        }
         else if (!driving || Mathf.Abs(forwardSpeed) < 0.3f)
         {
             brake = brakeForce; // parking brake: holds the bus still when nobody is driving
         }
+
+        // Braking (S), the handbrake or opening the doors switch cruise control off; W on top
+        // of it just accelerates, and letting go returns to the set speed.
+        if (cruiseSpeed > 0f && (!driving || throttle < -0.05f || handbrake || doorsOpen.Value || drivetrain.Gear == -1))
+            CancelCruise();
 
         if (handbrake && driving)
             brake = Mathf.Max(brake, handbrakeForce);

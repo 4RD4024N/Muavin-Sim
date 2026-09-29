@@ -1,0 +1,267 @@
+# HANDOFF — Muavin Sim
+
+Tarih: 2026-09-28 · Son commit: `a1c9147` (main)
+
+Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanılıyor.
+
+## Çalışma kuralları
+
+- Kod değişikliğinden sonra `graphify update .` çalıştır (CLAUDE.md).
+- Commit yalnızca kullanıcı "commit and push" dediğinde yapılır.
+  - Commit'ler `main` dalına gider.
+  - Commit mesajının sonuna `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>` eklenir.
+- Commit'e girmeyecek dosyalar:
+  - `Assets/_Recovery/` ve `Assets/_Recovery.meta`
+  - `Assets/Scripts/Vehicles/VehicleWheelTuning.cs(.meta)`
+  - `Assets/Data/VehicleWheelTuning.asset(.meta)`
+- Sahne kodla kurulur. Elle düzenlenmez; menüden yeniden üretilir: `Tools > Set Up Multiplayer Foundation` (`PlayerSceneSetup.SetupPlayer`).
+- Unity kapalıysa sahne batch modda kurulabilir. Açık olup olmadığını `tasklist | grep -ci unity.exe` ile kontrol et.
+  ```
+  "/c/Program Files/Unity/Hub/Editor/6000.6.0f1/Editor/Unity.exe" -batchmode -nographics -quit \
+    -projectPath "$(pwd -W)" -executeMethod PlayerSceneSetup.SetupPlayer -logFile <log>
+  ```
+  Unity açıksa kullanıcıdan menüyü çalıştırmasını iste.
+- Batch testleri için geçici `Assets/Editor/TempBusProbe.cs` yazılır. İş bitince `.meta` dosyasıyla birlikte silinir.
+
+## Alınan kararlar
+
+### Sahne ve ağ
+
+- Bütün sahne editör script'iyle kurulur. NetworkObject'ler sahnede önceden hazır durur; runtime'da spawn yapılmaz.
+- Private serialized alanlar reflection ile atanır.
+- RPC isimleri `...Rpc` ile biter.
+- Senkron zaman aşımları `NetworkManager.ServerTime.Time` ile tutulur.
+
+### Otobüs modeli ve collider'lar
+
+- Model: `Bus_Big.glb` (2026-09-28'de yenisiyle değiştirildi). Gerçek boyutta (13.3 × 2.5 × 3.8 m), yani ölçek 1.
+  - Parçalar `Bus_Coach_HD` altında. Model uzunluğu Z'de, ön -Z'de, kapılar sağda.
+  - Oyunun geri kalanı otobüsü "ön local -X, genişlik Z" olarak okuyor. Bu yüzden `SetupBusModel` parçaları düz bir `Bus` köküne 90° Y döndürerek taşıyor: ön -X, kapı tarafı +Z. Runtime kodu değişmedi.
+- Parçalar isimle bulunuyor:
+  - `Bus_Body`, `Int_Floors`, `Seat_Driver`, `Int_Galley`.
+  - `Door_*` kapı kanatları. Yolcu kapısı `Door_Middle`, şoför `Trigger_FrontDoor` işaretinin dışından iner.
+  - Tekerlekler `Wheel_Front/Drive/Tag_L/R`. Önler döner.
+- Koltuklar isimdeki numaralardan gelir: `Seat_07`, `Seat_02-03`, `Seat_28-32_RearBench`. Blok içinde soldan sağa numaralanır; 32 koltuk var, 2+1 düzeni. Kalça noktası minder üstünde (mesh'ten ölçülür).
+- Collider'lar:
+  - Kapı açıklıklı duvarlar.
+  - `Int_Floors`'un yukarı bakan her yüzüne bir slab. Basamaklar ≤ 26 cm; CC doğrudan çıkıyor, rampa yok.
+  - Tekerlek merkezi yüksekliğinde taban plakası; en alt basamakların altı açık.
+  - Koltuk blokları, `Seat_Driver`/`Seat_Muavin` kutuları, `Int_Dashboard`/`Int_Partitions` için parça başına kutu.
+  - `Int_LuggageBays`, `WheelWells`, `Rail_*` ve genel "içerideki her şey" döngüsü bilerek dışarıda; AABB'leri merdiveni kapatır.
+- Çay, su, kolonya, kek, meyve suyu ve soda `Int_Galley` tezgâhında önden arkaya yan yana: görünmez collider bölümleri, eşyalar tezgâh üstünde. Modeller `Models/equipments`; eldeki modeller `Resources/DrinkProps`. Sadece çay dökülür (su kapalı şişede).
+- Malzemeler: modelin kendi malzemeleri `Assets/Materials/Bus/<isim>.mat` olarak URP Lit kopyalanır. Bir kez oluşturulur, sonraki düzenlemeler korunur. Cam saydam.
+- Kök BoxCollider kapalıdır; sadece `hullExtents` için tutulur (atalet hesabı ve RoadGenerator).
+- Oyuncu `cabinVolume` içindeyken otobüse parent olur. Otobüsün içinde FPS kamera zorunludur.
+
+### Sürüş
+
+- Araç raycast tekerleklidir.
+- Şanzıman 12 vitesli AMT'dir:
+  - Overdrive oranlar (12. vites 0.84), final oran 3.0. Tork tepe 1100 Nm, 1900 rpm'de 1060. Otomatik vites 1350–1900 rpm'de büyütür.
+  - Kalkış debriyajı 1100 rpm'de.
+  - Turbo gecikmesi var.
+  - Otomatik mod 3. vitesten (7.75) başlar ve başlangıç vitesinin altına inmez; bu, kalkışta kickdown'ı önler.
+- Direnç: CdA 3.1 (aerodinamik modern otobüs; 4.8 ile ~130 km/h'yi geçemiyordu), rolling 0.008.
+- Azami hız 41.7 m/s (150 km/h). Boşken ~90 sn, dolu ~135 sn'de ulaşılır (simülasyonla hesaplandı).
+- Hız sabitleyici: C (sürücü makinesinde; S, el freni, kapı veya geri vites kapatır).
+- Kapı açıkken interlock devrededir: gaz 0'lanır, kapı freni uygulanır.
+
+### Oynanış kuralları (TripManager)
+
+- Hız sınırı 100 km/h. Sürüş ayaklarında 500–900 m'de bir radar çıkar (300 m ileride, kapı tarafında). +5 km/h toleransın üstü ceza: 300 TL + km/h başına 20 TL.
+- Yolcular sınırın 10 km/h üstünde memnuniyet kaybeder ve arada bir şikâyet eder.
+- Varış saati otogardan çıkışta belirlenir: iki ayak 70 km/h ortalamayla + mola + 90 sn. Zamanında varış +300 TL, geç varış dakika başına -100 TL.
+- Duraklarda uzaktan görünen ışık sütunu var. H tuşu kontroller kartını açar (`ControlsHelp`).
+- Yük kütlesi yolcu başına 75 kg, bagaj başına 15 kg'dır. Her 0.5 saniyede kütle, atalet ve süspansiyon güncellenir.
+
+### Ses
+
+- Bütün sesler prosedürel ve seamless loop'tur:
+  - Tonlar tam Hz katlarından oluşur.
+  - Gürültü dairesel filtreden geçer.
+  - Darbeler loop sınırında sarar.
+- Ayar referansı: `Assets/Sounds/Military Diesel Truck Turbo Whistle.mp3`. Kullanıcı isteğiyle bundan daha kalın (bas ağırlıklı motor ve egzoz) ve turbo daha sessiz, temiz bir ıslık.
+- Kapı ve vites tıslaması için `ProceduralAudio.AirHiss` kullanılır.
+
+### İnsan figürleri
+
+- Boy 1.75, figür ölçeği 0.85, kalça yüksekliği 0.85.
+- NPC'lerin eni 0.6 ölçekte; koltuğa sığmaları için.
+- Oyuncunun CharacterController ayarları:
+  - Yarıçap 0.22.
+  - Step 0.45, slope 60.
+  - Kamera y = 1.5.
+
+### İçecekler
+
+- Bardak ve kettle modelleri `ModelFit` ile ölçeklenir.
+- `Resources/DrinkProps` asset'i sahne kurulurken oluşturulur. Bu sayede sahneye bağlamadan yüklenebilir.
+
+### Core loop (2026-09-29, batch play-mode testiyle doğrulandı)
+
+- Seferler ardışık: her sefer bir öncekinin vardığı otogardan başlar. İlk sefer host başlayınca `TripManager` tarafından açılır.
+- Havuzlar: 12 yolcu (`NpcFollower`/`Passenger`, gizli bekler) ve 45 bagaj (`BaggagePickup`, her boy × renk 5 adet). Her sefer bunlardan seçer, bilet ve bagaj kodlarını çalışma anında üretir. Yolcu sayısı: 2 + host seviyesi (3–12).
+- Akış: otogarda bagajları otobüsün bagaj bölmesine yükle (sol tık) → yolcu biner → yol, mola → varışta bagajı bölmeden çıkar (R), sahibine ver (E) → rapor → host "Sonraki sefer".
+- Bagaj bölmeleri: modeldeki `BayVolume_A/B`. Yerleştirilmiş bagaj ağ üzerinde park edilir (yeraltı, donuk); her peer bölmede yerel bir kopya (`StowedBag`) gösterir. Bölme ızgarası yer durumu bu replike durumdan kurulur.
+- Kariyer: `CareerProgress` (PlayerPrefs; para, XP, seviye). Her seviye 1 yetenek puanı verir. `Skills` gerçek etkiler taşır (id'ler `srv_*`, `bag_*`, `road_*`). Sunucu kurallarında host'un yetenekleri geçerlidir.
+- Test yöntemi: geçici bir editör script'i play mode'a girip host başlatır, seferi kodla oynatır (`EditorApplication.EnterPlaymode`). Projede Enter Play Mode Options açık (domain reload yok), bu yüzden hook `Run` içinde de kaydedilmeli.
+
+### Durak ve yanaşma (2026-09-29, batch testiyle doğrulandı)
+
+- Durak modeli: `Assets/Models/stops/BusStop.glb`. Sahne kurulumu bunu `Assets/Prefabs/BusStop.prefab`'a çevirir: malzemeler `Assets/Materials/Stop`'a gider, katı parçalara BoxCollider eklenir. Model yoksa placeholder şekiller kullanılır.
+- Yanaşma otobüs merkezine göre değil, ön kapıya göre yapılır. `BusInterior.FrontDoorWorld` modelden ölçülür: merkezin 5.71 m önü, 1.28 m sağı, yer seviyesi. Bu nokta durağın `Point_BusDoor`'u ile hizalanır.
+  - Otogarda durak, `Point_BusDoor` ön kapıya denk gelecek şekilde konur.
+  - Yoldaki duraklar ön kapı hattının 250 m ilerisine ve 2.5 m sağına konur.
+- Varış şartı: ön kapı ile işaret arası yol boyunca ≤ 2 m, yanal ≤ 1.5 m; otobüs durmuş ve kapılar açık. Değilse ipucu anonsu yapılır, HUD mesafeyi gösterir. Yolda sarı bir çizgi kapı noktasını işaretler.
+- Yolcular otogarda `Point_Waiting_*` noktalarında bekler; tabela yazısı `Point_SignText`'e gelir.
+- Yolcular hâlâ orta kapıdan biner. Orta kapı, ön kapının 6.35 m gerisinde, peronun ucunda kalır.
+
+### İnsan figürü (2026-09-29, batch testiyle doğrulandı)
+
+- Model: `Assets/Models/people/Human.glb`. Parçalı yapıda: armature yok, parçalar pivot Empty'lerine bağlı.
+  - Boy 1.75 m, kalça pivotu 0.85 m (`Passenger.HipHeight`), diz 0.47 m, genişlik 0.46 m.
+  - Ölçek 1; model koltuğa zaten sığdığı için daraltma yok. Malzemeler `Assets/Materials/People`'a kopyalanır.
+- `PlayerSceneSetup.BuildHumanoid` hem oyuncu hem NPC figürünü kurar. Model yoksa eski kapsül figür kullanılır.
+- `HumanoidLimbAnimator`:
+  - Yürürken arkadaki bacağın dizi bükülür.
+  - Otururken kalça -90°, diz +90°, kollar 25° öne. Bacak kısaltma artık sadece dizsiz figürde var.
+- `HumanAppearance.Apply(seed, conductor)`: varyant parçaları açıp kapatır, ten, saç ve giysi renklerini MaterialPropertyBlock ile boyar.
+  - Çift seed kadın, tek seed erkek görünüş verir.
+  - Yolcu seed'i `Passenger.appearanceSeed` NetworkVariable'ında tutulur, her sefer yenilenir. İsim, görünüşe uygun listeden seçilir.
+  - Muavin: yelek ve kravat, seed `OwnerClientId`'den türetilir.
+- NPC'ler engele takılınca (0.6 sn'de 0.25 m'den az ilerleme) 0.8 sn yana adım atar (`NpcFollower.AvoidObstacles`). Duraktaki saksılar yürüme yolunu kesiyordu.
+- Oturuşta ayaklar zeminden 0.18 m yukarıda kalıyor: koltuk minderi zeminden 0.61 m yüksek, baldır 0.47 m.
+
+### Yol ve yol kenarı (2026-09-29, batch testiyle doğrulandı)
+
+- `RoadGenerator` artık bir NetworkBehaviour. Yolu sunucu kurar: 8 m aralıklı düğümler, 600 m ileri, 150 m geri, en fazla 1.5°/düğüm hafif rastgele kıvrım.
+  - Düğümler `NetworkList` ile tüm peer'lara dağıtılır; her peer aynı yolu ve aynı dekorları kurar (dekor yerleşimi düğüm indeksinin hash'iyle belirlenir).
+  - Otobüs yolu takip etmek zorunda. Yoldan 60 m uzaklaşırsa yol otobüsün altından yeniden kurulur.
+- Yol 12 m genişliğinde, trafik sağdan. Otobüs sağ şeritte, merkez çizgisinden yaklaşık 4.5 m sağda.
+  - Her sefer başında yol, otobüsün sağ yanı kaldırıma 0.2 m kalacak şekilde otobüsün altından yeniden kurulur.
+  - Yolun iki yanında 120 m çim şerit var, yere collider'lı.
+  - Kenar çizgisi ve kesikli orta çizgi mesh olarak üretilir.
+- Dekorlar: `Assets/Models/environment/RoadsideProps.glb` → `Assets/Prefabs/RoadsideProps.prefab` (malzemeler `Assets/Materials/Environment`). Dekorların collider'ı yok.
+  - Düzen: 200 m'lik bloklar halinde bariyer ya da kenar direği, ara sıra lamba; tarlada ağaç, çalı ve kaya.
+  - Her km'de kilometre taşı. Düğüm indeksi 150'ye bölümünden 75 kalan düğümlerde varış şehri ve kalan km'yi gösteren yön tabelası; sadece sürüş fazlarında kurulur.
+  - Durak konunca çevresindeki yol parçaları yeniden kurulur ve durağın 25 m çevresinde sağ taraf boş kalır.
+- Duraklar ve radar yolun sağ kenarına yerleşir (`RoadGenerator.SampleAhead`). Radar tabelası `Prop_SpeedSign`.
+- Hata düzeltmesi: mola tesisi varışta kayboluyordu (`Arrive` durak kaydını siliyordu). Artık durak kalkışta (`Depart`) siliniyor.
+
+### Mola tesisi modeli ve yoldan düşme (2026-09-29, batch testiyle doğrulandı)
+
+- Mola tesisi: `Assets/Models/stops/RestStop.glb` → `Assets/Prefabs/RestStop.prefab`. `TripManager.restStopModel` alanına bağlı.
+  - Aynı `Point_BusDoor` kuralı geçerli.
+  - Molada yolcular `Point_Stroll_*` noktalarına dağılır (1 m saçılmayla).
+  - "MOLA TESİSİ" yazısı pylon'a (`Point_SignText`, +X'e bakar) ve cepheye (`Point_FacadeText`) yazılır.
+  - Collider: Platform, Plaza ve Pylon tek kutu; Building ve WC mesh parçası başına kutu (saçak altı açık kalsın diye). Çay bahçesi ve banklar collider'sız.
+  - Tesisin çevresinde 35 m yarıçapta, yoldan 38 m içeriye kadar dekor konmaz.
+- Yoldan düşme:
+  - Eski yol 12 m'ydi ve zemin düzlemi dışında boşluk vardı.
+  - Yeni yolda parça collider'ları komşularına 5 m taşıyor; kıvrımlarda çim kenarında açılan kama boşlukları kapandı.
+  - Güvenlik ağı: simüle eden peer'da otobüs y < -3 olursa yolun en yakın noktasına, sağ şeride geri konur (`RoadGenerator.RecoverIfFallen`).
+  - Test: 120 km/h'de 25 sn sağa sola manevra, düşme yok.
+
+### Yol modülleri (2026-09-29, batch testiyle doğrulandı)
+
+- Model: `Assets/Models/environment/RoadModules.glb` → `Assets/Prefabs/RoadModules.prefab`. Mesh'ler `Assets/Prefabs/RoadModuleMeshes/`'e okunabilir kopya olarak kaydedilir, çünkü vertex'ler çalışma anında okunuyor.
+- Modüller 8 m uzunluğunda. Modül uzayında yol boyu -X, sağ taraf +Z.
+- `RoadGenerator.AddModule` vertex'leri iki düğüm arasında büker: t = -x/8 ile düğümler arası lerp, yanal ofset sağ vektörlerin lerp'i boyunca; yükseklik +0.02 m.
+- glTFast bir modülü malzeme başına ayrı alt objelere böler. `ReadModule` hepsini tek mesh'te birleştirir; her malzeme ayrı submesh olur.
+- Seçim:
+  - Durak önünde (bus stop ±9 m, mola ±17 m) `Road_BusStop`.
+  - 200 m'lik blokların %25'i `Road_NoPassing`.
+  - Parçaların %12'si `Road_Patched`, gerisi `Road_Straight`.
+- Collider'lar değişmedi: kodla üretilen düz kutular. Kodla üretilen yol mesh'leri `Road:` önekiyle adlandırılır ve parça silinince onlar da silinir.
+
+## Denenip başarısız olanlar ve düzeltmeleri
+
+| Sorun | Sebep / Düzeltme |
+|---|---|
+| `Text.richText` derlenmedi | Doğru property `supportRichText`. |
+| Koltuklar yanlış yere geldi | Kullanıcı node isimlerini değiştirmiş veya birleştirmişti. İsim + konum tespitine ve koridordan bölmeye geçildi. |
+| Otobüs pembe görünüyor | Sahne eskiydi ve materyaller dışarıdaydı. Sahne yeniden kuruldu, materyaller projeye alındı (`Assets/Materials/Bus`). |
+| Oyuncu koridora sığmıyor | CC ve figür küçültüldü. |
+| Merdiven çıkılamıyor | Görünmez rampalar eklendi; slope 60, step 0.45. |
+| NPC'ler otobüsün etrafından dolaşıyor veya gövdeye giriyor | `BusInterior.RouteAround` eklendi (görünürlük grafı + Liang–Barsky). |
+| Otomatik vites kalkışta küçük vitese atıyor | Otomatik mod başlangıç vitesinin altına inmiyor. |
+| Motor loop'unda tık sesi | Darbeler yarım aralık kaydırıldı, 1 ms attack eklendi. |
+| TripManager derlenmedi | `unchecked` C# anahtar kelimesi. Değişken adı `uncheckedTickets` yapıldı. |
+| Kapı açıkken de geçilemiyor | DoorPanel collider'ı iki kez ekleniyordu; genel döngüden çıkarıldı. |
+| Yeni modelde `Body.001` sıfır kalınlıkta, geçişi kapatan collider oluyordu | Artık kapı kanadı olarak işleniyor. |
+
+## Mevcut durum
+
+### Commit'lenmiş ve batch testte doğrulanmış (`a1c9147`)
+
+- Yolculuk döngüsü: `TripManager` / `TripHud`.
+- İçinde yürünebilen otobüs.
+- 12 vitesli şanzıman ve motor sesi.
+- Kapı interlock'u. Kapı kapalıyken geçilemiyor, açıkken geçilebiliyor.
+- Her yolcuya farklı bilet koltuğu atanıyor.
+
+### Yazılmış ama henüz derlenip test edilmemiş
+
+Unity açıktı, o yüzden derlenemedi.
+
+- `Assets/Scripts/ModelFit.cs` (yeni): modeli verilen yüksekliğe sığdırır, collider'larını siler.
+- `Assets/Scripts/Refreshments/DrinkProps.cs`, `DrinkVisual.cs` (yeni): bardak (sıvı diski doluluğa göre iner/çıkar) ve kolonya şişesi.
+- `ProceduralAudio.AirHiss` (yeni).
+- `BusInterior.cs`: kayar kapı animasyonu (önce dışarı, sonra yana) ve kapı tıslaması (`ApplyDoors`, `PrepareDoors`, `PoseDoors`).
+- `PlayerSceneSetup.cs`:
+  - `DoorLeafFor` ile modelden kapı kanadı tespiti.
+  - `CreateDispenser`: tezgâh, kettle modeli, bardaklar, sürahi ve şişeler.
+  - `SetupDrinkProps`.
+- `PlayerController.cs`: eldeki içecek `DrinkVisual` ile yeniden kuruluyor. Doluluk `UpdateCupVisual` ile gösteriliyor.
+- `HumanoidLimbAnimator.cs`: oturma ve kalkma 0.45 saniyede yumuşak geçiyor; kol sallanması da yumuşatıldı.
+
+### Yeni otobüs modeline uyarlama (derlendi, sahnede test edilmedi)
+
+- `PlayerSceneSetup.cs` yeni modele göre yeniden yazıldı (yukarıya bakın). Unity açık olduğu için batch'te çalıştırılamadı; editör script'leri Unity DLL'lerine karşı ayrı derlendi, hata yok.
+- Kurulum sonrası konsolda `[BusInterior] 32 seats ... 2 doors ... galley found` satırını kontrol et.
+
+## Sıradaki adımlar
+
+Kullanıcının son isteği: "kalanları da yap".
+
+1. ~~Kafaya göz~~ — İnsan modeli geldi, artık gerekmiyor.
+2. **Passenger.cs**:
+   - Koltuğa yumuşak yerleşme: koltuk değişince başlangıç pozunu kaydet, LateUpdate'te ~0.6 saniyede koltuk pozuna blend et.
+   - Baş takibi: oturan yolcu 3.5 m içindeki muavine başını çevirsin (±70° sınır).
+   - İkram edilince:
+     - `ServedClientRpc(drink)` ile bardağı `DrinkVisual.Create` kullanarak ele al (local ~(0.12, 1.15, 0.28)).
+     - ~5 saniyede bir yudum alsın.
+     - Bardak ~20 saniye sonra kalksın (kolonyada ~3 saniye).
+3. **Kapı kuyruğu** — `BusInterior`, sunucu tarafı:
+   - `JoinDoorQueue` / `LeaveDoorQueue`.
+   - `QueueSlotWorld(i) = DoorOutsideWorld + DoorSideWorld * 0.9 * i`.
+   - `TryEnter()`: `entryFreeAt = now + 1.6 s`.
+   - `NpcFollower`: 7 m içinde kuyruğa girsin, sadece sıradaki ilk kişi binsin. `MarkLeftBehind` kuyruktan çıkarsın.
+4. **Aralıklı iniş** — `TripManager`:
+   - `BeginRestStop` / `BeginLeaving` çağrılmadan önce follower'ları koltuğun kapıya uzaklığına göre sırala.
+   - Her birine i × 1.4 s gecikme ver.
+   - `NpcFollower`, Seated durumundayken bekleyen iniş zamanını kontrol etsin.
+5. **PlayerController**:
+   - Yatay ivme yumuşatması: hızlanma ~25 m/s², yavaşlama ~30 m/s². Adım dökülme eşiğini buna göre gözden geçir.
+   - FPS'te hafif head bob.
+   - `ApplyCameraMode` / `EnterVehicle` içinde kamera snap yerine hedef konum ve rotasyona lerp.
+6. **Derleme ve sahne**:
+   - Unity kapalıysa (son kontrolde kapalıydı) batch modda derle ve `SetupPlayer` çalıştır.
+   - Log'da `error CS` ara.
+   - Yeni modelde doğrula:
+     - Kapı kanadı tespiti.
+     - Sağ taraftaki yolcu kapısı.
+     - Kapıdan geçiş (açık ve kapalı).
+     - Tezgâhlar.
+7. Geçici probe'u sil, `graphify update .` çalıştır, kullanıcıya Türkçe rapor ver.
+8. Commit yalnızca "commit and push" gelirse. Yukarıdaki hariç tutulacak dosyalara dikkat et.
+
+## Faydalı referanslar
+
+- Batch probe ile ölçülen geometri (eski model):
+  - Zemin y = 1.9, yer ≈ -0.07.
+  - Koridor z ≈ -18.30.
+  - 32 koltuk.
+- Ses analizi için Python venv (soundfile kurulu): `C:/Users/arda0/AppData/Local/Temp/claude/c--Users-arda0-OneDrive-Masa-st--Muavin-Sim/ec9eb539-baca-41c2-9b32-2ff39dc9e435/scratchpad/venv`.
+  - Oturuma özel bir klasör, silinmiş olabilir.
+- Önceki konuşmanın tam dökümü: `C:\Users\arda0\.claude\projects\c--Users-arda0-OneDrive-Masa-st--Muavin-Sim\ec9eb539-baca-41c2-9b32-2ff39dc9e435.jsonl`

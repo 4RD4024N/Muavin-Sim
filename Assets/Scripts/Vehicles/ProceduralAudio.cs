@@ -53,6 +53,22 @@ public static class ProceduralAudio
         return noise;
     }
 
+    // A burst of compressed air (gear shifter, door valves): bright noise with a quick attack
+    // and an exponential tail, faded to silence at the very end.
+    public static AudioClip AirHiss(string name, float seconds, float decaySeconds, float lowHz, float highHz, int seed)
+    {
+        int length = Mathf.RoundToInt(seconds * SampleRate);
+        float[] samples = BandNoise(length, lowHz, highHz, new System.Random(seed));
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / SampleRate;
+            float attack = Mathf.Clamp01(t / 0.01f);
+            float release = Mathf.Clamp01((seconds - t) / 0.05f);
+            samples[i] *= attack * Mathf.Exp(-t / decaySeconds) * release;
+        }
+        return ToClip(name, samples, 0.9f);
+    }
+
     public static AudioClip ToClip(string name, float[] samples, float peakLevel)
     {
         float mean = 0f;

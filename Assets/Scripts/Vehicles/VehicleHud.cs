@@ -1,8 +1,9 @@
 using UnityEngine;
 using UnityEngine.UI;
 
-// Bottom-right dashboard while the local player drives: speed, engine rpm (with a bar that
-// turns red toward the governor) and the gear. Builds itself at startup, like SatisfactionHud.
+// Bottom-right dashboard while the local player drives: speed (red over the limit), engine
+// rpm (with a bar that turns red toward the governor), the gear, the speed limit and cruise
+// control. Builds itself at startup, like SatisfactionHud.
 public class VehicleHud : MonoBehaviour
 {
     private GameObject panel;
@@ -36,15 +37,15 @@ public class VehicleHud : MonoBehaviour
         RectTransform panelRect = (RectTransform)panel.transform;
         panelRect.anchorMin = panelRect.anchorMax = panelRect.pivot = new Vector2(1f, 0f);
         panelRect.anchoredPosition = new Vector2(-30f, 30f);
-        panelRect.sizeDelta = new Vector2(320f, 170f);
+        panelRect.sizeDelta = new Vector2(340f, 200f);
         Image panelImage = panel.GetComponent<Image>();
         panelImage.color = new Color(0f, 0f, 0f, 0.55f);
         panelImage.raycastTarget = false;
 
         speedText = CreateText(panelRect, font, 64, TextAnchor.UpperRight, new Vector2(-20f, -10f), new Vector2(280f, 70f));
-        detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(280f, 40f));
-        Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(320f, 24f));
-        hint.text = "Shift/Ctrl: vites   M: otomatik   Space: el freni   F: kapı";
+        detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(300f, 70f));
+        Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(520f, 24f));
+        hint.text = "Shift/Ctrl: vites   M: otomatik   Space: el freni   F: kapı   C: hız sabitleyici   H: yardım";
         hint.color = new Color(1f, 1f, 1f, 0.7f);
 
         handbrakeText = CreateText(panelRect, font, 22, TextAnchor.LowerRight, new Vector2(0f, 56f), new Vector2(520f, 30f));
@@ -115,7 +116,9 @@ public class VehicleHud : MonoBehaviour
             panel.SetActive(true);
 
         float kmh = Mathf.Abs(vehicle.ForwardSpeed) * 3.6f;
-        speedText.text = $"{kmh:0}<size=28> km/h</size>";
+        float limit = TripManager.SpeedLimitKmh;
+        string speedColor = kmh > limit + 5f ? "#F25A4B" : kmh > limit ? "#F2D24B" : "#FFFFFF";
+        speedText.text = $"<color={speedColor}>{kmh:0}</color><size=28> km/h</size>";
 
         // Warnings row: handbrake, open doors (the interlock holds the bus), and the load.
         string warnings = "";
@@ -128,7 +131,12 @@ public class VehicleHud : MonoBehaviour
 
         float rpm = vehicle.EngineRpm;
         string gear = vehicle.GearLabel == "R" ? "R" : $"{vehicle.GearModeLabel} {vehicle.GearLabel}";
-        detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>";
+        string limitLine = $"Sınır <b>{limit:0}</b>";
+        if (TripManager.Instance != null && TripManager.Instance.RadarAhead)
+            limitLine = $"<color=#F2D24B>RADAR</color>   " + limitLine;
+        if (vehicle.CruiseSpeed > 0f)
+            limitLine = $"<color=#7CC8FF>Sabit {vehicle.CruiseSpeed * 3.6f:0}</color>   " + limitLine;
+        detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>\n<size=20>{limitLine}</size>";
 
         float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));
         rpmFill.anchorMax = new Vector2(fraction, 1f);

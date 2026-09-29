@@ -20,15 +20,35 @@ public class BusInterior : MonoBehaviour
     // Where passengers line up outside the door (on the ground), then the walk in: bottom
     // of the stairs, top of the stairs, into the aisle. Seats are reached along the aisle.
     [SerializeField] private Vector3 doorOutside;
+    // The front door on the body's side at ground level - lined up with a stop's Point_BusDoor
+    // when pulling in (TripManager).
+    [SerializeField] private Vector3 frontDoorOutside = new Vector3(-5.7f, 0f, 1.3f);
     [SerializeField] private Vector3[] doorToAisle;
     [SerializeField] private float aisleZ;
     // The hull's floor plan, for walking around the bus to the door instead of into it.
     [SerializeField] private Rect footprint;
 
     [Header("Doors")]
-    // Placeholder door leaves filling the door openings; hidden (and walk-through) while
-    // the doors are open. Vehicle drives this from its replicated door state.
+    // Door leaves (the model's own where it has one, placeholders otherwise), each carrying
+    // its collider. Opening swings them out a little and slides them along the body, with a
+    // hiss of air; Vehicle drives this from its replicated door state.
     [SerializeField] private GameObject[] doorPanels;
+    [SerializeField] private float doorSeconds = 0.9f;
+    // Luggage bay doors: hinged at the top, they swing out and up with the passenger doors so
+    // bags can go in and out.
+    [SerializeField] private GameObject[] bayDoors;
+    [SerializeField] private float bayDoorOpenAngle = 75f;
+
+    private Vector3[] doorClosedLocal;
+    private Vector3[] doorOutLocal;   // step out from the body
+    private Vector3[] doorSlideLocal; // then along it
+    private AudioSource[] doorSounds;
+    private Vector3[] bayClosedPosition;
+    private Quaternion[] bayClosedRotation;
+    private Vector3[] bayHinge;   // top outer edge, in bus space
+    private float[] baySwingSign; // which way is out and up
+    private float doorAmount = -1f;   // 0 closed .. 1 open; -1 before the first state arrives
+    private bool doorTargetOpen;
 
     // Server-only bookkeeping: which seat indices are taken.
     private bool[] occupied;
@@ -59,12 +79,125 @@ public class BusInterior : MonoBehaviour
 
     public void ApplyDoors(bool open)
     {
-        if (doorPanels == null)
+        if ((doorPanels == null || doorPanels.Length == 0) && (bayDoors == null || bayDoors.Length == 0))
             return;
-        foreach (GameObject panel in doorPanels)
+        PrepareDoors();
+
+        bool first = doorAmount < 0f;
+        doorTargetOpen = open;
+        if (first)
         {
-            if (panel != null)
-                panel.SetActive(!open);
+            doorAmount = open ? 1f : 0f; // the state we joined in: no animation, no sound
+            PoseDoors();
+            return;
+        }
+
+        foreach (AudioSource sound in doorSounds)
+        {
+            if (sound == null)
+                continue;
+            sound.pitch = open ? 1f : 0.9f;
+            sound.Play();
+        }
+    }
+
+    private void PrepareDoors()
+    {
+        if (doorClosedLocal != null)
+            return;
+
+        PrepareBayDoors();
+        doorPanels ??= new GameObject[0];
+        int count = doorPanels.Length;
+        doorClosedLocal = new Vector3[count];
+        doorOutLocal = new Vector3[count];
+        doorSlideLocal = new Vector3[count];
+        doorSounds = new AudioSource[count];
+        AudioClip hiss = ProceduralAudio.AirHiss("DoorHiss", 0.9f, 0.25f, 600f, 6000f, 1357);
+        float scale = Mathf.Max(0.0001f, Mathf.Abs(transform.lossyScale.x));
+
+        for (int i = 0; i < count; i++)
+        {
+            GameObject panel = doorPanels[i];
+            if (panel == null)
+                continue;
+            Transform leaf = panel.transform;
+            doorClosedLocal[i] = leaf.localPosition;
+
+            // Width along the bus, in this (bus) space.
+            Renderer renderer = panel.GetComponentInChildren<Renderer>();
+            Collider collider = panel.GetComponentInChildren<Collider>();
+            Bounds world = renderer != null ? renderer.bounds : collider != null ? collider.bounds : new Bounds(leaf.position, Vector3.one);
+            Vector3 localSize = transform.InverseTransformVector(world.size);
+            float width = Mathf.Abs(localSize.x);
+
+            float outward = Mathf.Sign(transform.InverseTransformPoint(world.center).z - cabinVolume.center.z);
+            doorOutLocal[i] = new Vector3(0f, 0f, outward * 0.12f / scale);
+            doorSlideLocal[i] = new Vector3(width * 0.95f, 0f, 0f);
+
+            AudioSource sound = ProceduralAudio.AddLoopSource(panel, hiss, 2f, 40f);
+            sound.loop = false;
+            sound.volume = 0.5f;
+            doorSounds[i] = sound;
+        }
+    }
+
+    private void Update()
+    {
+        if (doorAmount < 0f || doorClosedLocal == null)
+            return;
+        float target = doorTargetOpen ? 1f : 0f;
+        if (Mathf.Approximately(doorAmount, target))
+            return;
+        doorAmount = Mathf.MoveTowards(doorAmount, target, Time.deltaTime / Mathf.Max(0.05f, doorSeconds));
+        PoseDoors();
+    }
+
+    private void PrepareBayDoors()
+    {
+        int count = bayDoors != null ? bayDoors.Length : 0;
+        bayClosedPosition = new Vector3[count];
+        bayClosedRotation = new Quaternion[count];
+        bayHinge = new Vector3[count];
+        baySwingSign = new float[count];
+        for (int i = 0; i < count; i++)
+        {
+            GameObject door = bayDoors[i];
+            if (door == null)
+                continue;
+            bayClosedPosition[i] = door.transform.localPosition;
+            bayClosedRotation[i] = door.transform.localRotation;
+            Renderer renderer = door.GetComponentInChildren<Renderer>();
+            Bounds world = renderer != null ? renderer.bounds : new Bounds(door.transform.position, Vector3.one);
+            Vector3 center = transform.InverseTransformPoint(world.center);
+            Vector3 size = transform.InverseTransformVector(world.size);
+            float side = Mathf.Sign(center.z - cabinVolume.center.z);
+            bayHinge[i] = new Vector3(center.x, center.y + Mathf.Abs(size.y) * 0.5f, center.z);
+            // Rotating about +X swings the bottom edge toward -Z, so the +Z side turns the other way.
+            baySwingSign[i] = -side;
+        }
+    }
+
+    // Plug-door motion: out from the body first, then sliding along it.
+    private void PoseDoors()
+    {
+        float outAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(doorAmount / 0.3f));
+        float slideAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((doorAmount - 0.3f) / 0.7f));
+        for (int i = 0; i < doorPanels.Length; i++)
+        {
+            if (doorPanels[i] == null)
+                continue;
+            doorPanels[i].transform.localPosition = doorClosedLocal[i] + doorOutLocal[i] * outAmount + doorSlideLocal[i] * slideAmount;
+        }
+
+        float swing = Mathf.SmoothStep(0f, 1f, doorAmount) * bayDoorOpenAngle;
+        for (int i = 0; i < (bayDoors != null ? bayDoors.Length : 0); i++)
+        {
+            if (bayDoors[i] == null)
+                continue;
+            Quaternion turn = Quaternion.AngleAxis(swing * baySwingSign[i], Vector3.right);
+            bayDoors[i].transform.localPosition = bayHinge[i] + turn * (bayClosedPosition[i] - bayHinge[i]);
+            bayDoors[i].transform.localRotation = turn * bayClosedRotation[i];
         }
     }
 
@@ -156,7 +289,11 @@ public class BusInterior : MonoBehaviour
         return -1;
     }
 
+    // Server: every seat free again for a new trip.
+    public void ResetSeats() => occupied = null;
+
     public Vector3 DoorOutsideWorld => transform.TransformPoint(doorOutside);
+    public Vector3 FrontDoorWorld => transform.TransformPoint(frontDoorOutside);
 
     // Walk from the door to a seat, in local space (the bus may move while they walk):
     // up the stairs, along the aisle, then sideways into the seat.

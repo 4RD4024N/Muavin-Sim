@@ -65,7 +65,7 @@ public class TicketMenu : MonoBehaviour
             return;
 
         if (titleText != null)
-            titleText.text = $"{shownHolder.PassengerName} - Uçak Bileti";
+            titleText.text = $"{shownHolder.PassengerName} - Otobüs Bileti";
 
         if (bodyText != null)
             bodyText.text = FormatPassengerLine(shownHolder.GetComponent<Passenger>()) + FormatTicketBody(shownHolder.Ticket);
@@ -141,11 +141,20 @@ public class TicketMenu : MonoBehaviour
         {
             string sizeName = SizeDisplayName(ticket.GetSize(i));
             string colorName = ColorDisplayName(ticket.GetColorIndex(i));
-            string status = ticket.GetDelivered(i) ? "Teslim edildi" : "Bekleniyor";
+            string status = BagStatus(ticket.GetDelivered(i));
             lines.AppendLine($"{i + 1}. Bavul: {colorName}, {sizeName} boy - Kod: {ticket.GetCode(i)} ({status})");
         }
 
         return lines.ToString();
+    }
+
+    // "Delivered" means loaded into the bay on the way out, handed back at the destination.
+    private static string BagStatus(bool delivered)
+    {
+        bool unloading = TripManager.Instance != null && TripManager.Instance.CurrentPhase >= TripManager.Phase.Arrived;
+        if (unloading)
+            return delivered ? "<color=#7CE07C>Teslim edildi</color>" : "<color=#F2D24B>Bölmede - teslim bekliyor</color>";
+        return delivered ? "<color=#7CE07C>Bagaj bölmesinde</color>" : "<color=#F2D24B>Yüklenmedi</color>";
     }
 
     private static string SizeDisplayName(BaggageSizeCategory size) => size switch
