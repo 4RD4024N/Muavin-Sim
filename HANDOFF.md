@@ -76,7 +76,13 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
 
 ### Ses
 
-- Bütün sesler prosedürel ve seamless loop'tur:
+- Motor rölantisi ve turbo ıslığı gerçek kayıttan: `Assets/Sounds/Neoplan V8 Mercedes OM 442 LA Sound.mp3`.
+  - Kayıtta konuşma var: yaklaşık 3.2–5.3, 12–13.4, 21.3–26, 31.5–32.3, 44.8–46.3 sn ve 51.2 sn sonrası. Bu bölgeler kullanılmaz.
+  - `Resources/Audio/EngineIdle_V8.wav`: 35–39 sn aralığındaki bas ağırlıklı rölantiden (~670 rpm) seamless loop.
+  - `Resources/Audio/TurboWhistle.wav`: 16–21 sn aralığındaki gaz sonrası ıslıktan (~1.7–2.5 kHz); sabit 2.8 kHz'e taşındı.
+  - Kayıttan gelen rölanti 950–1500 rpm arasında prosedürel loop'a crossfade olur. Prosedürel loop da artık V8.
+  - Kullanıcı isteği: kalın, derinden gelen ses; tizler maskeli. Rölanti WAV'ı +7 dB bas (<180 Hz), 1.8 kHz üstü yumuşak raf filtresiyle ~-10 dB. Oyunda Q 0.7'lik low-pass gazla 900 Hz'den 3.2 kHz'e açılır. Turbo 2.6 kHz low-pass arkasında ve daha kısık; `recordedIdleRpm` 720 (kayıt biraz daha pes çalar).
+- Diğer sesler prosedürel ve seamless loop'tur:
   - Tonlar tam Hz katlarından oluşur.
   - Gürültü dairesel filtreden geçer.
   - Darbeler loop sınırında sarar.
@@ -131,6 +137,32 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
   - Muavin: yelek ve kravat, seed `OwnerClientId`'den türetilir.
 - NPC'ler engele takılınca (0.6 sn'de 0.25 m'den az ilerleme) 0.8 sn yana adım atar (`NpcFollower.AvoidObstacles`). Duraktaki saksılar yürüme yolunu kesiyordu.
 - Oturuşta ayaklar zeminden 0.18 m yukarıda kalıyor: koltuk minderi zeminden 0.61 m yüksek, baldır 0.47 m.
+
+### Sabit rota: Ankara – Kırıkkale (2026-09-29, batch kurulum + collider probe ile doğrulandı, oyunda sürülmedi)
+
+- Yol üretimi tamamen kapalı: `RoadGenerator.generateRoad = false`, RoadModules prefab'ı artık kurulmuyor (kod duruyor). Rota okunamazsa otobüsün yolu olmaz, `[Route]` hatası loglanır; üretime geri dönülmez.
+- Batch kurulum logu: `[Route] 9327 points, 74,5 km, carriageway 12,0 m, 10 colliders, bus at (-15.94, 0.41, 36.85)`. Probe: km 1/10/30/50/70/74.4'te aşağı ışın Road_Asphalt'a çarpıyor, yükseklik merkez çizgisiyle aynı.
+
+- Kullanıcı isteği: yol üretimi askıda. Yerine `Assets/Models/environment/AnkaraKirikkale_Road.glb` kullanılır.
+  - Rota 74.4 km. Mareşal Fevzi Çakmak Cd. (km 0, orijin) → Kırıkkale 736. Sokak.
+  - Yaklaşık 26 bin node: bölünmüş yol, binalar, benzinlikler, duraklar, ağaçlar, km taşları ve navigasyon işaretleri (`00.35km_roundabout_...`).
+- Enine kesit (Road_Asphalt merkezine göre, sağ +):
+  - Bizim yön 12 m (±6).
+  - Sağ banket 6–8.5, sağ bariyer 9.3.
+  - Orta refüj -8…-12, beton bariyer -10.
+  - Karşı yön -14…-26.
+  - Zemin ±100 m.
+- `PlayerSceneSetup.SetupFixedRoute`:
+  - Modeli prefab instance olarak `Route_AnkaraKirikkale` adıyla koyar.
+  - Yol, banket, refüj, bariyer ve zemin parçalarına MeshCollider ekler. Kenar bariyerleri görseldir, çünkü duraklar sağ banketin üstüne kurulur.
+  - Road_Asphalt vertex'lerinden merkez çizgisini çıkarır: kesit başına kenar çifti, tekrarlar atılır.
+  - Otobüsü km 0.04'te sağ şeride koyar. 250 m'lik zemin düzlemi silinir.
+- `RoadGenerator` sabit rota modu (`fixedRoute` doluysa):
+  - Üretim ve inşa kapalıdır.
+  - `ProgressAlong`, `SampleAhead` ve `RecoverIfFallen` rotadan yanıtlar. Arama son noktanın ±150 düğüm çevresinde yapılır, yükseklik farkı cezalıdır (üst geçitler için).
+  - `ServerResetUnderBus` otobüsü bulunduğu yerde şeride hizalar. Rotadan uzaksa ya da sona 4 km'den az kaldıysa başa alır.
+  - Düşme eşiği: yolun 8 m altı.
+- Bilinen risk: orijinden 58 km'ye kadar gidilir. Float hassasiyeti ~4 mm'ye düşer; titreme olursa floating origin gerekir.
 
 ### Yol ve yol kenarı (2026-09-29, batch testiyle doğrulandı)
 

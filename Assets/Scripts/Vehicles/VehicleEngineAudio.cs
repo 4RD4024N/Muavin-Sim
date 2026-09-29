@@ -1,17 +1,19 @@
 using UnityEngine;
 
-// Diesel engine sound, synthesized at startup (no audio asset needed) as one seamless loop
-// "recorded" at recordedRpm, then pitched by the engine rpm and opened up by the throttle.
+// Diesel engine sound: a real V8 idle at low revs, crossfading into a synthesized loop as
+// the rpm climbs, both pitched by the engine rpm and opened up by the throttle.
 //
-// The loop is a six-cylinder four-stroke: firing pulses (a low thump plus a short diesel
-// clatter), a low rumble at the crank/firing orders, and exhaust noise pulsing with the
-// firings. Every component repeats exactly within the loop - frequencies are whole
-// multiples of 1/loopLength, pulses wrap around the end, noise is filtered circularly - so
-// the loop point is inaudible.
+// The recorded clips (Resources/Audio) are cut from Assets/Sounds/Neoplan V8 Mercedes OM 442
+// LA Sound.mp3, away from the people talking in it: EngineIdle_V8 is a seamless loop of the
+// bass-heavy idle (~670 rpm, 35-39 s), TurboWhistle the turbo's own whistle (after the
+// throttle blips at 16-21 s) moved to a steady 2.8 kHz with its wobble and 2nd harmonic kept.
+// Without them the engine and whistle are fully synthesized.
 //
-// Started from Assets/Sounds/Military Diesel Truck Turbo Whistle.mp3 (octave-band spectra),
-// then made deeper: the firing fundamental and low engine orders carry a heavy bass, and the
-// turbo is a quieter, cleaner whistle (~1.45 kHz at idle, ~5 kHz spooled up) above it.
+// The synthesized loop is a V8 four-stroke like the recording, "recorded" at recordedRpm:
+// firing pulses (a low thump plus a short diesel clatter), a heavy rumble at the crank and
+// firing orders, and exhaust noise pulsing with the firings. Every component repeats exactly
+// within the loop - frequencies are whole multiples of 1/loopLength, pulses wrap around the
+// end, noise is filtered circularly - so the loop point is inaudible.
 [RequireComponent(typeof(AudioSource))]
 [RequireComponent(typeof(AudioLowPassFilter))]
 public class VehicleEngineAudio : MonoBehaviour
@@ -20,15 +22,28 @@ public class VehicleEngineAudio : MonoBehaviour
     [SerializeField] private float recordedRpm = 1200f;
     [SerializeField] private float loopSeconds = 2f;
     [SerializeField] private float volume = 0.8f;
-    // Volume and brightness off-throttle (x) vs full throttle (y).
+    // Volume and brightness off-throttle (x) vs full throttle (y): a gentle high cut that
+    // opens up a little with the throttle, so the engine sounds deep and a bit distant.
     [SerializeField] private Vector2 loadVolume = new Vector2(0.55f, 1f);
-    [SerializeField] private Vector2 loadCutoffHz = new Vector2(2200f, 9000f);
+    [SerializeField] private Vector2 loadCutoffHz = new Vector2(900f, 3200f);
+    // Low resonance: a soft roll-off with no bump at the cutoff.
+    [SerializeField] private float cutoffResonanceQ = 0.7f;
+
+    [Header("Recorded engine")]
+    // The recorded idle plays alone up to recordedFadeRpm.x and hands over to the synthesized
+    // loop by recordedFadeRpm.y (pitched much further it would sound sped up). The clip idles
+    // at ~670 rpm; a higher recordedIdleRpm plays it lower, for a deeper engine.
+    [SerializeField] private float recordedIdleRpm = 720f;
+    [SerializeField] private float recordedVolume = 0.9f;
+    [SerializeField] private Vector2 recordedFadeRpm = new Vector2(950f, 1500f);
 
     [Header("Turbo whistle")]
     // A whistle from the engine bay: faint at idle (~1.45 kHz), climbing to ~5 kHz and getting
     // louder as it spools up with rpm and load, lagging behind the engine like a real turbo.
-    // It pulses slightly with the firings (turboPulseDepth).
-    [SerializeField] private float turboVolume = 0.24f;
+    // It pulses slightly with the firings (turboPulseDepth), and is masked by a high cut so it
+    // sits behind the engine rather than on top of it.
+    [SerializeField] private float turboVolume = 0.12f;
+    [SerializeField] private float turboCutoffHz = 2600f;
     [SerializeField, Range(0f, 1f)] private float turboIdleLevel = 0.45f;
     [SerializeField] private Vector2 turboPitch = new Vector2(0.52f, 1.78f);
     [SerializeField, Range(0f, 1f)] private float turboPulseDepth = 0.12f;
@@ -38,20 +53,30 @@ public class VehicleEngineAudio : MonoBehaviour
     [Header("Exhaust")]
     // Deep exhaust note under the engine: a low boom and puff of air on every firing, a bit
     // louder under load. Same timing and pitch as the engine loop.
-    [SerializeField] private float exhaustVolume = 0.3f;
+    [SerializeField] private float exhaustVolume = 0.4f;
     [SerializeField] private Vector2 exhaustLoad = new Vector2(0.6f, 1f);
+    // Muffled: a soft high cut, opening up a little with the throttle.
+    [SerializeField] private Vector2 exhaustCutoffHz = new Vector2(380f, 700f);
 
     [Header("Gear shift hiss")]
     // The short air hiss of the automated gearbox's pneumatic shifter on every gear change.
-    [SerializeField] private float shiftHissVolume = 0.35f;
+    [SerializeField] private float shiftHissVolume = 0.22f;
 
     private const int SampleRate = ProceduralAudio.SampleRate;
-    private const int Cylinders = 6;
+    private const int Cylinders = 8;
+    private const string RecordedIdlePath = "Audio/EngineIdle_V8";
+    private const string RecordedTurboPath = "Audio/TurboWhistle";
+
+    // Small fixed differences between cylinders give the uneven diesel beat.
+    private static readonly float[] CylinderStrength = { 1f, 0.9f, 1.06f, 0.94f, 1.03f, 0.88f, 0.97f, 1.04f };
 
     private AudioSource source;
+    private AudioSource recordedSource;
+    private AudioLowPassFilter recordedLowPass;
     private AudioSource turboSource;
     private AudioPulseModulator turboPulse;
     private AudioSource exhaustSource;
+    private AudioLowPassFilter exhaustLowPass;
     private AudioSource shiftSource;
     private AudioClip shiftHiss;
     private int lastGear;
@@ -66,17 +91,34 @@ public class VehicleEngineAudio : MonoBehaviour
             vehicle = GetComponentInParent<Vehicle>();
 
         lowPass = GetComponent<AudioLowPassFilter>();
+        lowPass.lowpassResonanceQ = cutoffResonanceQ;
         source = ProceduralAudio.AddLoopSource(gameObject, BuildLoop(), 6f, 150f);
+
+        AudioClip recordedIdle = Resources.Load<AudioClip>(RecordedIdlePath);
+        if (recordedIdle != null)
+        {
+            GameObject recorded = new GameObject("RecordedEngineSound");
+            recorded.transform.SetParent(transform, false);
+            recordedSource = ProceduralAudio.AddLoopSource(recorded, recordedIdle, 6f, 150f);
+            recordedLowPass = recorded.AddComponent<AudioLowPassFilter>();
+            recordedLowPass.lowpassResonanceQ = cutoffResonanceQ;
+        }
 
         // Own child object: the engine's low-pass filter would muffle the whistle otherwise.
         GameObject turbo = new GameObject("TurboSound");
         turbo.transform.SetParent(transform, false);
-        turboSource = ProceduralAudio.AddLoopSource(turbo, BuildTurboLoop(), 4f, 80f);
+        AudioClip recordedTurbo = Resources.Load<AudioClip>(RecordedTurboPath);
+        turboSource = ProceduralAudio.AddLoopSource(turbo, recordedTurbo != null ? recordedTurbo : BuildTurboLoop(), 4f, 80f);
         turboPulse = turbo.AddComponent<AudioPulseModulator>();
+        AudioLowPassFilter turboLowPass = turbo.AddComponent<AudioLowPassFilter>();
+        turboLowPass.cutoffFrequency = turboCutoffHz;
+        turboLowPass.lowpassResonanceQ = cutoffResonanceQ;
 
         GameObject exhaust = new GameObject("ExhaustSound");
         exhaust.transform.SetParent(transform, false);
         exhaustSource = ProceduralAudio.AddLoopSource(exhaust, BuildExhaustLoop(), 6f, 150f);
+        exhaustLowPass = exhaust.AddComponent<AudioLowPassFilter>();
+        exhaustLowPass.lowpassResonanceQ = cutoffResonanceQ;
 
         GameObject shift = new GameObject("ShiftHissSound");
         shift.transform.SetParent(transform, false);
@@ -125,6 +167,8 @@ public class VehicleEngineAudio : MonoBehaviour
                 turboSource.Stop();
             if (exhaustSource.isPlaying)
                 exhaustSource.Stop();
+            if (recordedSource != null && recordedSource.isPlaying)
+                recordedSource.Stop();
             return;
         }
         if (!source.isPlaying)
@@ -132,16 +176,32 @@ public class VehicleEngineAudio : MonoBehaviour
             // Started together so the engine and exhaust firings stay in step.
             source.Play();
             exhaustSource.Play();
+            if (recordedSource != null)
+                recordedSource.Play();
         }
         if (!turboSource.isPlaying)
             turboSource.Play();
 
+        // Equal-power crossfade from the recorded idle to the synthesized loop.
+        float recordedShare = recordedSource != null
+            ? 1f - Mathf.InverseLerp(recordedFadeRpm.x, recordedFadeRpm.y, smoothedRpm) : 0f;
+        float loadLevel = running * Mathf.Lerp(loadVolume.x, loadVolume.y, smoothedLoad);
+        float cutoff = Mathf.Lerp(loadCutoffHz.x, loadCutoffHz.y, smoothedLoad);
+
         source.pitch = Mathf.Max(0.3f, smoothedRpm / recordedRpm);
-        source.volume = volume * running * Mathf.Lerp(loadVolume.x, loadVolume.y, smoothedLoad);
-        lowPass.cutoffFrequency = Mathf.Lerp(loadCutoffHz.x, loadCutoffHz.y, smoothedLoad);
+        source.volume = volume * loadLevel * Mathf.Sqrt(1f - recordedShare);
+        lowPass.cutoffFrequency = cutoff;
+
+        if (recordedSource != null)
+        {
+            recordedSource.pitch = Mathf.Max(0.3f, smoothedRpm / recordedIdleRpm);
+            recordedSource.volume = recordedVolume * loadLevel * Mathf.Sqrt(recordedShare);
+            recordedLowPass.cutoffFrequency = cutoff;
+        }
 
         exhaustSource.pitch = source.pitch;
         exhaustSource.volume = exhaustVolume * running * Mathf.Lerp(exhaustLoad.x, exhaustLoad.y, smoothedLoad);
+        exhaustLowPass.cutoffFrequency = Mathf.Lerp(exhaustCutoffHz.x, exhaustCutoffHz.y, smoothedLoad);
 
         turboSource.pitch = Mathf.Lerp(turboPitch.x, turboPitch.y, turboSpool);
         turboSource.volume = turboVolume * running * Mathf.Lerp(turboIdleLevel, 1f, turboSpool);
@@ -149,7 +209,7 @@ public class VehicleEngineAudio : MonoBehaviour
     }
 
     // Exhaust loop at recordedRpm, same length and firing times as the engine loop: each
-    // firing is a low boom (~110-140 Hz at recordedRpm, ~55-70 Hz at idle) plus a puff of
+    // firing is a low boom (~80-100 Hz at recordedRpm, ~40-50 Hz at idle) plus a puff of
     // low-passed air.
     private AudioClip BuildExhaustLoop()
     {
@@ -160,7 +220,6 @@ public class VehicleEngineAudio : MonoBehaviour
         float firingHz = recordedRpm / 60f * Cylinders / 2f;
         int firings = Mathf.RoundToInt(firingHz * loopSeconds);
         float firingInterval = (float)length / firings;
-        float[] cylinderStrength = { 1f, 0.9f, 1.06f, 0.94f, 1.03f, 0.88f };
 
         float[] air = ProceduralAudio.WhiteNoise(length, random);
         ProceduralAudio.CircularLowPass(air, 600f);
@@ -171,9 +230,9 @@ public class VehicleEngineAudio : MonoBehaviour
         const float attackSeconds = 0.002f;
         for (int f = 0; f < firings; f++)
         {
-            float strength = cylinderStrength[f % Cylinders] * (0.9f + 0.2f * (float)random.NextDouble());
+            float strength = CylinderStrength[f % Cylinders] * (0.9f + 0.2f * (float)random.NextDouble());
             int start = Mathf.RoundToInt((f + 0.5f) * firingInterval);
-            float boomHz = 110f + 30f * (float)random.NextDouble();
+            float boomHz = 80f + 20f * (float)random.NextDouble();
             for (int i = 0; i < pulseLength; i++)
             {
                 float t = (float)i / SampleRate;
@@ -187,13 +246,13 @@ public class VehicleEngineAudio : MonoBehaviour
         for (int i = 0; i < length; i++)
             samples[i] += air[i] * (0.15f + envelope[i]) * 4f; // heavily filtered noise is quiet
 
-        ProceduralAudio.CircularHighPass(samples, 70f);
-        ProceduralAudio.CircularHighPass(samples, 70f);
+        ProceduralAudio.CircularHighPass(samples, 45f);
+        ProceduralAudio.CircularHighPass(samples, 45f);
         return ProceduralAudio.ToClip("ExhaustLoop", samples, 0.9f);
     }
 
-    // A short burst of compressed air with a ~0.3 s tail.
-    private static AudioClip BuildShiftHiss() => ProceduralAudio.AirHiss("ShiftHiss", 0.45f, 0.12f, 1500f, 9000f, 2468);
+    // A short burst of compressed air with a ~0.3 s tail, kept below the sharpest hiss.
+    private static AudioClip BuildShiftHiss() => ProceduralAudio.AirHiss("ShiftHiss", 0.45f, 0.12f, 1200f, 4500f, 2468);
 
     // One second of turbo whistle: one clean tone with a faint octave and a breath of air -
     // no second, beating tone, which made it a whine rather than a whistle. All tones are
@@ -229,22 +288,19 @@ public class VehicleEngineAudio : MonoBehaviour
         int firings = Mathf.RoundToInt(firingHz * loopSeconds);
         float firingInterval = (float)length / firings;
 
-        // Small fixed differences between cylinders give the uneven diesel beat.
-        float[] cylinderStrength = { 1f, 0.9f, 1.06f, 0.94f, 1.03f, 0.88f };
-
         // Exhaust noise: white noise, low-passed circularly (loop-safe).
         float[] noise = ProceduralAudio.WhiteNoise(length, random);
-        ProceduralAudio.CircularLowPass(noise, 3700f);
+        ProceduralAudio.CircularLowPass(noise, 2200f);
 
         // Firing envelope, used both for the pulses and to make the exhaust noise chug.
         float[] envelope = new float[length];
 
         for (int f = 0; f < firings; f++)
         {
-            float strength = cylinderStrength[f % Cylinders] * (0.92f + 0.16f * (float)random.NextDouble());
+            float strength = CylinderStrength[f % Cylinders] * (0.92f + 0.16f * (float)random.NextDouble());
             // Half an interval in, so no pulse starts right at the loop point.
             int start = Mathf.RoundToInt((f + 0.5f) * firingInterval + (float)(random.NextDouble() - 0.5) * 12f);
-            float thumpHz = 170f + 50f * (float)random.NextDouble();
+            float thumpHz = 120f + 40f * (float)random.NextDouble();
             float clatterHz = 1600f + 800f * (float)random.NextDouble();
             float clatterPhase = (float)random.NextDouble() * Mathf.PI * 2f;
 
@@ -260,16 +316,16 @@ public class VehicleEngineAudio : MonoBehaviour
                 int index = (start + i) % length;
                 if (index < 0)
                     index += length;
-                samples[index] += strength * (0.45f * thump + 0.22f * clatter);
+                samples[index] += strength * (0.45f * thump + 0.1f * clatter);
                 envelope[index] += strength * Mathf.Exp(-t / 0.006f);
             }
         }
 
-        // Engine orders (multiples of crank speed): the firing fundamental (3rd order, 60 Hz
-        // at recordedRpm) and its harmonics - the low ones give the deep note. All are whole
-        // multiples of 1/loopSeconds.
-        float[] orders = { 1.5f, 3f, 6f, 9f, 12f, 18f };
-        float[] orderGain = { 0.03f, 0.09f, 0.07f, 0.05f, 0.04f, 0.06f };
+        // Engine orders (multiples of crank speed): the crank and half-firing orders give the
+        // V8's thick burble under the firing fundamental (4th order, 80 Hz at recordedRpm) and
+        // its harmonics. All are whole multiples of 1/loopSeconds.
+        float[] orders = { 1f, 2f, 4f, 8f, 12f, 16f };
+        float[] orderGain = { 0.08f, 0.11f, 0.12f, 0.06f, 0.03f, 0.02f };
         for (int o = 0; o < orders.Length; o++)
         {
             float hz = Mathf.Round(crankHz * orders[o] * loopSeconds) / loopSeconds;
@@ -281,8 +337,8 @@ public class VehicleEngineAudio : MonoBehaviour
         for (int i = 0; i < length; i++)
             samples[i] += noise[i] * (0.08f + 0.9f * envelope[i]) * 0.55f;
 
-        // Only rumble below the firing fundamental is taken out.
-        ProceduralAudio.CircularHighPass(samples, 35f);
+        // Only sub-audible rumble below the crank order is taken out.
+        ProceduralAudio.CircularHighPass(samples, 18f);
         return ProceduralAudio.ToClip("DieselEngineLoop", samples, 0.9f);
     }
 }

@@ -39,25 +39,41 @@ public static class PlayerSceneSetup
 
         DestroyMissingPrefabInstances(scene);
 
+        // The fixed route goes first: it has a "Ground" of its own.
+        DestroyIfExists(RouteRootName);
+        bool fixedRoute = AssetDatabase.LoadAssetAtPath<GameObject>(RouteModelPath) != null;
+
         GameObject ground = GameObject.Find("Ground");
-        if (ground == null)
+        if (fixedRoute)
         {
-            ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
-            ground.name = "Ground";
-            ground.transform.position = Vector3.zero;
+            // The route brings its own ground (and climbs and dips through the plane's height).
+            if (ground != null)
+                Object.DestroyImmediate(ground);
         }
-        // 5x the original scale (5 -> 25, i.e. a 250x250m plane) so the drivable bus has
-        // room to actually go somewhere instead of driving off the edge in a few seconds.
-        ground.transform.localScale = new Vector3(25f, 1f, 25f);
+        else
+        {
+            if (ground == null)
+            {
+                ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
+                ground.name = "Ground";
+                ground.transform.position = Vector3.zero;
+            }
+            // 5x the original scale (5 -> 25, i.e. a 250x250m plane) so the drivable bus has
+            // room to actually go somewhere instead of driving off the edge in a few seconds.
+            ground.transform.localScale = new Vector3(25f, 1f, 25f);
+        }
 
         // These used to be static scene objects for single-player testing.
         // Players are now spawned at runtime from the network prefab instead.
         DestroyIfExists("Player");
         DestroyIfExists("Main Camera");
 
-        SetupInteractables();
+        // The early test objects (cubes, lamp, crate, ball) sat on the route's start - gone.
+        DestroyIfExists("Interactables");
         SetupDrinkProps();
         Transform busBoardingPoint = SetupBusModel();
+        if (fixedRoute)
+            SetupFixedRoute();
         var (smallBag, cabinBag, largeBag) = BaggageSceneSetup.SetupBaggageData();
         BaggageSceneSetup.SpawnBagPool(smallBag, cabinBag, largeBag);
         SetupNpcFollowers(busBoardingPoint);
@@ -439,81 +455,6 @@ public static class PlayerSceneSetup
         return canvasObj;
     }
 
-    private static void SetupInteractables()
-    {
-        DestroyIfExists("Interactables");
-
-        GameObject root = new GameObject("Interactables");
-
-        GameObject colorCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        colorCube.name = "InteractableCube_Color";
-        colorCube.transform.SetParent(root.transform, false);
-        colorCube.transform.position = new Vector3(4f, 0.5f, 2f);
-        colorCube.AddComponent<NetworkObject>();
-        var colorToggle = colorCube.AddComponent<ColorToggleInteractable>();
-        SetPrompt(colorToggle, "Press E to change color");
-
-        GameObject rotateCube = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        rotateCube.name = "InteractableCube_Rotate";
-        rotateCube.transform.SetParent(root.transform, false);
-        rotateCube.transform.position = new Vector3(-4f, 0.5f, 2f);
-        rotateCube.AddComponent<NetworkObject>();
-        var rotateInteractable = rotateCube.AddComponent<RotateInteractable>();
-        SetPrompt(rotateInteractable, "Press E to rotate");
-
-        GameObject lamp = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        lamp.name = "InteractableLamp";
-        lamp.transform.SetParent(root.transform, false);
-        lamp.transform.position = new Vector3(0f, 1f, 5f);
-        lamp.AddComponent<NetworkObject>();
-
-        GameObject lampLightObj = new GameObject("Light");
-        lampLightObj.transform.SetParent(lamp.transform, false);
-        lampLightObj.transform.localPosition = Vector3.zero;
-        Light lampLight = lampLightObj.AddComponent<Light>();
-        lampLight.type = LightType.Point;
-        lampLight.range = 8f;
-        lampLight.intensity = 3f;
-        lampLight.enabled = false;
-
-        var lightToggle = lamp.AddComponent<LightToggleInteractable>();
-        SetPrompt(lightToggle, "Press E to toggle light");
-
-        GameObject pickupCrate = GameObject.CreatePrimitive(PrimitiveType.Cube);
-        pickupCrate.name = "PickupCrate";
-        pickupCrate.transform.SetParent(root.transform, false);
-        pickupCrate.transform.position = new Vector3(2f, 0.5f, -3f);
-        pickupCrate.transform.localScale = Vector3.one * 0.6f;
-        SetupPickupNetworking(pickupCrate);
-        Rigidbody crateBody = pickupCrate.AddComponent<Rigidbody>();
-        crateBody.mass = 3f;
-        var pickupCrateInteractable = pickupCrate.AddComponent<PickupInteractable>();
-        SetPrompt(pickupCrateInteractable, "Press E to pick up");
-
-        GameObject pickupBall = GameObject.CreatePrimitive(PrimitiveType.Sphere);
-        pickupBall.name = "PickupBall";
-        pickupBall.transform.SetParent(root.transform, false);
-        pickupBall.transform.position = new Vector3(-2f, 0.5f, -3f);
-        pickupBall.transform.localScale = Vector3.one * 0.5f;
-        SetupPickupNetworking(pickupBall);
-        Rigidbody ballBody = pickupBall.AddComponent<Rigidbody>();
-        ballBody.mass = 1f;
-        var pickupBallInteractable = pickupBall.AddComponent<PickupInteractable>();
-        SetPrompt(pickupBallInteractable, "Press E to pick up");
-    }
-
-    // Pickups get their own transform authority (owner-authoritative, whoever is
-    // currently holding/throwing them) and must not let Netcode auto-revert the
-    // local hand-attach reparenting PickupInteractable does per-peer at runtime.
-    private static void SetupPickupNetworking(GameObject pickup)
-    {
-        NetworkObject networkObject = pickup.AddComponent<NetworkObject>();
-        networkObject.AutoObjectParentSync = false;
-
-        NetworkTransform pickupTransform = pickup.AddComponent<NetworkTransform>();
-        pickupTransform.AuthorityMode = NetworkTransform.AuthorityModes.Owner;
-    }
-
     private static void SetPrompt(Interactable interactable, string prompt)
     {
         typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(interactable, prompt);
@@ -726,12 +667,131 @@ public static class PlayerSceneSetup
         VehicleBrakeAudio brakeAudio = brakeSound.AddComponent<VehicleBrakeAudio>();
         typeof(VehicleBrakeAudio).GetField("vehicle", PrivateInstance)?.SetValue(brakeAudio, vehicle);
 
-        // The road ahead (server-laid, replicated) and its roadside props.
+        // The road: the fixed route (SetupFixedRoute), generating is on hold. The props kit
+        // still gives the speed signs by the radars.
         RoadGenerator road = bus.AddComponent<RoadGenerator>();
         typeof(RoadGenerator).GetField("propsKit", PrivateInstance)?.SetValue(road, BuildRoadsidePropsPrefab());
-        typeof(RoadGenerator).GetField("roadModules", PrivateInstance)?.SetValue(road, BuildRoadModulesPrefab());
 
         return SetupBusInterior(bus, hullBounds, wheelCenterHeight);
+    }
+
+    // The Ankara - Kırıkkale route (Assets/Models/environment/AnkaraKirikkale_Road.glb): the
+    // road the bus drives instead of the generated one. Both carriageways, shoulders, median
+    // and the ground either side get colliders; the guardrails stay visual, since stops stand
+    // on the right shoulder where the rail runs. The bus's carriageway center line is read
+    // from Road_Asphalt (a strip: left and right edge per cross-section), handed to the bus's
+    // RoadGenerator, and the bus is parked on it at the start, in the right lane.
+    public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road.glb";
+    private const string RouteRootName = "Route_AnkaraKirikkale";
+    private const float RouteStartDistance = 40f;
+    private static readonly string[] RouteColliderParts =
+    {
+        "Road_Asphalt", "Road_Asphalt_Opp", "Road_Shoulder_R", "Road_Shoulder_L_in", "Road_Shoulder_Opp_in",
+        "Road_Shoulder_Opp_out", "Road_Median", "Median_Barrier", "Ground", "Ground_Fill",
+    };
+
+    private static void SetupFixedRoute()
+    {
+        GameObject bus = GameObject.Find("Bus");
+        RoadGenerator road = bus != null ? bus.GetComponent<RoadGenerator>() : null;
+        GameObject routeAsset = AssetDatabase.LoadAssetAtPath<GameObject>(RouteModelPath);
+        if (road == null || routeAsset == null)
+            return;
+
+        // A prefab instance (not unpacked): the model has ~26,000 objects, which the scene
+        // file then only references.
+        GameObject route = (GameObject)PrefabUtility.InstantiatePrefab(routeAsset);
+        route.name = RouteRootName;
+        route.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+
+        int colliders = 0;
+        foreach (string part in RouteColliderParts)
+        {
+            Transform node = FindDeep(route.transform, part);
+            if (node == null)
+                continue;
+            foreach (MeshFilter filter in node.GetComponentsInChildren<MeshFilter>(true))
+            {
+                MeshCollider collider = filter.gameObject.AddComponent<MeshCollider>();
+                collider.sharedMesh = filter.sharedMesh;
+                colliders++;
+            }
+        }
+
+        Vector3[] centerLine = RouteCenterLine(route.transform, out float width);
+        if (centerLine == null)
+        {
+            Debug.LogError("[Route] Couldn't read the center line from Road_Asphalt - the bus has no road.");
+            return;
+        }
+
+        typeof(RoadGenerator).GetField("fixedRoute", PrivateInstance)?.SetValue(road, centerLine);
+        typeof(RoadGenerator).GetField("fixedRouteRoot", PrivateInstance)?.SetValue(road, route);
+        typeof(RoadGenerator).GetField("roadWidth", PrivateInstance)?.SetValue(road, width);
+        typeof(RoadGenerator).GetField("fixedRouteStart", PrivateInstance)?.SetValue(road, RouteStartDistance);
+
+        // The bus at the start, hull centered in the right lane, facing along the road.
+        if (RoadGenerator.RoutePose(centerLine, RouteStartDistance, width * 0.25f, out Vector3 point, out Vector3 direction))
+        {
+            BoxCollider hull = bus.GetComponent<BoxCollider>();
+            Quaternion rotation = Quaternion.LookRotation(Vector3.Cross(Vector3.up, direction), Vector3.up); // local -X forward
+            Vector3 hullOffset = hull != null ? rotation * new Vector3(hull.center.x, 0f, hull.center.z) : Vector3.zero;
+            bus.transform.SetPositionAndRotation(point - hullOffset + Vector3.up * 0.05f, rotation);
+        }
+
+        float length = 0f;
+        for (int i = 1; i < centerLine.Length; i++)
+            length += Vector3.Distance(centerLine[i - 1], centerLine[i]);
+        Debug.Log($"[Route] {RouteRootName}: {centerLine.Length} points, {length / 1000f:0.0} km, carriageway {width:0.0} m, " +
+                  $"{colliders} colliders, bus at {bus.transform.position}.");
+    }
+
+    // Road_Asphalt's vertices run edge, edge per cross-section (the second and later sections
+    // repeated for flat shading): the midpoint of each pair is the center line. Null when the
+    // mesh isn't laid out like that. Ordered from the route's "00.00km_depart" marker.
+    private static Vector3[] RouteCenterLine(Transform route, out float width)
+    {
+        width = 0f;
+        Transform asphalt = FindDeep(route, "Road_Asphalt");
+        MeshFilter filter = asphalt != null ? asphalt.GetComponentInChildren<MeshFilter>(true) : null;
+        if (filter == null || filter.sharedMesh == null)
+            return null;
+
+        Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+        var edges = new List<Vector3>();
+        foreach (Vector3 vertex in filter.sharedMesh.vertices)
+        {
+            Vector3 world = toWorld.MultiplyPoint3x4(vertex);
+            if (edges.Count == 0 || (world - edges[edges.Count - 1]).sqrMagnitude > 1e-6f)
+                edges.Add(world);
+        }
+        if (edges.Count < 4 || edges.Count % 2 != 0)
+            return null;
+
+        var center = new Vector3[edges.Count / 2];
+        float minWidth = float.MaxValue, maxWidth = 0f, sum = 0f;
+        for (int i = 0; i < center.Length; i++)
+        {
+            Vector3 a = edges[2 * i], b = edges[2 * i + 1];
+            center[i] = (a + b) * 0.5f;
+            float w = new Vector2(a.x - b.x, a.z - b.z).magnitude;
+            minWidth = Mathf.Min(minWidth, w);
+            maxWidth = Mathf.Max(maxWidth, w);
+            sum += w;
+        }
+        if (maxWidth - minWidth > 0.5f)
+            return null;
+        width = sum / center.Length;
+
+        Transform depart = null;
+        foreach (Transform child in route)
+        {
+            if (child.name.StartsWith("00.00km"))
+                depart = child;
+        }
+        if (depart != null && Vector3.Distance(depart.position, center[center.Length - 1]) < Vector3.Distance(depart.position, center[0]))
+            System.Array.Reverse(center);
+        return center;
     }
 
     private static Transform FindDeep(Transform root, string name)

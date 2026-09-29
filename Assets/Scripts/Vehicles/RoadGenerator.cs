@@ -13,6 +13,10 @@ using UnityEngine;
 //
 // Traffic keeps right: the bus's lane is the right half, and stops and radars (TripManager)
 // stand just past the right edge. Q (Vehicle.RoadEnabled) hides the whole road.
+//
+// Generating is on hold (generateRoad off): the road is the fixed Ankara - Kırıkkale route
+// (fixedRoute, set by the scene builder from the model), nothing is laid out or built, and the
+// same queries answer from the route's carriageway center line - the model itself is the road.
 [RequireComponent(typeof(Vehicle))]
 public class RoadGenerator : NetworkBehaviour
 {
@@ -55,6 +59,19 @@ public class RoadGenerator : NetworkBehaviour
     [SerializeField] private GameObject roadModules;
     [SerializeField] private Material roadMaterial;
 
+    // The generated road (below) is on hold; the fixed route is the road.
+    [SerializeField] private bool generateRoad = false;
+
+    [Header("Fixed route")]
+    // The carriageway's center line in world space, one point per cross-section, driving
+    // direction first to last. Empty: the road is generated.
+    [SerializeField] private Vector3[] fixedRoute = new Vector3[0];
+    [SerializeField] private GameObject fixedRouteRoot; // the route model, hidden with Q
+    [SerializeField] private float fixedRouteStart = 40f;      // meters in, where the first trip starts
+    [SerializeField] private float fixedRouteReserve = 4000f;  // less left than this: next trip starts over
+    // Fallen this far below the road (not the fixed ground height - the route climbs and dips).
+    [SerializeField] private float fallenBelowRoute = 8f;
+
     // A road module's mesh in its own space: along the road is local -X (0 .. -length), the
     // right side +Z, up +Y.
     private class RoadModule
@@ -69,6 +86,10 @@ public class RoadGenerator : NetworkBehaviour
 
     private NetworkList<RoadNode> nodes;
 
+    // The fixed route as nodes (every peer builds the same from the serialized points).
+    private RoadNode[] route;
+    private int routeHint; // nearest node last time, where the next search starts
+
     // Server: how the road bends next.
     private float curve;
     private int nextIndex;
@@ -82,13 +103,19 @@ public class RoadGenerator : NetworkBehaviour
     private bool shown = true;
 
     public float RoadWidth => roadWidth;
-    public bool HasRoad => nodes != null && nodes.Count >= 2 && shown;
+    public bool IsFixedRoute => route != null && route.Length >= 2;
+    public float RouteLength => IsFixedRoute ? route[route.Length - 1].distance : 0f;
+    public bool HasRoad => NodeCount >= 2 && shown;
+
+    private int NodeCount => IsFixedRoute ? route.Length : nodes != null ? nodes.Count : 0;
+    private RoadNode Node(int i) => IsFixedRoute ? route[i] : nodes[i];
 
     private void Awake()
     {
         nodes = new NetworkList<RoadNode>();
         vehicle = GetComponent<Vehicle>();
         Instance = this;
+        route = BuildRoute(fixedRoute);
 
         if (roadMaterial == null)
             roadMaterial = NewMaterial(new Color(0.12f, 0.12f, 0.13f));
@@ -153,6 +180,25 @@ public class RoadGenerator : NetworkBehaviour
         return new RoadModule { vertices = vertices.ToArray(), submeshes = submeshes.ToArray(), materials = materials.ToArray(), length = length };
     }
 
+    private static RoadNode[] BuildRoute(Vector3[] points)
+    {
+        if (points == null || points.Length < 2)
+            return null;
+        var result = new RoadNode[points.Length];
+        float distance = 0f;
+        for (int i = 0; i < points.Length; i++)
+        {
+            if (i > 0)
+                distance += Flat(points[i] - points[i - 1]).magnitude;
+            Vector3 along = Flat(points[Mathf.Min(i + 1, points.Length - 1)] - points[Mathf.Max(i - 1, 0)]);
+            float heading = along.sqrMagnitude > 0.0001f ? Quaternion.LookRotation(along).eulerAngles.y : 0f;
+            result[i] = new RoadNode { position = points[i], heading = heading, distance = distance, index = i };
+        }
+        return result;
+    }
+
+    private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
     private static Material NewMaterial(Color color)
     {
         Material material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
@@ -164,7 +210,8 @@ public class RoadGenerator : NetworkBehaviour
     public override void OnNetworkSpawn()
     {
         nodes.OnListChanged += HandleNodesChanged;
-        RebuildAll();
+        if (!IsFixedRoute && generateRoad)
+            RebuildAll();
     }
 
     public override void OnNetworkDespawn()
@@ -204,11 +251,34 @@ public class RoadGenerator : NetworkBehaviour
         }
     }
 
+    // The bus's hull center where it really is (BusCenter is flattened for the generated road).
+    private Vector3 BusPoint
+    {
+        get
+        {
+            BoxCollider hull = GetComponent<BoxCollider>();
+            return hull != null ? transform.TransformPoint(hull.center) : transform.position;
+        }
+    }
+
     // Server: a fresh road under the bus as it stands, the bus in the right lane - with its
     // right side 'rightEdgeFromCenter' meters from the bus's center line to the road's edge.
+    // On a fixed route the bus is put on the road instead: squared up in its lane where it is,
+    // or back at the start when it's off the route or too near the end for another trip.
     public void ServerResetUnderBus(float busCenterFromRoadCenter)
     {
         if (!IsServer)
+            return;
+        if (IsFixedRoute)
+        {
+            float along = ProgressAlong(BusPoint, out float off);
+            if (off > rebuildIfOffRoad || along > RouteLength - fixedRouteReserve)
+                along = fixedRouteStart;
+            if (SampleAt(along, out Vector3 center, out Vector3 direction))
+                PutBusOnRoad(center + Vector3.Cross(Vector3.up, direction) * busCenterFromRoadCenter, direction);
+            return;
+        }
+        if (!generateRoad)
             return;
         Vector3 forward = BusForward;
         Vector3 right = Vector3.Cross(Vector3.up, forward);
@@ -223,7 +293,7 @@ public class RoadGenerator : NetworkBehaviour
 
     private void FixedUpdate()
     {
-        if (!IsServer || !IsSpawned)
+        if (!IsServer || !IsSpawned || IsFixedRoute || !generateRoad)
             return;
 
         if (nodes.Count < 2)
@@ -268,23 +338,43 @@ public class RoadGenerator : NetworkBehaviour
     // off to the side.
     public float ProgressAlong(Vector3 point, out float sideways)
     {
+        if (!IsFixedRoute)
+            return Nearest(point, 0, NodeCount - 1, false, out sideways, out _);
+
+        // The long fixed route: near where the last answer was, and the whole of it only when
+        // that misses (the first time, or after a jump).
+        const int window = 150;
+        float progress = Nearest(point, routeHint - window, routeHint + window, true, out sideways, out int index);
+        if (sideways > rebuildIfOffRoad * 0.5f)
+            progress = Nearest(point, 0, NodeCount - 1, true, out sideways, out index);
+        routeHint = index;
+        return progress;
+    }
+
+    // Over the stretches from node 'first' to 'last'. With 'useHeight' a stretch far above or
+    // below the point counts as further away, so a road on a bridge overhead isn't taken for
+    // the one underneath.
+    private float Nearest(Vector3 point, int first, int last, bool useHeight, out float sideways, out int index)
+    {
         sideways = float.MaxValue;
-        float best = 0f;
-        for (int i = 0; i + 1 < nodes.Count; i++)
+        index = 0;
+        float best = 0f, bestScore = float.MaxValue;
+        first = Mathf.Max(first, 0);
+        last = Mathf.Min(last, NodeCount - 1);
+        for (int i = first; i < last; i++)
         {
-            Vector3 a = nodes[i].position, b = nodes[i + 1].position;
-            Vector3 ab = b - a;
-            ab.y = 0f;
-            Vector3 ap = point - a;
-            ap.y = 0f;
+            RoadNode a = Node(i), b = Node(i + 1);
+            Vector3 ab = Flat(b.position - a.position);
+            Vector3 ap = Flat(point - a.position);
             float t = Mathf.Clamp01(Vector3.Dot(ap, ab) / Mathf.Max(0.0001f, ab.sqrMagnitude));
-            Vector3 closest = a + ab * t;
-            Vector3 off = point - closest;
-            off.y = 0f;
-            if (off.magnitude < sideways)
+            float off = (ap - ab * t).magnitude;
+            float score = useHeight ? off + 2f * Mathf.Abs(point.y - Mathf.Lerp(a.position.y, b.position.y, t)) : off;
+            if (score < bestScore)
             {
-                sideways = off.magnitude;
-                best = nodes[i].distance + t * nodeSpacing;
+                bestScore = score;
+                sideways = off;
+                index = i;
+                best = Mathf.Lerp(a.distance, b.distance, t);
             }
         }
         return best;
@@ -298,17 +388,33 @@ public class RoadGenerator : NetworkBehaviour
         direction = Vector3.forward;
         if (!HasRoad)
             return false;
-        float target = ProgressAlong(from, out _) + meters;
-        for (int i = 0; i + 1 < nodes.Count; i++)
+        return SampleAt(ProgressAlong(from, out _) + meters, out center, out direction);
+    }
+
+    // The center line and direction 'distance' meters along the road (node distances).
+    private bool SampleAt(float distance, out Vector3 center, out Vector3 direction)
+    {
+        center = default;
+        direction = Vector3.forward;
+        int count = NodeCount;
+        if (count < 2 || distance < Node(0).distance || distance > Node(count - 1).distance)
+            return false;
+
+        // The stretch ending at the first node at or past 'distance'.
+        int low = 1, high = count - 1;
+        while (low < high)
         {
-            if (nodes[i + 1].distance < target)
-                continue;
-            float t = Mathf.InverseLerp(nodes[i].distance, nodes[i + 1].distance, target);
-            center = Vector3.Lerp(nodes[i].position, nodes[i + 1].position, t);
-            direction = Vector3.Slerp(nodes[i].Direction, nodes[i + 1].Direction, t).normalized;
-            return true;
+            int mid = (low + high) / 2;
+            if (Node(mid).distance < distance)
+                low = mid + 1;
+            else
+                high = mid;
         }
-        return false;
+        RoadNode a = Node(low - 1), b = Node(low);
+        float t = Mathf.InverseLerp(a.distance, b.distance, distance);
+        center = Vector3.Lerp(a.position, b.position, t);
+        direction = Vector3.Slerp(a.Direction, b.Direction, t).normalized;
+        return true;
     }
 
     // --- Building it (every peer) ---
@@ -332,6 +438,8 @@ public class RoadGenerator : NetworkBehaviour
         if (show != shown)
         {
             shown = show;
+            if (fixedRouteRoot != null)
+                fixedRouteRoot.SetActive(show);
             foreach (GameObject stretch in built.Values)
             {
                 if (stretch != null)
@@ -348,30 +456,67 @@ public class RoadGenerator : NetworkBehaviour
     private void RecoverIfFallen()
     {
         Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
-        if (body == null || body.isKinematic || transform.position.y > FallenBelow || !HasRoad)
+        if (body == null || body.isKinematic || !HasRoad)
             return;
-        if (!SampleAhead(BusCenter, 0f, out Vector3 center, out Vector3 direction))
+        if (!IsFixedRoute && transform.position.y > FallenBelow)
+            return;
+        Vector3 from = IsFixedRoute ? BusPoint : BusCenter;
+        if (!SampleAhead(from, 0f, out Vector3 center, out Vector3 direction))
+            return;
+        if (IsFixedRoute && transform.position.y > center.y - fallenBelowRoute)
             return;
 
+        if (PutBusOnRoad(center + Vector3.Cross(Vector3.up, direction) * roadWidth * 0.25f, direction))
+            TripHud.Toast("Otobüs yola geri alındı.");
+    }
+
+    // On the peer simulating the bus: stopped, its hull centered on 'ground' (a point on the
+    // road), facing 'direction'. False where another peer drives it.
+    private bool PutBusOnRoad(Vector3 ground, Vector3 direction)
+    {
+        Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
+        if (body == null || body.isKinematic)
+            return false;
+
         Vector3 right = Vector3.Cross(Vector3.up, direction);
-        Vector3 target = center + right * roadWidth * 0.25f;
         Vector3 offset = transform.position - BusCenter; // root vs. hull center, flat
         offset.y = 0f;
         Quaternion rotation = Quaternion.LookRotation(right, Vector3.up); // local -X (the front) along the road
         body.linearVelocity = Vector3.zero;
         body.angularVelocity = Vector3.zero;
-        body.position = new Vector3(target.x, 0.5f, target.z) + rotation * Quaternion.Inverse(transform.rotation) * offset;
+        body.position = ground + Vector3.up * 0.5f + rotation * Quaternion.Inverse(transform.rotation) * offset;
         body.rotation = rotation;
         transform.SetPositionAndRotation(body.position, rotation);
         Physics.SyncTransforms();
-        TripHud.Toast("Otobüs yola geri alındı.");
+        return true;
+    }
+
+    // Editor (scene builder): where the bus stands at the start of a fixed route - its hull
+    // center 'sideOffset' meters right of the center line, 'distance' meters in.
+    public static bool RoutePose(Vector3[] points, float distance, float sideOffset, out Vector3 point, out Vector3 direction)
+    {
+        point = default;
+        direction = Vector3.forward;
+        RoadNode[] routeNodes = BuildRoute(points);
+        if (routeNodes == null)
+            return false;
+        for (int i = 1; i < routeNodes.Length; i++)
+        {
+            if (routeNodes[i].distance < distance)
+                continue;
+            float t = Mathf.InverseLerp(routeNodes[i - 1].distance, routeNodes[i].distance, distance);
+            direction = Flat(routeNodes[i].position - routeNodes[i - 1].position).normalized;
+            point = Vector3.Lerp(routeNodes[i - 1].position, routeNodes[i].position, t) + Vector3.Cross(Vector3.up, direction) * sideOffset;
+            return true;
+        }
+        return false;
     }
 
     private Vector3 lastStopKey;
 
     private void RedressAround(Vector3 point)
     {
-        if (point == Vector3.zero)
+        if (point == Vector3.zero || IsFixedRoute)
             return;
         for (int i = 0; i + 1 < nodes.Count; i++)
         {
