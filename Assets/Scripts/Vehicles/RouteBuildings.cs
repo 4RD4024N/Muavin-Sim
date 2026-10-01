@@ -1,0 +1,65 @@
+using UnityEngine;
+
+// The buildings along the fixed route: the Bld_* models (Assets/Models/environment/buildings)
+// standing where the route model had plain boxes. The scene builder works out each box's
+// footprint, height and kind (PlayerSceneSetup.SetupRouteBuildings) and stores one placement
+// per model copy here - long plots get several copies side by side - and they're built at
+// startup (a thousand-odd objects the scene file doesn't have to carry). Each copy faces the
+// road, takes its box's wall color, and isn't drawn once it's tiny on screen.
+public class RouteBuildings : MonoBehaviour
+{
+    [System.Serializable]
+    public struct Placement
+    {
+        public int model;
+        public Vector3 position;
+        public float yaw;
+        public Vector3 scale;
+        public Color wallTint; // alpha 0: keep the model's own wall color
+    }
+
+    [SerializeField] private GameObject[] models = new GameObject[0];
+    [SerializeField] private Placement[] placements = new Placement[0];
+    [SerializeField, Range(0.001f, 0.1f)] private float cullScreenHeight = 0.012f;
+
+    // The glTF materials' color (glTFast), and the URP one for anything else.
+    private static readonly int GltfBaseColor = Shader.PropertyToID("baseColorFactor");
+    private static readonly int UrpBaseColor = Shader.PropertyToID("_BaseColor");
+
+    private void Awake()
+    {
+        var block = new MaterialPropertyBlock();
+        foreach (Placement placement in placements)
+        {
+            if (placement.model < 0 || placement.model >= models.Length || models[placement.model] == null)
+                continue;
+            GameObject building = Instantiate(models[placement.model], placement.position, Quaternion.Euler(0f, placement.yaw, 0f), transform);
+            building.transform.localScale = placement.scale;
+
+            Renderer[] renderers = building.GetComponentsInChildren<Renderer>();
+            if (placement.wallTint.a > 0f)
+                Tint(renderers, placement.wallTint, block);
+
+            LODGroup lod = building.AddComponent<LODGroup>();
+            lod.SetLODs(new[] { new LOD(cullScreenHeight, renderers) });
+            lod.RecalculateBounds();
+        }
+    }
+
+    // The facade (material "Bld_Wall") in the box's color, per renderer.
+    private static void Tint(Renderer[] renderers, Color color, MaterialPropertyBlock block)
+    {
+        foreach (Renderer renderer in renderers)
+        {
+            Material[] materials = renderer.sharedMaterials;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                if (materials[i] == null || !materials[i].name.StartsWith("Bld_Wall"))
+                    continue;
+                renderer.GetPropertyBlock(block, i);
+                block.SetColor(materials[i].HasProperty(GltfBaseColor) ? GltfBaseColor : UrpBaseColor, color);
+                renderer.SetPropertyBlock(block, i);
+            }
+        }
+    }
+}

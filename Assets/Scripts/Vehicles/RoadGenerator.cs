@@ -391,6 +391,9 @@ public class RoadGenerator : NetworkBehaviour
         return SampleAt(ProgressAlong(from, out _) + meters, out center, out direction);
     }
 
+    // Any peer: the center line and direction 'distance' meters along the road (traffic).
+    public bool SampleRoute(float distance, out Vector3 center, out Vector3 direction) => SampleAt(distance, out center, out direction);
+
     // The center line and direction 'distance' meters along the road (node distances).
     private bool SampleAt(float distance, out Vector3 center, out Vector3 direction)
     {

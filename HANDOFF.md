@@ -215,6 +215,46 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
   - Blender karşılığı: trafik -Y yönüne akar, yol +X tarafında.
   - `Light_*` malzemeleri yanıp söner.
 
+### Trafik (2026-10-02, batch play-mode testiyle doğrulandı; 10 araç modeli bağlandı)
+
+- `TrafficManager` sahnedeki "Traffic" NetworkObject'idir. Sunucu sürer; `NetworkList<Car>` (model, renk, yön, rota mesafesi, yanal, hız) 5 Hz ile gönderilir, her peer arada kendisi ilerletir.
+- Şeritler (bizim yolun merkezine göre): bizim yön +3 (yavaş) / -3 (hızlı); karşı yön -17 (hızlı) / -23 (yavaş).
+- Otobüsün çevresinde 24 araç bulunur: önde 1.5 km, arkada 0.7 km.
+  - Otobüse 400 m'den ve dünyada 150 m'den yakın doğmaz.
+  - Karşıdan gelenler otobüsü 300 m geçince silinir.
+  - 40 sn'den uzun duran araç silinir.
+- Sürüş:
+  - Takip mesafesi 6 m + 1.6 sn.
+  - Yavaşa takılan araç hızlı şeride geçer, yol boşalınca geri döner; kamyonlar hep sağa döner.
+  - Hızlar: şehirde (ilk 16 km) 40–60 km/h; yolda yavaş şeritte 80–97, hızlı şeritte 100–122, kamyonlar 70–85.
+- Otobüs iki şekilde engeldir:
+  - Rota mesafesine göre, şeridindeyse.
+  - Dünyadaki gövdesine göre: `BusInTheWay` her aracın 30 m ilerisine bakar. Rota şehirde kendi üstünden döner; km 0.04'te park eden otobüs km ~0.72'deki yolun üstünde durur.
+- Araçlar kinematik Rigidbody + BoxCollider'dır. Yeni doğan araç ışınlanır, `MovePosition` ile sürülmez. Eski bir hata: orijinden süpürülen gövde otobüsü itiyordu.
+- Testte (otobüs park halinde ve 72 km/h'de giderken): otobüs itilmiyor, araçlar iç içe geçmiyor, pencere otobüsle kayıyor.
+- Modeller: `Assets/Models/vehicles/traffic/Traffic_{Hatchback,Sedan,Wagon,SUV,Taxi,Van,Pickup,Minibus,BoxTruck,Semi}.glb`.
+  - Ön +Z (Blender -Y), orijin alt merkez.
+  - `Wheel_*` parçaları döner. glTFast lastik ve jantı aynı adlı alt objelere böler, bu yüzden sadece en üstteki `Wheel_*` döndürülür. Yarıçap modelden okunur.
+  - `Car_Paint` materyali boyanır, taksi sarı.
+  - Model yoksa placeholder kutular kullanılır.
+
+### Rota binaları (2026-10-01, batch kurulum + probe ile doğrulandı, oyunda görülmedi)
+
+- Rotanın "Buildings" mesh'i 903 düz kutu. glTFast bunu materyale göre alt objelere böler: çatılar "Buildings"te, duvarlar `Buildings_1…7`'de.
+  - Kat yüksekliği 3.1 m; duvar yükseklikleri 3.5 / 6.6 / 9.7 / 12.8 / 15.9 m…
+  - Tipik taban 22 × 15 m. %77'si ilk 10 km'de (Ankara).
+- `SetupRouteBuildings` kutuları birleşik parçalara ayırır; her biri için en küçük dikdörtgeni (1° tarama), tabanı, duvar yüksekliğini ve türünü bulur.
+  - Model seçimi kat sayısına, sanayide alana göredir; cami ayrıdır.
+  - Uzun ve derin parseller kopyalarla döşenir: ölçek 0.5–2.
+  - Ön cephe (model +Z) en yakın yol noktasına döner. Duvar rengi `Bld_Wall` materyaline, glTFast `baseColorFactor` ile verilir.
+  - Yol bandına (-29.5…+10.3 m) taşan kopya atlanır.
+  - Eski kutular gizlenir; hiç yerleşim yoksa kutular kalır.
+- `RouteBuildings` (rota kökünün altında) yerleşimleri tutar ve Awake'te oluşturur. LODGroup, ekranda %1.2'nin altında kalan binaları çizmez. Q ile rotayla birlikte gizlenir.
+- Sonuç: 903 kutu → 2.041 model, 9'u yol üstünde olduğu için atlandı.
+- Modeller: `Assets/Models/environment/buildings/Bld_*.glb`, 10 adet.
+  - Ön cephe Blender -Y, orijin taban merkezi.
+  - Boyutlar `BuildingModelSizes` tablosundadır.
+
 ### Sabit rota: Ankara – Kırıkkale (2026-09-29, batch kurulum + collider probe ile doğrulandı, oyunda sürülmedi)
 
 - Yol üretimi tamamen kapalı: `RoadGenerator.generateRoad = false`, RoadModules prefab'ı artık kurulmuyor (kod duruyor). Rota okunamazsa otobüsün yolu olmaz, `[Route]` hatası loglanır; üretime geri dönülmez.

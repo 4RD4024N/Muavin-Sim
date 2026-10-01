@@ -93,6 +93,16 @@ public static class PlayerSceneSetup
         typeof(TripManager).GetField("marketModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(MarketStandModelPath));
 
+        // Traffic on the route around the bus (server-driven, a pre-placed NetworkObject).
+        DestroyIfExists("Traffic");
+        GameObject traffic = new GameObject("Traffic");
+        traffic.AddComponent<NetworkObject>();
+        TrafficManager trafficManager = traffic.AddComponent<TrafficManager>();
+        var trafficModels = new GameObject[System.Enum.GetValues(typeof(TrafficManager.Model)).Length];
+        for (int i = 0; i < trafficModels.Length; i++)
+            trafficModels[i] = AssetDatabase.LoadAssetAtPath<GameObject>($"{TrafficModelFolder}/Traffic_{(TrafficManager.Model)i}.glb");
+        typeof(TrafficManager).GetField("models", PrivateInstance)?.SetValue(trafficManager, trafficModels);
+
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
         SetupNetworkManager(playerPrefab, spawnPoints);
@@ -760,6 +770,7 @@ public static class PlayerSceneSetup
     public const string PoliceCheckpointModelPath = "Assets/Models/environment/PoliceCheckpoint.glb";
     public const string MarketStandModelPath = "Assets/Models/stops/MarketStand.glb";
     public const string SupplyCrateModelPath = "Assets/Models/equipments/SupplyCrate.glb";
+    public const string TrafficModelFolder = "Assets/Models/vehicles/traffic";
     public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road.glb";
     private const string RouteRootName = "Route_AnkaraKirikkale";
     private const float RouteStartDistance = 40f;
@@ -804,6 +815,8 @@ public static class PlayerSceneSetup
             return;
         }
 
+        SetupRouteBuildings(route, centerLine);
+
         typeof(RoadGenerator).GetField("fixedRoute", PrivateInstance)?.SetValue(road, centerLine);
         typeof(RoadGenerator).GetField("fixedRouteRoot", PrivateInstance)?.SetValue(road, route);
         typeof(RoadGenerator).GetField("roadWidth", PrivateInstance)?.SetValue(road, width);
@@ -823,6 +836,326 @@ public static class PlayerSceneSetup
             length += Vector3.Distance(centerLine[i - 1], centerLine[i]);
         Debug.Log($"[Route] {RouteRootName}: {centerLine.Length} points, {length / 1000f:0.0} km, carriageway {width:0.0} m, " +
                   $"{colliders} colliders, bus at {bus.transform.position}.");
+    }
+
+    // The route's buildings: its "Buildings" mesh is one mesh of plain boxes (walls by color -
+    // Bld_Wall0-4, Bld_Industrial, Bld_Mosque - and roofs, Bld_Roof). Each connected piece is a
+    // building: its footprint (the smallest rectangle around it), base, wall height (3.1 m a
+    // floor) and kind pick one of the Bld_* models, scaled to the plot and copied side by side
+    // along its long side, front toward the road, walls in the box's color. The boxes are
+    // hidden; RouteBuildings builds the models at startup.
+    private const string BuildingModelFolder = "Assets/Models/environment/buildings";
+
+    private enum BuildingModel { ShopRow, House2, Apartment3, Apartment4, Apartment5, Apartment8, Public, Workshop, Warehouse, Mosque }
+
+    // Each model's footprint (width along its X, depth along Z) and wall height, as authored.
+    private static readonly Vector3[] BuildingModelSizes =
+    {
+        new Vector3(16f, 3.5f, 12f), new Vector3(20f, 6.6f, 14f), new Vector3(20f, 9.7f, 14f), new Vector3(20f, 12.8f, 14f),
+        new Vector3(20f, 15.9f, 14f), new Vector3(24f, 25.2f, 18f), new Vector3(40f, 9.7f, 18f), new Vector3(28f, 7.1f, 16f),
+        new Vector3(60f, 7.6f, 40f), new Vector3(19f, 9f, 16f),
+    };
+
+    private struct RouteBox
+    {
+        public Vector2 center, along; // footprint center (x, z) and its long side's direction
+        public float width, depth, baseY, wallHeight;
+        public string kind;
+        public Color color;
+    }
+
+    private static void SetupRouteBuildings(GameObject route, Vector3[] centerLine)
+    {
+        // The import splits the mesh by material: roofs on "Buildings", each wall color on a
+        // child of it.
+        Transform boxes = FindDeep(route.transform, "Buildings");
+        MeshFilter[] filters = boxes != null ? boxes.GetComponentsInChildren<MeshFilter>(true) : new MeshFilter[0];
+        var models = new GameObject[BuildingModelSizes.Length];
+        int found = 0;
+        for (int i = 0; i < models.Length; i++)
+        {
+            models[i] = AssetDatabase.LoadAssetAtPath<GameObject>($"{BuildingModelFolder}/Bld_{(BuildingModel)i}.glb");
+            if (models[i] != null)
+                found++;
+        }
+        if (filters.Length == 0 || found == 0)
+        {
+            Debug.LogWarning("[Route] No Buildings mesh or no Bld_* models - the route keeps its box buildings.");
+            return;
+        }
+
+        List<RouteBox> plots = ReadRouteBoxes(filters);
+        var placements = new List<RouteBuildings.Placement>();
+        var counts = new int[models.Length];
+        int skipped = 0;
+        foreach (RouteBox plot in plots)
+        {
+            BuildingModel choice = ChooseBuildingModel(plot);
+            if (models[(int)choice] == null)
+                continue;
+            Vector3 size = BuildingModelSizes[(int)choice];
+
+            // Front (the model's +Z) toward the road: across the long side, whichever way the
+            // nearest bit of road is.
+            Vector2 across = new Vector2(-plot.along.y, plot.along.x);
+            Vector2 toRoad = NearestRoadPoint(centerLine, plot.center) - plot.center;
+            if (Vector2.Dot(across, toRoad) < 0f)
+                across = -across;
+            float yaw = Mathf.Atan2(across.x, across.y) * Mathf.Rad2Deg;
+
+            // Copies side by side along the long side (and rows back to back on deep plots).
+            int columns = Mathf.Max(1, Mathf.RoundToInt(plot.width / size.x));
+            int rows = Mathf.Max(1, Mathf.RoundToInt(plot.depth / size.z));
+            float tileWidth = plot.width / columns, tileDepth = plot.depth / rows;
+            Vector3 scale = new Vector3(
+                Mathf.Clamp(tileWidth / size.x, 0.5f, 2f),
+                Mathf.Clamp(plot.wallHeight / size.y, 0.4f, 3f),
+                Mathf.Clamp(tileDepth / size.z, 0.5f, 2f));
+            Color tint = plot.kind.StartsWith("Bld_Wall") ? plot.color : new Color(0f, 0f, 0f, 0f);
+            for (int c = 0; c < columns; c++)
+            {
+                for (int r = 0; r < rows; r++)
+                {
+                    Vector2 spot = plot.center
+                                   + plot.along * ((c - (columns - 1) * 0.5f) * tileWidth)
+                                   - across * ((r - (rows - 1) * 0.5f) * tileDepth);
+                    if (ReachesRoad(centerLine, spot, plot.along * (size.x * scale.x * 0.5f), across * (size.z * scale.z * 0.5f)))
+                    {
+                        skipped++; // the route has a few boxes on its junctions
+                        continue;
+                    }
+                    placements.Add(new RouteBuildings.Placement
+                    {
+                        model = (int)choice,
+                        position = new Vector3(spot.x, plot.baseY, spot.y),
+                        yaw = yaw,
+                        scale = scale,
+                        wallTint = tint,
+                    });
+                    counts[(int)choice]++;
+                }
+            }
+        }
+
+        if (placements.Count == 0)
+        {
+            Debug.LogWarning($"[Route] {plots.Count} boxes read, none placed - the route keeps its box buildings.");
+            return;
+        }
+        boxes.gameObject.SetActive(false);
+        GameObject holder = new GameObject("RouteBuildings");
+        holder.transform.SetParent(route.transform, false);
+        RouteBuildings buildings = holder.AddComponent<RouteBuildings>();
+        typeof(RouteBuildings).GetField("models", PrivateInstance)?.SetValue(buildings, models);
+        typeof(RouteBuildings).GetField("placements", PrivateInstance)?.SetValue(buildings, placements.ToArray());
+
+        string summary = "";
+        for (int i = 0; i < counts.Length; i++)
+            summary += $"{(BuildingModel)i} {counts[i]}{(models[i] == null ? " (no model)" : "")}, ";
+        Debug.Log($"[Route] {plots.Count} buildings -> {placements.Count} models ({skipped} left out, on the road): {summary.TrimEnd(',', ' ')}.");
+    }
+
+    // Residential boxes by floor count (wide low ones are copies of the house or the public
+    // building), industrial by size, and the mosques.
+    private static BuildingModel ChooseBuildingModel(RouteBox plot)
+    {
+        if (plot.kind == "Bld_Mosque")
+            return BuildingModel.Mosque;
+        if (plot.kind == "Bld_Industrial")
+            return plot.width * plot.depth > 1200f ? BuildingModel.Warehouse : BuildingModel.Workshop;
+        int floors = Mathf.RoundToInt(plot.wallHeight / 3.1f);
+        if (floors <= 1)
+            return BuildingModel.ShopRow;
+        if (floors == 2)
+            return BuildingModel.House2;
+        if (floors == 3)
+            return plot.width > 40f ? BuildingModel.Public : BuildingModel.Apartment3;
+        if (floors == 4)
+            return BuildingModel.Apartment4;
+        if (floors == 5)
+            return BuildingModel.Apartment5;
+        return BuildingModel.Apartment8;
+    }
+
+    // Whether a footprint (center, half extents along and across) reaches onto the road band:
+    // from the far shoulder of the opposite carriageway (28.5 m left of the center line) to
+    // the right guardrail (9.3 m right), plus a meter.
+    private static bool ReachesRoad(Vector3[] centerLine, Vector2 center, Vector2 halfAlong, Vector2 halfAcross)
+    {
+        for (int k = 0; k < 9; k++)
+        {
+            Vector2 p = center + halfAlong * ((k % 3) - 1) + halfAcross * ((k / 3) - 1);
+            float best = float.MaxValue, side = 0f;
+            for (int i = 0; i + 1 < centerLine.Length; i++)
+            {
+                Vector2 a = new Vector2(centerLine[i].x, centerLine[i].z);
+                Vector2 ab = new Vector2(centerLine[i + 1].x, centerLine[i + 1].z) - a, ap = p - a;
+                if (ap.sqrMagnitude > 10000f)
+                    continue; // > 100 m away
+                float t = Mathf.Clamp01(Vector2.Dot(ap, ab) / Mathf.Max(0.0001f, ab.sqrMagnitude));
+                Vector2 off = ap - ab * t;
+                if (off.sqrMagnitude < best)
+                {
+                    best = off.sqrMagnitude;
+                    side = Vector2.Dot(off, new Vector2(ab.y, -ab.x).normalized); // + right of travel
+                }
+            }
+            if (best < float.MaxValue && side > -29.5f && side < 10.3f)
+                return true;
+        }
+        return false;
+    }
+
+    private static Vector2 NearestRoadPoint(Vector3[] centerLine, Vector2 point)
+    {
+        Vector2 best = point;
+        float bestDistance = float.MaxValue;
+        for (int i = 0; i < centerLine.Length; i++)
+        {
+            Vector2 p = new Vector2(centerLine[i].x, centerLine[i].z);
+            float distance = (p - point).sqrMagnitude;
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = p;
+            }
+        }
+        return best;
+    }
+
+    // The boxes in the route's Buildings meshes, one per connected piece (vertices that share
+    // a triangle, or a position - a building's walls and roof are in different meshes).
+    private static List<RouteBox> ReadRouteBoxes(MeshFilter[] filters)
+    {
+        var vertexList = new List<Vector3>();
+        var parts = new List<(int first, Mesh mesh, Material[] materials)>();
+        var allMaterials = new List<Material>();
+        foreach (MeshFilter filter in filters)
+        {
+            MeshRenderer renderer = filter.GetComponent<MeshRenderer>();
+            if (filter.sharedMesh == null || renderer == null)
+                continue;
+            parts.Add((vertexList.Count, filter.sharedMesh, renderer.sharedMaterials));
+            allMaterials.AddRange(renderer.sharedMaterials);
+            Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+            foreach (Vector3 v in filter.sharedMesh.vertices)
+                vertexList.Add(toWorld.MultiplyPoint3x4(v));
+        }
+        Vector3[] vertices = vertexList.ToArray();
+
+        var parent = new int[vertices.Length];
+        for (int i = 0; i < parent.Length; i++)
+            parent[i] = i;
+        int Find(int a)
+        {
+            while (parent[a] != a)
+                a = parent[a] = parent[parent[a]];
+            return a;
+        }
+        void Union(int a, int b)
+        {
+            a = Find(a);
+            b = Find(b);
+            if (a != b)
+                parent[a] = b;
+        }
+
+        var materialOf = new string[vertices.Length];
+        foreach ((int first, Mesh mesh, Material[] materials) in parts)
+        {
+            for (int s = 0; s < mesh.subMeshCount; s++)
+            {
+                string name = s < materials.Length && materials[s] != null ? materials[s].name : "";
+                int[] triangles = mesh.GetTriangles(s);
+                for (int t = 0; t < triangles.Length; t += 3)
+                {
+                    int a = first + triangles[t], b = first + triangles[t + 1], c = first + triangles[t + 2];
+                    Union(a, b);
+                    Union(b, c);
+                    materialOf[a] = materialOf[b] = materialOf[c] = name;
+                }
+            }
+        }
+        var byPosition = new Dictionary<Vector3Int, int>();
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3Int key = Vector3Int.RoundToInt(vertices[i] * 100f);
+            if (byPosition.TryGetValue(key, out int other))
+                Union(i, other);
+            else
+                byPosition[key] = i;
+        }
+
+        var pieces = new Dictionary<int, List<int>>();
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if (materialOf[i] == null)
+                continue;
+            int root = Find(i);
+            if (!pieces.TryGetValue(root, out List<int> list))
+                pieces[root] = list = new List<int>();
+            list.Add(i);
+        }
+
+        var colors = new Dictionary<string, Color>();
+        foreach (Material material in allMaterials)
+        {
+            if (material != null && !colors.ContainsKey(material.name))
+                colors[material.name] = material.HasProperty("baseColorFactor") ? material.GetColor("baseColorFactor")
+                    : material.HasProperty("_BaseColor") ? material.GetColor("_BaseColor") : Color.white;
+        }
+
+        var boxes = new List<RouteBox>();
+        foreach (List<int> piece in pieces.Values)
+        {
+            string kind = null;
+            float baseY = float.MaxValue, wallTop = float.MinValue;
+            Vector2 mean = Vector2.zero;
+            foreach (int i in piece)
+            {
+                baseY = Mathf.Min(baseY, vertices[i].y);
+                if (materialOf[i] != "Bld_Roof")
+                {
+                    wallTop = Mathf.Max(wallTop, vertices[i].y);
+                    kind ??= materialOf[i];
+                }
+                mean += new Vector2(vertices[i].x, vertices[i].z);
+            }
+            if (kind == null)
+                continue; // a stray roof
+            mean /= piece.Count;
+
+            // The smallest rectangle around the footprint, at whole degrees.
+            float bestArea = float.MaxValue;
+            RouteBox box = default;
+            for (int degrees = 0; degrees < 90; degrees++)
+            {
+                float a = degrees * Mathf.Deg2Rad;
+                Vector2 u = new Vector2(Mathf.Cos(a), Mathf.Sin(a)), v = new Vector2(-u.y, u.x);
+                float minU = float.MaxValue, maxU = float.MinValue, minV = float.MaxValue, maxV = float.MinValue;
+                foreach (int i in piece)
+                {
+                    Vector2 p = new Vector2(vertices[i].x, vertices[i].z) - mean;
+                    float pu = Vector2.Dot(p, u), pv = Vector2.Dot(p, v);
+                    minU = Mathf.Min(minU, pu); maxU = Mathf.Max(maxU, pu);
+                    minV = Mathf.Min(minV, pv); maxV = Mathf.Max(maxV, pv);
+                }
+                float lengthU = maxU - minU, lengthV = maxV - minV;
+                if (lengthU * lengthV >= bestArea)
+                    continue;
+                bestArea = lengthU * lengthV;
+                box.center = mean + u * ((minU + maxU) * 0.5f) + v * ((minV + maxV) * 0.5f);
+                box.along = lengthU >= lengthV ? u : v;
+                box.width = Mathf.Max(lengthU, lengthV);
+                box.depth = Mathf.Min(lengthU, lengthV);
+            }
+            box.baseY = baseY;
+            box.wallHeight = wallTop - baseY;
+            box.kind = kind;
+            box.color = colors.TryGetValue(kind, out Color color) ? color : Color.white;
+            boxes.Add(box);
+        }
+        return boxes;
     }
 
     // Road_Asphalt's vertices run edge, edge per cross-section (the second and later sections
