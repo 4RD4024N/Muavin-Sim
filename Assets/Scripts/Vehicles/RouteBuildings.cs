@@ -22,12 +22,39 @@ public class RouteBuildings : MonoBehaviour
     [SerializeField] private Placement[] placements = new Placement[0];
     [SerializeField, Range(0.001f, 0.1f)] private float cullScreenHeight = 0.012f;
 
+    public static RouteBuildings Instance { get; private set; }
+
+    // What's built, and where each one stands (for clearing a stop's area).
+    private readonly System.Collections.Generic.List<(GameObject building, Bounds bounds)> built =
+        new System.Collections.Generic.List<(GameObject, Bounds)>();
+
     // The glTF materials' color (glTFast), and the URP one for anything else.
     private static readonly int GltfBaseColor = Shader.PropertyToID("baseColorFactor");
     private static readonly int UrpBaseColor = Shader.PropertyToID("_BaseColor");
 
+    private void OnDestroy()
+    {
+        if (Instance == this)
+            Instance = null;
+    }
+
+    // Hides the buildings reaching into 'area' (a stop's footprint, world space) and shows the
+    // rest; null shows them all.
+    public void ClearArea(Bounds? area)
+    {
+        foreach ((GameObject building, Bounds bounds) in built)
+        {
+            if (building == null)
+                continue;
+            bool show = !area.HasValue || !area.Value.Intersects(bounds);
+            if (building.activeSelf != show)
+                building.SetActive(show);
+        }
+    }
+
     private void Awake()
     {
+        Instance = this;
         var block = new MaterialPropertyBlock();
         foreach (Placement placement in placements)
         {
@@ -43,6 +70,11 @@ public class RouteBuildings : MonoBehaviour
             LODGroup lod = building.AddComponent<LODGroup>();
             lod.SetLODs(new[] { new LOD(cullScreenHeight, renderers) });
             lod.RecalculateBounds();
+
+            Bounds bounds = new Bounds(placement.position, Vector3.zero);
+            foreach (Renderer renderer in renderers)
+                bounds.Encapsulate(renderer.bounds);
+            built.Add((building, bounds));
         }
     }
 

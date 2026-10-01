@@ -68,6 +68,9 @@ public class PlayerController : NetworkBehaviour
     private NetworkTransform networkTransform;
     private InputSystem_Actions inputActions;
     private Renderer[] visualBodyRenderers;
+    // Aiming into a luggage bay whose door is shut (for the prompt).
+    private bool bayClosedHint;
+
     // The rigged figure's clips (crouch, carry, sit) - without it the figure is squashed to crouch.
     private HumanAnimator humanAnimator;
     private HumanoidLimbAnimator limbAnimator; // the older segmented figure
@@ -246,6 +249,20 @@ public class PlayerController : NetworkBehaviour
         if (drivingVehicle != null)
             return; // C is cruise control while driving
         netIsCrouching.Value = !netIsCrouching.Value;
+    }
+
+    // From the server: to 'position' (a new trip back at the start terminal). Whoever rides in
+    // the bus (parented to it) or drives it goes along with the bus instead.
+    [Rpc(SendTo.Owner)]
+    public void TeleportOwnerRpc(Vector3 position)
+    {
+        if (drivingVehicle != null || transform.parent != null)
+            return;
+        bool wasEnabled = controller.enabled;
+        controller.enabled = false;
+        transform.position = position;
+        verticalVelocity = Vector3.zero;
+        controller.enabled = wasEnabled;
     }
 
     private void HandleCrouchChanged(bool previous, bool current)
@@ -1082,11 +1099,18 @@ public class PlayerController : NetworkBehaviour
 
         BaggageCompartment hitCompartment = null;
         Vector3 hitPoint = default;
+        bayClosedHint = false;
 
         if (cameraTransform != null &&
             Physics.Raycast(cameraTransform.position, cameraTransform.forward, out RaycastHit hitInfo, placementRange, ~0, QueryTriggerInteraction.Collide))
         {
             hitCompartment = hitInfo.collider.GetComponentInParent<BaggageCompartment>();
+            // Only through an open bay door (opened from beside it, E).
+            if (hitCompartment != null && BusHatches.Instance != null && !BusHatches.Instance.IsBayOpen(hitCompartment.Index))
+            {
+                hitCompartment = null;
+                bayClosedHint = true;
+            }
             // Looking into the bay picks the spot on its floor, so bags can go to the far side.
             if (hitCompartment != null)
                 hitPoint = hitCompartment.AimPoint(new Ray(cameraTransform.position, cameraTransform.forward), hitInfo.point);
@@ -1158,7 +1182,12 @@ public class PlayerController : NetworkBehaviour
                 continue;
             StowedBag stowed = hit.collider.GetComponent<StowedBag>();
             if (stowed != null)
+            {
+                BaggageCompartment bay = stowed.GetComponentInParent<BaggageCompartment>();
+                if (bay != null && BusHatches.Instance != null && !BusHatches.Instance.IsBayOpen(bay.Index))
+                    return null; // behind a closed bay door
                 return stowed;
+            }
             if (!hit.collider.isTrigger)
                 return null; // something solid in front of it
         }
@@ -1178,7 +1207,7 @@ public class PlayerController : NetworkBehaviour
         currentInteractable = aimedStowedBag == null && !stowing && cameraTransform != null
             ? FindAimedInteractable(cameraTransform.position, cameraTransform.forward)
             : null;
-        bool showPrompt = currentInteractable != null || aimedStowedBag != null || stowing;
+        bool showPrompt = currentInteractable != null || aimedStowedBag != null || stowing || (bayClosedHint && heldBaggage != null);
         if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != showPrompt)
             interactionPromptRoot.SetActive(showPrompt);
 
@@ -1190,6 +1219,8 @@ public class PlayerController : NetworkBehaviour
             interactionPromptText.text = PromptFor(currentInteractable);
         else if (aimedStowedBag != null && aimedStowedBag.Bag != null)
             interactionPromptText.text = $"R - Bagajı çıkar ({BagLabel(aimedStowedBag.Bag)})";
+        else if (bayClosedHint && heldBaggage != null && !stowing)
+            interactionPromptText.text = "Bagaj kapağı kapalı - yanına gidip E ile aç";
         else if (stowing)
             interactionPromptText.text = aimedPlacementValid
                 ? "Sol tık - Bölmeye yerleştir   PgUp/PgDn - döndür"
@@ -1292,6 +1323,26 @@ public class PlayerController : NetworkBehaviour
                 return units > 0 ? $"E - İkram kasası al ({units} ürün tezgâha, {level})"
                     : stock.CounterFull ? $"İkram deposu - tezgâh dolu ({level})"
                     : $"İkram deposu - eksikler depoda da yok, marketten al ({level})";
+            }
+            case BusHatch hatch:
+            {
+                BusHatches hatches = BusHatches.Instance;
+                bool open = hatches != null && hatches.IsOpen(hatch.Index);
+                return $"E - {hatches?.Label(hatch.Index) ?? "Kapak"} kapağını {(open ? "kapat" : "aç")}";
+            }
+            case EngineAccess:
+            {
+                BusEngine engine = FindAnyObjectByType<BusEngine>();
+                if (engine == null)
+                    return target.Prompt;
+                if (engine.Working)
+                    return $"Motor üzerinde çalışılıyor... {engine.WorkSecondsLeft:0} sn";
+                return engine.CurrentFault switch
+                {
+                    BusEngine.Fault.Stalled => "E - Motoru tamir et (kopan kayış)",
+                    BusEngine.Fault.LowPower => "E - Motoru tamir et (tıkalı yakıt filtresi)",
+                    _ => $"E - Motor bakımı yap (motor %{engine.Health * 100f:0})",
+                };
             }
             case MarketStand:
             {

@@ -78,6 +78,31 @@ public class VehicleHud : MonoBehaviour
         panel.SetActive(false);
     }
 
+    // The check-engine light: red stopped, amber weak, otherwise how worn it is.
+    private static string EngineStatus(BusEngine engine)
+    {
+        if (engine == null || !engine.IsSpawned)
+            return "";
+        return engine.CurrentFault switch
+        {
+            BusEngine.Fault.Stalled => "   <color=#F25A4B><b>MOTOR</b></color>",
+            BusEngine.Fault.LowPower => "   <color=#F2D24B><b>MOTOR</b></color>",
+            _ => $"   <size=16><color={(engine.Health < 0.35f ? "#F2D24B" : "#FFFFFF")}>Motor %{engine.Health * 100f:0}</color></size>",
+        };
+    }
+
+    // The tires: a burst one in red (the speed is capped), otherwise the most worn one.
+    private static string TireStatus(TireSystem tires)
+    {
+        if (tires == null || !tires.IsSpawned)
+            return "";
+        if (tires.AnyFlat)
+            return "   <color=#F25A4B><b>LASTİK PATLAK</b> (L)</color>";
+        float worst = tires.WorstWear;
+        string color = worst > 0.6f ? "#F25A4B" : worst > 0.35f ? "#F2D24B" : "#FFFFFF";
+        return $"   <size=16><color={color}>Lastik %{worst * 100f:0}</color></size>";
+    }
+
     // Driving time since the last break against the 4.5 h limit (yellow in its last half hour,
     // red past it), and today's driving against 9 h.
     private static string TachographLine(Tachograph tachograph)
@@ -155,7 +180,8 @@ public class VehicleHud : MonoBehaviour
             limitLine = $"<color=#7CC8FF>Sabit {vehicle.CruiseSpeed * 3.6f:0}</color>   " + limitLine;
         detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>\n<size=20>{limitLine}</size>";
 
-        tachographText.text = TachographLine(vehicle.GetComponent<Tachograph>());
+        tachographText.text = TachographLine(vehicle.GetComponent<Tachograph>()) + TireStatus(vehicle.GetComponent<TireSystem>())
+                              + EngineStatus(vehicle.GetComponent<BusEngine>());
 
         float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));
         rpmFill.anchorMax = new Vector2(fraction, 1f);

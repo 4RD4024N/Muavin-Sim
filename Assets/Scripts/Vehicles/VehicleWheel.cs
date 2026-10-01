@@ -31,6 +31,14 @@ public class VehicleWheel : MonoBehaviour
 
     public bool IsSteerable => isSteerable;
     public float Radius => radius; // world meters
+
+    // A burst tire (TireSystem): the rim sits lower on the collapsed tire, it grips far less
+    // and drags - so the bus sags at that corner and pulls toward it.
+    public bool IsFlat { get; private set; }
+    public void SetFlat(bool flat) => IsFlat = flat;
+    private float RollingRadius => IsFlat ? radius * 0.75f : radius;
+    private const float FlatGrip = 0.45f;
+    private const float FlatDrag = 2.5f; // m/s² of this wheel's share of the mass
     public bool IsGrounded { get; private set; }
     // How far the spring is squeezed right now (0 = hanging fully extended).
     public float Compression { get; private set; }
@@ -135,7 +143,7 @@ public class VehicleWheel : MonoBehaviour
         Vector3 anchor = transform.position + hullUp * suspensionTravel;
         SuspensionAnchor = anchor;
 
-        IsGrounded = FindGround(anchor, -hullUp, maxSpring + radius, body, out RaycastHit hit);
+        IsGrounded = FindGround(anchor, -hullUp, maxSpring + RollingRadius, body, out RaycastHit hit);
         if (!IsGrounded)
         {
             springLength = maxSpring;
@@ -144,7 +152,7 @@ public class VehicleWheel : MonoBehaviour
             return;
         }
 
-        springLength = Mathf.Clamp(hit.distance - radius, 0f, maxSpring);
+        springLength = Mathf.Clamp(hit.distance - RollingRadius, 0f, maxSpring);
         float compression = maxSpring - springLength;
         Compression = compression;
         // Compression rate straight from the hull's velocity at the anchor - no spikes when a
@@ -165,13 +173,13 @@ public class VehicleWheel : MonoBehaviour
 
         // Grip below 1 removes only part of the sideways slip each step: removing all of it at
         // once over-corrects yaw and makes the hull oscillate.
-        float lateral = -sideSpeed * massShare / dt * lateralGrip;
+        float lateral = -sideSpeed * massShare / dt * lateralGrip * (IsFlat ? FlatGrip : 1f);
 
         // Friction circle: a lightly loaded wheel can't grip hard, an unloaded one not at all.
         // Sideways grip gets first claim and drive/brake only the remainder - scaling both
         // down together let full throttle eat the rear wheels' cornering grip, so the bus
         // stopped turning under power.
-        float maxTire = tireFriction * suspensionForce;
+        float maxTire = tireFriction * suspensionForce * (IsFlat ? FlatGrip : 1f);
         pendingLateral = Mathf.Clamp(lateral, -maxTire, maxTire);
         LongitudinalLimit = Mathf.Sqrt(Mathf.Max(0f, maxTire * maxTire - pendingLateral * pendingLateral));
 
@@ -192,6 +200,8 @@ public class VehicleWheel : MonoBehaviour
             return;
 
         float longitudinal = driveForce;
+        if (IsFlat)
+            brakeForce += FlatDrag * massShare; // the collapsed tire drags
         if (brakeForce > 0f)
         {
             float stopForce = Mathf.Abs(ForwardSpeed) * massShare / dt;

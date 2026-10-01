@@ -112,6 +112,14 @@ public class Vehicle : Interactable
     [Header("Wheels (steerable front wheel(s) turn; all wheels drive)")]
     [SerializeField] private VehicleWheel[] steerableWheels;
     [SerializeField] private VehicleWheel[] allWheels;
+    // Tire wear and blowouts (on the bus): a flat tire caps the speed.
+    private TireSystem tires;
+    // Breakdowns (on the bus): a stalled engine gives nothing, a weak one less and slower.
+    private BusEngine engine;
+    public VehicleWheel[] AllWheels => allWheels;
+    private bool EngineDead => engine != null && engine.Stalled;
+    private float TopSpeed => Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : maxSpeed,
+                                        engine != null ? engine.TopSpeedCap : maxSpeed);
 
     private readonly NetworkVariable<ulong> driverClientId = new NetworkVariable<ulong>(
         UnoccupiedSentinel,
@@ -177,7 +185,7 @@ public class Vehicle : Interactable
     public int Gear => SimulatesLocally ? drivetrain.Gear : netGear.Value;
     public bool Handbrake => handbrake;
     public float CruiseSpeed => cruiseSpeed;
-    public bool EngineRunning => IsOccupied;
+    public bool EngineRunning => IsOccupied && !EngineDead;
     public string GearLabel => drivetrain.GearLabel;
     public string GearModeLabel => drivetrain.ModeLabel;
     public float RedlineRpm => drivetrain.RedlineRpm;
@@ -214,6 +222,8 @@ public class Vehicle : Interactable
         MakeBodyCollidersFrictionless();
         BuildDrivenAxles();
         BuildAllAxles();
+        tires = GetComponent<TireSystem>();
+        engine = GetComponent<BusEngine>();
         if (steeringWheel != null)
             steeringWheelRest = steeringWheel.localRotation;
         MeasureDriveWheelRadius();
@@ -522,7 +532,7 @@ public class Vehicle : Interactable
             else
             {
                 wantReverse = throttle < 0f;
-                float limit = throttle > 0f ? maxSpeed : reverseMaxSpeed;
+                float limit = throttle > 0f ? TopSpeed : reverseMaxSpeed;
                 accelerator = Mathf.Abs(forwardSpeed) < limit ? Mathf.Abs(throttle) : 0f; // speed limiter
             }
         }
@@ -533,7 +543,7 @@ public class Vehicle : Interactable
             // doesn't brake - rolling faster downhill just closes the throttle.
             float error = cruiseSpeed - forwardSpeed;
             cruiseThrottle = Mathf.Clamp01(cruiseThrottle + error * cruiseIntegralGain * dt);
-            accelerator = forwardSpeed < maxSpeed ? Mathf.Clamp01(cruiseThrottle + error * cruiseGain) : 0f;
+            accelerator = forwardSpeed < TopSpeed ? Mathf.Clamp01(cruiseThrottle + error * cruiseGain) : 0f;
             wantReverse = false;
         }
         else if (!driving || Mathf.Abs(forwardSpeed) < 0.3f)
@@ -555,7 +565,8 @@ public class Vehicle : Interactable
         }
         brakeAmount = Mathf.Clamp01(brake / Mathf.Max(1f, brakeForce));
 
-        float drive = drivetrain.Step(accelerator, wantReverse, driving, forwardSpeed, DriveWheelRadius, dt);
+        float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
+            forwardSpeed, DriveWheelRadius, dt);
         if (IsSpawned && IsOwner)
         {
             if (Mathf.Abs(netEngineRpm.Value - drivetrain.Rpm) > 10f)
@@ -582,10 +593,12 @@ public class Vehicle : Interactable
 
         // Step 1: every wheel finds the ground, pushes the suspension and works out its grip.
         int groundedCount = 0;
-        foreach (VehicleWheel wheel in allWheels)
+        for (int w = 0; w < allWheels.Length; w++)
         {
+            VehicleWheel wheel = allWheels[w];
             if (wheel == null)
                 continue;
+            wheel.SetFlat(tires != null && tires.IsFlat(w));
 
             float wheelFriction = wheel.IsSteerable ? tireFriction * steeredWheelGrip : tireFriction;
             wheel.UpdateContact(body, hullForward, hullUp, currentSteerAngle, lateralGrip, wheelFriction, massShare, dt);

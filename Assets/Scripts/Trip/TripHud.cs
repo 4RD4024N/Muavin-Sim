@@ -21,6 +21,10 @@ public class TripHud : MonoBehaviour
     private GameObject reportPanel;
     private Text reportText;
     private Text reportButtonLabel;
+    // The host's pick of line for the next trip (cycled through the open ones).
+    private GameObject lineButton;
+    private Text lineButtonLabel;
+    private int chosenLine = -1;
     private readonly Queue<string> toasts = new Queue<string>();
     private float toastUntil;
     private float refreshTimer;
@@ -90,7 +94,7 @@ public class TripHud : MonoBehaviour
         reportPanel.transform.SetParent(transform, false);
         RectTransform rect = (RectTransform)reportPanel.transform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
-        rect.sizeDelta = new Vector2(660f, 820f);
+        rect.sizeDelta = new Vector2(660f, 940f);
         reportPanel.GetComponent<Image>().color = new Color(0.08f, 0.09f, 0.12f, 0.94f);
 
         reportText = CreateText(reportPanel.transform, 24, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(600f, 700f));
@@ -105,6 +109,16 @@ public class TripHud : MonoBehaviour
         buttonObj.GetComponent<Button>().onClick.AddListener(OnReportButton);
         reportButtonLabel = CreateText(buttonObj.transform, 26, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(260f, 54f));
         reportButtonLabel.text = "Sonraki sefer";
+
+        lineButton = new GameObject("Line", typeof(RectTransform), typeof(Image), typeof(Button));
+        lineButton.transform.SetParent(reportPanel.transform, false);
+        RectTransform lineRect = (RectTransform)lineButton.transform;
+        lineRect.anchorMin = lineRect.anchorMax = lineRect.pivot = new Vector2(0.5f, 0f);
+        lineRect.anchoredPosition = new Vector2(0f, 88f);
+        lineRect.sizeDelta = new Vector2(520f, 46f);
+        lineButton.GetComponent<Image>().color = new Color(0.2f, 0.3f, 0.4f);
+        lineButton.GetComponent<Button>().onClick.AddListener(OnLineButton);
+        lineButtonLabel = CreateText(lineButton.transform, 22, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(520f, 46f));
 
         reportPanel.SetActive(false);
     }
@@ -133,6 +147,8 @@ public class TripHud : MonoBehaviour
             (r.missedStops > 0 ? $"Kaçırılan durak ({r.missedStops}): {Money(-r.missedStopPenalty)}\n" : "") +
             (r.speedingTickets > 0 ? $"Polis cezası ({r.speedingTickets} hız ihlali" + (r.policeEvasions > 0 ? $", {r.policeEvasions} kez durmadın" : "") + $"): {Money(-r.speedingFines)}\n" : "") +
             (r.supplyCosts > 0 ? $"İkram alımı (market): {Money(-r.supplyCosts)}\n" : "") +
+            (r.tireCosts > 0 ? $"Lastik tamiri: {Money(-r.tireCosts)}\n" : "") +
+            (r.repairCosts > 0 ? $"Motor tamiri / bakımı: {Money(-r.repairCosts)}\n" : "") +
             (r.tachoViolations > 0 ? $"Takograf cezası ({r.tachoViolations} kontrol): {Money(-r.tachoFines)}\n" : "") +
             (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
             $"Teslim edilen bagaj: {r.bagsDelivered}" + (r.bagBonus > 0 ? $" ({Money(r.bagBonus)})" : "") + "\n" +
@@ -143,6 +159,14 @@ public class TripHud : MonoBehaviour
         // The host starts the next trip; the others just close the report and wait for it.
         bool host = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
         reportButtonLabel.text = host ? "Sonraki sefer" : "Kapat";
+        lineButton.SetActive(host && trip != null);
+        if (trip != null)
+        {
+            if (chosenLine < 0 || chosenLine >= trip.Lines.Length || !TripManager.LineUnlocked(trip.Lines[chosenLine]))
+                chosenLine = HighestOpenLine(trip);
+            UpdateLineButton(trip);
+            reportText.text += LinesSummary(trip);
+        }
         reportPanel.SetActive(true);
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
@@ -153,7 +177,55 @@ public class TripHud : MonoBehaviour
     {
         CloseReport();
         if (NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer)
-            TripManager.Instance?.RequestNextTrip();
+            TripManager.Instance?.RequestNextTrip(chosenLine);
+    }
+
+    private void OnLineButton()
+    {
+        TripManager trip = TripManager.Instance;
+        if (trip == null)
+            return;
+        // The next open line, round again.
+        for (int step = 1; step <= trip.Lines.Length; step++)
+        {
+            int candidate = (chosenLine + step) % trip.Lines.Length;
+            if (TripManager.LineUnlocked(trip.Lines[candidate]))
+            {
+                chosenLine = candidate;
+                break;
+            }
+        }
+        UpdateLineButton(trip);
+    }
+
+    private static int HighestOpenLine(TripManager trip)
+    {
+        int best = 0;
+        for (int i = 0; i < trip.Lines.Length; i++)
+        {
+            if (TripManager.LineUnlocked(trip.Lines[i]))
+                best = i;
+        }
+        return best;
+    }
+
+    private void UpdateLineButton(TripManager trip)
+    {
+        TripManager.Line line = trip.Lines[chosenLine];
+        lineButtonLabel.text = $"Hat: {trip.OriginName.Replace(" Otogarı", "")} → {line.destination} ({line.length / 1000f:0} km)  ▸ değiştir";
+    }
+
+    // Every line: open ones with their length and fare, the rest with the level they open at.
+    private static string LinesSummary(TripManager trip)
+    {
+        string text = "\n<b>Hatlar</b>\n";
+        foreach (TripManager.Line line in trip.Lines)
+        {
+            text += TripManager.LineUnlocked(line)
+                ? $"<color=#7CE07C>{line.destination}</color> - {line.length / 1000f:0} km, bilet {line.fare} TL" + (line.restStopAt > 0f ? ", molalı" : "") + "\n"
+                : $"<color=#888888>{line.destination} - {line.length / 1000f:0} km (Seviye {line.unlockLevel})</color>\n";
+        }
+        return text;
     }
 
     private void CloseReport()
@@ -194,7 +266,7 @@ public class TripHud : MonoBehaviour
             return;
         }
 
-        statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + "\n" + CountsLine(trip);
+        statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + TireLine() + EngineLine() + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();
     }
 
@@ -253,6 +325,36 @@ public class TripHud : MonoBehaviour
         return left >= 0f
             ? $"   <size=24>Varışa: <b>{Clock(left)}</b></size>"
             : $"   <size=24><color=#F07070>Varış {Clock(left)} gecikti</color></size>";
+    }
+
+    // A breakdown: what to do about it, or how long the work still takes.
+    private static string EngineLine()
+    {
+        BusEngine engine = FindAnyObjectByType<BusEngine>();
+        if (engine == null || !engine.IsSpawned)
+            return "";
+        if (engine.Working)
+            return $"   <size=24><color=#F2D24B>Motorda çalışılıyor: {engine.WorkSecondsLeft:0} sn</color></size>";
+        return engine.CurrentFault switch
+        {
+            BusEngine.Fault.Stalled => "   <size=24><color=#F25A4B><b>MOTOR DURDU</b> - arkadaki motor kapağını aç (E), motora E</color></size>",
+            BusEngine.Fault.LowPower => "   <size=24><color=#F2D24B><b>MOTOR ARIZASI</b> - güç düşük, durup tamir et</color></size>",
+            _ => "",
+        };
+    }
+
+    // A burst tire: the call to make, or how long the roadside service still takes.
+    private static string TireLine()
+    {
+        TireSystem tires = FindAnyObjectByType<TireSystem>();
+        if (tires == null || !tires.IsSpawned)
+            return "";
+        return tires.CurrentService switch
+        {
+            TireSystem.Service.Coming => $"   <size=24><color=#F2D24B>Lastikçi yolda: {Clock(tires.ServiceSecondsLeft)}</color></size>",
+            TireSystem.Service.Working => $"   <size=24><color=#F2D24B>Lastik değiştiriliyor: {tires.ServiceSecondsLeft:0} sn</color></size>",
+            _ => tires.AnyFlat ? "   <size=24><color=#F25A4B><b>LASTİK PATLAK</b> - L: lastikçi çağır</color></size>" : "",
+        };
     }
 
     // A police checkpoint ahead: how far, then whether the bus is where it should stop.

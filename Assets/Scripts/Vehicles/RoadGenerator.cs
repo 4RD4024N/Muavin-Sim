@@ -105,6 +105,7 @@ public class RoadGenerator : NetworkBehaviour
     public float RoadWidth => roadWidth;
     public bool IsFixedRoute => route != null && route.Length >= 2;
     public float RouteLength => IsFixedRoute ? route[route.Length - 1].distance : 0f;
+    public float StartDistance => fixedRouteStart; // where the terminal is
     public bool HasRoad => NodeCount >= 2 && shown;
 
     private int NodeCount => IsFixedRoute ? route.Length : nodes != null ? nodes.Count : 0;
@@ -265,14 +266,15 @@ public class RoadGenerator : NetworkBehaviour
     // right side 'rightEdgeFromCenter' meters from the bus's center line to the road's edge.
     // On a fixed route the bus is put on the road instead: squared up in its lane where it is,
     // or back at the start when it's off the route or too near the end for another trip.
-    public void ServerResetUnderBus(float busCenterFromRoadCenter)
+    // 'toStart': back to the route's start (each trip begins at its terminal).
+    public void ServerResetUnderBus(float busCenterFromRoadCenter, bool toStart = false)
     {
         if (!IsServer)
             return;
         if (IsFixedRoute)
         {
             float along = ProgressAlong(BusPoint, out float off);
-            if (off > rebuildIfOffRoad || along > RouteLength - fixedRouteReserve)
+            if (toStart || off > rebuildIfOffRoad || along > RouteLength - fixedRouteReserve)
                 along = fixedRouteStart;
             if (SampleAt(along, out Vector3 center, out Vector3 direction))
                 PutBusOnRoad(center + Vector3.Cross(Vector3.up, direction) * busCenterFromRoadCenter, direction);
@@ -473,25 +475,46 @@ public class RoadGenerator : NetworkBehaviour
             TripHud.Toast("Otobüs yola geri alındı.");
     }
 
-    // On the peer simulating the bus: stopped, its hull centered on 'ground' (a point on the
-    // road), facing 'direction'. False where another peer drives it.
+    // Stopped, its hull centered on 'ground' (a point on the road), facing 'direction' - here
+    // on the peer simulating the bus, or (from the server) on the one that does. True when it
+    // was moved here.
     private bool PutBusOnRoad(Vector3 ground, Vector3 direction)
     {
         Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
-        if (body == null || body.isKinematic)
+        if (body == null)
             return false;
 
         Vector3 right = Vector3.Cross(Vector3.up, direction);
         Vector3 offset = transform.position - BusCenter; // root vs. hull center, flat
         offset.y = 0f;
         Quaternion rotation = Quaternion.LookRotation(right, Vector3.up); // local -X (the front) along the road
+        Vector3 position = ground + Vector3.up * 0.5f + rotation * Quaternion.Inverse(transform.rotation) * offset;
+        if (body.isKinematic)
+        {
+            if (IsServer && IsSpawned && !IsOwner)
+                PlaceBusOwnerRpc(position, rotation);
+            return false;
+        }
+        PlaceBus(body, position, rotation);
+        return true;
+    }
+
+    [Rpc(SendTo.Owner)]
+    private void PlaceBusOwnerRpc(Vector3 position, Quaternion rotation)
+    {
+        Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
+        if (body != null && !body.isKinematic)
+            PlaceBus(body, position, rotation);
+    }
+
+    private void PlaceBus(Rigidbody body, Vector3 position, Quaternion rotation)
+    {
         body.linearVelocity = Vector3.zero;
         body.angularVelocity = Vector3.zero;
-        body.position = ground + Vector3.up * 0.5f + rotation * Quaternion.Inverse(transform.rotation) * offset;
+        body.position = position;
         body.rotation = rotation;
-        transform.SetPositionAndRotation(body.position, rotation);
+        transform.SetPositionAndRotation(position, rotation);
         Physics.SyncTransforms();
-        return true;
     }
 
     // Editor (scene builder): where the bus stands at the start of a fixed route - its hull

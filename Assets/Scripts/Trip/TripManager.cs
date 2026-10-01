@@ -4,8 +4,11 @@ using Unity.Collections;
 using Unity.Netcode;
 using UnityEngine;
 
-// The trip loop, run by the server and mirrored to everyone. Trips follow each other: each
-// one starts at the terminal where the last one ended.
+// The trip loop, run by the server and mirrored to everyone. Every trip runs one of the lines
+// along the Ankara - Kırıkkale route, from Ankara's terminal at the route's start (the bus and
+// the crew are brought back there - the day between trips): short ones open from the start,
+// longer ones as the host's level rises (Line.unlockLevel). The host picks the next line on
+// the report.
 //   Boarding     - at the terminal: passengers wait by their bags. Load every bag into the
 //                  bus's luggage bay and its owner boards; check tickets. There's a departure
 //                  time; leaving late costs money, leaving without someone leaves them behind.
@@ -41,11 +44,6 @@ public class TripManager : NetworkBehaviour
 
     public static TripManager Instance { get; private set; }
 
-    private static readonly string[] Cities =
-    {
-        "İstanbul", "Ankara", "İzmir", "Bursa", "Antalya", "Konya", "Eskişehir", "Samsun", "Trabzon", "Adana", "Kayseri", "Denizli",
-    };
-
     private static readonly string[] WomenNames =
     {
         "Ayşe Yılmaz", "Fatma Demir", "Zeynep Şahin", "Emine Aydın", "Hatice Arslan", "Elif Kılıç",
@@ -58,6 +56,26 @@ public class TripManager : NetworkBehaviour
     };
 
     private static readonly CultureInfo Turkish = new CultureInfo("tr-TR");
+
+    [System.Serializable]
+    public struct Line
+    {
+        public string destination;
+        public float length;        // meters of route from the terminal to the destination
+        public float restStopAt;    // meters in to the rest stop; 0: no break on this line
+        public int fare;            // TL a checked ticket
+        public int unlockLevel;
+    }
+
+    [Header("Lines")]
+    [SerializeField] private string originName = "Ankara";
+    [SerializeField] private Line[] lines =
+    {
+        new Line { destination = "Mamak", length = 8000f, restStopAt = 0f, fare = 250, unlockLevel = 1 },
+        new Line { destination = "Hasanoğlan", length = 30000f, restStopAt = 16500f, fare = 400, unlockLevel = 2 },
+        new Line { destination = "Elmadağ", length = 38000f, restStopAt = 20000f, fare = 500, unlockLevel = 4 },
+        new Line { destination = "Kırıkkale", length = 73500f, restStopAt = 40000f, fare = 800, unlockLevel = 6 },
+    };
 
     [Header("Schedule")]
     [SerializeField] private float boardingSecondsBase = 120f;
@@ -76,11 +94,19 @@ public class TripManager : NetworkBehaviour
     // Prefab from Assets/Models/stops/RestStop.glb: the rest stop (bus stop model without it).
     // Same Point_BusDoor rule; Point_Stroll_* is where passengers spend the break.
     [SerializeField] private GameObject restStopModel;
+    // Prefab from Assets/Models/stops/BusTerminal.glb: the big terminal (otogar) at both ends of
+    // a line (the bus stop model without it). Same Point_BusDoor / Point_SignText /
+    // Point_Waiting_* markers, plus Point_TireShop where its tire shop stands.
+    [SerializeField] private GameObject terminalModel;
     // The rest stop's market counter (Assets/Models/stops/MarketStand.glb, placeholder shapes
     // without it), by the building's door: E buys a supply box for the galley. Front (the
     // customer side) toward the road, local -Z like the stop's.
     [SerializeField] private GameObject marketModel;
     [SerializeField] private Vector3 marketStandLocal = new Vector3(2.7f, 0.18f, 14.2f);
+    // The terminals' tire shop (Assets/Models/stops/TireShop.glb, placeholder shapes without
+    // it): past the platform's end ahead of the bus, back from the curb, front to the road.
+    [SerializeField] private GameObject tireShopModel;
+    [SerializeField] private Vector3 tireShopLocal = new Vector3(-13f, 0f, 5f);
     // Without a road (Q): a stop ahead is this far right of the line the front door is on.
     [SerializeField] private float stopPullOver = 2.5f;
     // The stop's Point_BusDoor sits this far inside the road's right edge (the bus's side 0.2 m
@@ -171,6 +197,8 @@ public class TripManager : NetworkBehaviour
     // Server time the timetable says the bus arrives (0 until it leaves the terminal).
     private readonly NetworkVariable<double> arrivalDue = new NetworkVariable<double>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> lineIndex = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> tripNumber = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<FixedString64Bytes> originCity = new NetworkVariable<FixedString64Bytes>(
@@ -201,16 +229,23 @@ public class TripManager : NetworkBehaviour
     private int tachoViolations;
     private int tachoFines;
     private int supplyCosts;
+    private int tireCosts;
+    private int repairCosts;
     private int bagsDelivered;
     private double arrivedAt;
     private float nextDockHint;
     private bool tripStarted;
+    // Server: the bus is being brought to the terminal; boarding begins once it's there.
+    private bool startPending;
+    private double startDeadline;
+    private int nextLine;
     private readonly List<NpcFollower> tripFollowers = new List<NpcFollower>();   // on this trip
     private readonly List<NpcFollower> arrivedFollowers = new List<NpcFollower>(); // got off at the destination
 
     // Local (every peer).
     private GameObject stopVisual;
     private GameObject marketStand;
+    private GameObject tireShop;
     private GameObject radarVisual;
     private GameObject policeVisual;
     // Flashing light materials: which color property lights them, and its "on" color.
@@ -228,14 +263,17 @@ public class TripManager : NetworkBehaviour
         public Vector3? facadeText;                          // the rest stop's building sign
         public readonly List<Vector3> waiting = new List<Vector3>();
         public readonly List<Vector3> stroll = new List<Vector3>(); // where people spend the break
+        public Vector3? tireShop;
     }
 
     private readonly StopLayout busStopLayout = new StopLayout();
     private readonly StopLayout restStopLayout = new StopLayout();
+    private readonly StopLayout terminalLayout = new StopLayout();
 
     private bool UsesRestStopModel(StopKind kind) => kind == StopKind.RestStop && restStopModel != null;
-    private StopLayout LayoutFor(StopKind kind) => UsesRestStopModel(kind) ? restStopLayout : busStopLayout;
-    private GameObject ModelFor(StopKind kind) => UsesRestStopModel(kind) ? restStopModel : stopModel;
+    private bool UsesTerminalModel(StopKind kind) => (kind == StopKind.Terminal || kind == StopKind.Destination) && terminalModel != null;
+    private StopLayout LayoutFor(StopKind kind) => UsesRestStopModel(kind) ? restStopLayout : UsesTerminalModel(kind) ? terminalLayout : busStopLayout;
+    private GameObject ModelFor(StopKind kind) => UsesRestStopModel(kind) ? restStopModel : UsesTerminalModel(kind) ? terminalModel : stopModel;
     private Vector3 stopDoorLocal => LayoutFor(CurrentStop).door;
 
     public Phase CurrentPhase => (Phase)phase.Value;
@@ -249,6 +287,10 @@ public class TripManager : NetworkBehaviour
     public string OriginName => $"{originCity.Value} Otogarı";
     public string DestinationName => $"{destinationCity.Value} Otogarı";
     public string DestinationCity => destinationCity.Value.ToString();
+    public Line[] Lines => lines;
+    public Line CurrentLine => lines[Mathf.Clamp(lineIndex.Value, 0, lines.Length - 1)];
+    public int CurrentLineIndex => lineIndex.Value;
+    public static bool LineUnlocked(Line line) => CareerProgress.Level >= line.unlockLevel;
 
     // Road left to the destination, for the direction signs (0 when not on the way there).
     public float RoadDistanceToDestination => CurrentPhase switch
@@ -274,6 +316,7 @@ public class TripManager : NetworkBehaviour
         Instance = this;
         ReadStopMarkers(stopModel, busStopLayout);
         ReadStopMarkers(restStopModel, restStopLayout);
+        ReadStopMarkers(terminalModel, terminalLayout);
         if (policeModel != null)
         {
             foreach (Transform marker in policeModel.GetComponentsInChildren<Transform>(true))
@@ -306,6 +349,8 @@ public class TripManager : NetworkBehaviour
                 waiting[marker.name] = local;
             else if (marker.name.StartsWith("Point_Stroll"))
                 stroll[marker.name] = local;
+            else if (marker.name == "Point_TireShop")
+                layout.tireShop = local;
         }
         layout.waiting.AddRange(waiting.Values);
         layout.stroll.AddRange(stroll.Values);
@@ -321,7 +366,7 @@ public class TripManager : NetworkBehaviour
     // row just behind them.
     private Vector3 WaitingPoint(int i)
     {
-        List<Vector3> waiting = busStopLayout.waiting;
+        List<Vector3> waiting = LayoutFor(StopKind.Terminal).waiting;
         if (waiting.Count == 0)
             return StopPoint(new Vector3((i - 5.5f) * 1.1f, 0f, -0.5f));
         Vector3 local = waiting[i % waiting.Count] + new Vector3(0.4f, 0f, 0.8f) * (i / waiting.Count);
@@ -352,6 +397,8 @@ public class TripManager : NetworkBehaviour
             Destroy(stopVisual);
         if (marketStand != null)
             Destroy(marketStand);
+        if (tireShop != null)
+            Destroy(tireShop);
         if (radarVisual != null)
             Destroy(radarVisual);
         if (policeVisual != null)
@@ -381,6 +428,20 @@ public class TripManager : NetworkBehaviour
         {
             tripStarted = true;
             StartTrip(first: true);
+            return;
+        }
+        if (startPending)
+        {
+            // Boarding begins once the bus is at the terminal (a client driving it moves it
+            // there itself, a moment later).
+            RoadGenerator road = RoadGenerator.Instance;
+            bool there = road == null || !road.IsFixedRoute || road.ProgressAlong(vehicle.transform.position, out _) < road.StartDistance + 40f;
+            if (there || Now > startDeadline)
+            {
+                startPending = false;
+                BeginBoarding();
+            }
+            lastBusPosition = vehicle.transform.position;
             return;
         }
 
@@ -424,32 +485,37 @@ public class TripManager : NetworkBehaviour
 
     // --- Starting a trip ---
 
-    // Anyone may ask; the host (or whoever) gets the next trip going from the report.
-    public void RequestNextTrip()
+    // Anyone may ask; the host (or whoever) gets the next trip going from the report, on the
+    // line they picked (if the host's level has it open).
+    public void RequestNextTrip(int line)
     {
         if (IsServer)
-            NextTrip();
+            NextTrip(line);
         else
-            NextTripServerRpc();
+            NextTripServerRpc(line);
     }
 
     [Rpc(SendTo.Server)]
-    private void NextTripServerRpc() => NextTrip();
+    private void NextTripServerRpc(int line) => NextTrip(line);
 
-    private void NextTrip()
+    private void NextTrip(int line)
     {
-        if (CurrentPhase == Phase.Finished)
-            StartTrip(first: false);
+        if (CurrentPhase != Phase.Finished || startPending)
+            return;
+        if (line >= 0 && line < lines.Length && LineUnlocked(lines[line]))
+            nextLine = line;
+        StartTrip(first: false);
     }
 
     private void StartTrip(bool first)
     {
-        string origin = first || destinationCity.Value.Length == 0 ? Cities[0] : destinationCity.Value.ToString();
-        string destination = origin;
-        while (destination == origin)
-            destination = Cities[Random.Range(0, Cities.Length)];
-        originCity.Value = origin;
-        destinationCity.Value = destination;
+        lineIndex.Value = (byte)Mathf.Clamp(nextLine, 0, lines.Length - 1);
+        Line line = CurrentLine;
+        restStopDistance = line.restStopAt;
+        destinationDistance = line.length - line.restStopAt;
+        farePerTicket = line.fare;
+        originCity.Value = originName;
+        destinationCity.Value = line.destination;
         tripNumber.Value++;
 
         // Everything from the last trip goes back to the pools.
@@ -475,6 +541,8 @@ public class TripManager : NetworkBehaviour
         tachoViolations = 0;
         tachoFines = 0;
         supplyCosts = 0;
+        tireCosts = 0;
+        repairCosts = 0;
         ClearPolice();
         // The time between trips is the driver's daily rest.
         Tachograph.Instance?.ServerNewDay();
@@ -484,20 +552,46 @@ public class TripManager : NetworkBehaviour
         arrivalDue.Value = 0;
         radarForward.Value = Vector3.zero;
 
-        // The terminal, built around the bus where it stands: the stop's Point_BusDoor at its
-        // front door, passengers at the stop's waiting spots with their bags in front of them
-        // (toward the curb).
-        Vector3 busPosition = vehicle.transform.position;
-        Vector3 forward = BusForward;
-        Vector3 side = bus.DoorSideWorld;
-        // A fresh road under the bus, the bus in its right lane with its side just off the
-        // curb - the terminal stands past that edge like every stop.
+        // The bus back to the terminal at the route's start, in its right lane with its side just
+        // off the curb (the terminal stands past that edge like every stop), and anyone not on
+        // board brought along.
         RoadGenerator road = RoadGenerator.Instance;
         if (road != null)
         {
-            float doorOffset = Vector3.Dot(bus.FrontDoorWorld - busPosition, side);
-            road.ServerResetUnderBus(road.RoadWidth * 0.5f - curbGap - doorOffset);
+            float doorOffset = Vector3.Dot(bus.FrontDoorWorld - vehicle.transform.position, bus.DoorSideWorld);
+            road.ServerResetUnderBus(road.RoadWidth * 0.5f - curbGap - doorOffset, toStart: true);
+            BringCrewToStart(road);
         }
+        stopKind.Value = (byte)StopKind.None;
+        startPending = true;
+        startDeadline = Now + 3.0;
+    }
+
+    // Players left out at the last destination (handing out bags), to the start's curb. The
+    // ones on board ride along with the bus.
+    private void BringCrewToStart(RoadGenerator road)
+    {
+        if (!road.IsFixedRoute || !road.SampleRoute(road.StartDistance, out Vector3 center, out Vector3 direction))
+            return;
+        Vector3 right = Vector3.Cross(Vector3.up, direction);
+        Vector3 spot = center + right * (road.RoadWidth * 0.5f + 3f) + Vector3.up * 0.5f;
+        int n = 0;
+        foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+        {
+            if (Vector3.Distance(player.transform.position, spot) > 30f)
+                player.TeleportOwnerRpc(spot + direction * (n++ * 1.2f));
+        }
+    }
+
+    // The terminal, built around the bus where it now stands: the stop's Point_BusDoor at its
+    // front door, passengers at the stop's waiting spots with their bags in front of them
+    // (toward the curb).
+    private void BeginBoarding()
+    {
+        NpcFollower[] pool = FindObjectsByType<NpcFollower>(FindObjectsSortMode.None);
+        Vector3 busPosition = vehicle.transform.position;
+        Vector3 forward = BusForward;
+        Vector3 side = bus.DoorSideWorld;
         PlaceStop(bus.FrontDoorWorld, forward, side, StopKind.Terminal);
         Physics.SyncTransforms(); // its platform is what they stand on
         int count = Mathf.Min(pool.Length, Mathf.Clamp(2 + CareerProgress.Level, minPassengers, maxPassengers));
@@ -591,7 +685,7 @@ public class TripManager : NetworkBehaviour
     {
         RaycastHit[] hits = Physics.RaycastAll(point + Vector3.up * 30f, Vector3.down, 100f, ~0, QueryTriggerInteraction.Ignore);
         float best = float.MaxValue;
-        Vector3 ground = new Vector3(point.x, 0f, point.z);
+        Vector3 ground = point; // nothing under it (a gap in the ground): where it was asked for
         foreach (RaycastHit hit in hits)
         {
             if (vehicle != null && hit.collider.transform.IsChildOf(vehicle.transform))
@@ -672,10 +766,12 @@ public class TripManager : NetworkBehaviour
             Announce($"{left} yolcu geride kaldı!");
         }
 
-        phase.Value = (byte)(fromTerminal ? Phase.ToRestStop : Phase.ToDestination);
+        // A line without a break goes straight on to the destination.
+        bool toRestStop = fromTerminal && restStopDistance > 0f;
+        phase.Value = (byte)(toRestStop ? Phase.ToRestStop : Phase.ToDestination);
         phaseEndsAt.Value = 0;
         drivenSinceLastStop = 0f;
-        legLength = fromTerminal ? restStopDistance : destinationDistance;
+        legLength = toRestStop ? restStopDistance : fromTerminal ? restStopDistance + destinationDistance : destinationDistance;
         stopKind.Value = (byte)StopKind.None;
     }
 
@@ -878,6 +974,8 @@ public class TripManager : NetworkBehaviour
             tachoViolations = tachoViolations,
             tachoFines = tachoFines,
             supplyCosts = supplyCosts,
+            tireCosts = tireCosts,
+            repairCosts = repairCosts,
             bagsDelivered = bagsDelivered,
             bagBonus = Skills.Has(Skills.BaggageMaster) ? bagsDelivered * bagMasterBonusPerBag : 0,
             undeliveredBags = undelivered,
@@ -898,7 +996,7 @@ public class TripManager : NetworkBehaviour
         report.total = report.fares + report.tips + report.arrivalBonus + report.bagBonus
                        - report.latePenalty - report.leftBehindPenalty - report.missedStopPenalty
                        - report.speedingFines - report.tachoFines - report.lateArrivalPenalty - report.undeliveredPenalty
-                       - report.supplyCosts;
+                       - report.supplyCosts - report.tireCosts - report.repairCosts;
         report.xp = CareerProgress.XpForTrip(report.total);
         ShowReportClientRpc(report);
     }
@@ -1078,6 +1176,20 @@ public class TripManager : NetworkBehaviour
         stoppedAtPolice = 0f;
     }
 
+    // Server: the engine fixed or serviced - an expense on the report.
+    public void ServerAddRepairCost(int cost)
+    {
+        if (IsServer)
+            repairCosts += Mathf.Max(0, cost);
+    }
+
+    // Server: a tire changed (roadside service or a terminal's shop) - an expense on the report.
+    public void ServerAddTireCost(int cost)
+    {
+        if (IsServer)
+            tireCosts += Mathf.Max(0, cost);
+    }
+
     // Server: the galley restocked from the market's supply box - an expense on the report.
     public void ServerAddSupplyCost(int cost)
     {
@@ -1105,10 +1217,18 @@ public class TripManager : NetworkBehaviour
         if (marketStand != null)
             Destroy(marketStand);
         marketStand = null;
+        if (tireShop != null)
+            Destroy(tireShop);
+        tireShop = null;
         if (CurrentStop == StopKind.None)
+        {
+            RouteBuildings.Instance?.ClearArea(null);
             return;
+        }
         if (CurrentStop == StopKind.RestStop)
             BuildMarketStand();
+        else
+            BuildTireShop(); // the terminals: where the trip starts and where it ends
 
         Color signColor = CurrentStop == StopKind.RestStop ? new Color(0.15f, 0.45f, 0.85f) : new Color(0.15f, 0.6f, 0.3f);
         GameObject model = ModelFor(CurrentStop);
@@ -1134,6 +1254,7 @@ public class TripManager : NetworkBehaviour
 
         AddSignText();
         AddDoorMark();
+        ClearBuildingsUnder(stopVisual);
 
         if (CurrentStop != StopKind.Terminal)
         {
@@ -1208,6 +1329,102 @@ public class TripManager : NetworkBehaviour
         marketStand.AddComponent<MarketStand>();
     }
 
+    // A terminal's tire shop, past the platform ahead of the bus. Its root hangs under this
+    // NetworkObject (the TireShop interactable needs one above it).
+    private void BuildTireShop()
+    {
+        // Ahead of the bus, else behind it, a little further back if need be - wherever there's
+        // ground (the route's ground has gaps in town).
+        Vector3 preferred = LayoutFor(CurrentStop).tireShop ?? tireShopLocal;
+        Vector3 spot = StopPoint(preferred);
+        foreach (Vector3 local in new[] { preferred, new Vector3(-tireShopLocal.x + 6f, 0f, tireShopLocal.z),
+                                          tireShopLocal + new Vector3(0f, 0f, 4f), new Vector3(-tireShopLocal.x + 6f, 0f, tireShopLocal.z + 4f) })
+        {
+            Vector3 candidate = StopPoint(local);
+            Vector3 ground = Ground(candidate);
+            if (ground != candidate && Mathf.Abs(ground.y - stopPosition.Value.y) < 3f)
+            {
+                spot = ground;
+                break;
+            }
+        }
+        tireShop = new GameObject("TireShop");
+        tireShop.transform.SetParent(transform, false);
+        tireShop.transform.SetPositionAndRotation(spot, StopRotation);
+        // Its own concrete apron, so it stands on something even over a gap in the ground.
+        AddShopPart(PrimitiveType.Cube, new Vector3(0f, -0.1f, -0.5f), new Vector3(9f, 0.3f, 7f), new Color(0.55f, 0.55f, 0.53f));
+
+        if (tireShopModel != null)
+        {
+            GameObject model = Instantiate(tireShopModel, tireShop.transform);
+            model.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            // "LASTİKÇİ" on the model's blank sign board (its Sign_Yellow part), facing the road.
+            foreach (Renderer part in model.GetComponentsInChildren<Renderer>())
+            {
+                if (part.sharedMaterial == null || !part.sharedMaterial.name.StartsWith("Sign_Yellow"))
+                    continue;
+                Bounds board = part.bounds;
+                Vector3 boardCenter = tireShop.transform.InverseTransformPoint(board.center);
+                float frontZ = float.MaxValue;
+                for (int i = 0; i < 8; i++)
+                {
+                    Vector3 corner = board.center + Vector3.Scale(board.extents, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                    frontZ = Mathf.Min(frontZ, tireShop.transform.InverseTransformPoint(corner).z);
+                }
+                AddShopSignText(new Vector3(boardCenter.x, boardCenter.y, frontZ - 0.03f), Color.black);
+                break;
+            }
+        }
+        else
+        {
+            // A small open garage with stacked tires and a sign.
+            Color wall = new Color(0.82f, 0.8f, 0.74f);
+            AddShopPart(PrimitiveType.Cube, new Vector3(0f, 1.8f, 2.5f), new Vector3(7f, 3.6f, 0.2f), wall);
+            AddShopPart(PrimitiveType.Cube, new Vector3(-3.4f, 1.8f, 0f), new Vector3(0.2f, 3.6f, 5f), wall);
+            AddShopPart(PrimitiveType.Cube, new Vector3(3.4f, 1.8f, 0f), new Vector3(0.2f, 3.6f, 5f), wall);
+            AddShopPart(PrimitiveType.Cube, new Vector3(0f, 3.65f, 0f), new Vector3(7.2f, 0.15f, 5.2f), new Color(0.3f, 0.3f, 0.32f));
+            for (int i = 0; i < 5; i++)
+                AddShopPart(PrimitiveType.Cylinder, new Vector3(-2.6f, 0.12f + i * 0.25f, -1.6f), new Vector3(0.75f, 0.12f, 0.75f), new Color(0.07f, 0.07f, 0.08f));
+            AddShopPart(PrimitiveType.Cube, new Vector3(0f, 4.2f, -2.5f), new Vector3(3f, 0.8f, 0.1f), new Color(0.95f, 0.75f, 0.1f));
+            AddShopSignText(new Vector3(0f, 4.2f, -2.57f), Color.black);
+        }
+
+        // Aimed at to use it: the shop's open front.
+        BoxCollider front = tireShop.AddComponent<BoxCollider>();
+        front.center = new Vector3(0f, 1.5f, -1.5f);
+        front.size = new Vector3(6.6f, 3f, 2f);
+        front.isTrigger = true;
+        TireShop shop = tireShop.AddComponent<TireShop>();
+        typeof(Interactable).GetField("prompt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?.SetValue(shop, "E - Lastikçi: yıpranmış lastikleri değiştir");
+    }
+
+    // "LASTİKÇİ" in shop space (a TextMesh reads from its -Z side - the road's).
+    private void AddShopSignText(Vector3 localPosition, Color color)
+    {
+        GameObject textObj = new GameObject("ShopText");
+        textObj.transform.SetParent(tireShop.transform, false);
+        textObj.transform.localPosition = localPosition;
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.text = "LASTİKÇİ";
+        text.fontSize = 60;
+        text.characterSize = 0.06f;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.color = color;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+    }
+
+    private void AddShopPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
+    {
+        GameObject part = GameObject.CreatePrimitive(shape);
+        part.transform.SetParent(tireShop.transform, false);
+        part.transform.localPosition = localPosition;
+        part.transform.localScale = scale;
+        part.GetComponent<Renderer>().material.color = color;
+    }
+
     private void AddMarketPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
         GameObject part = GameObject.CreatePrimitive(shape);
@@ -1216,6 +1433,25 @@ public class TripManager : NetworkBehaviour
         part.transform.localPosition = localPosition;
         part.transform.localScale = scale;
         part.GetComponent<Renderer>().material.color = color;
+    }
+
+    // The route's buildings standing where the stop is (the terminal is big) are hidden while
+    // it's there.
+    private static void ClearBuildingsUnder(GameObject stop)
+    {
+        if (RouteBuildings.Instance == null || stop == null)
+            return;
+        Renderer[] renderers = stop.GetComponentsInChildren<Renderer>();
+        if (renderers.Length == 0)
+            return;
+        Bounds area = renderers[0].bounds;
+        foreach (Renderer r in renderers)
+        {
+            if (!(r is MeshRenderer) || r.GetComponent<TextMesh>() == null)
+                area.Encapsulate(r.bounds);
+        }
+        area.Expand(new Vector3(4f, 200f, 4f));
+        RouteBuildings.Instance.ClearArea(area);
     }
 
     // The stop's name on its sign, at Point_SignText. The bus stop's sign faces the road; the
@@ -1229,7 +1465,11 @@ public class TripManager : NetworkBehaviour
             _ => DestinationName.ToUpper(Turkish),
         };
         StopLayout layout = LayoutFor(CurrentStop);
-        if (UsesRestStopModel(CurrentStop))
+        if (UsesTerminalModel(CurrentStop))
+        {
+            AddText(layout.signText, Quaternion.identity, name, 0.14f); // the big sign over the terminal
+        }
+        else if (UsesRestStopModel(CurrentStop))
         {
             AddText(layout.signText, Quaternion.LookRotation(Vector3.left, Vector3.up), name, 0.045f);
             if (layout.facadeText.HasValue)
@@ -1488,6 +1728,8 @@ public struct TripReport : INetworkSerializable
     public int tachoViolations;
     public int tachoFines;
     public int supplyCosts;
+    public int tireCosts;
+    public int repairCosts;
     public int arrivalBonus;
     public int lateArrivalMinutes;
     public int lateArrivalPenalty;
@@ -1518,6 +1760,8 @@ public struct TripReport : INetworkSerializable
         serializer.SerializeValue(ref tachoViolations);
         serializer.SerializeValue(ref tachoFines);
         serializer.SerializeValue(ref supplyCosts);
+        serializer.SerializeValue(ref tireCosts);
+        serializer.SerializeValue(ref repairCosts);
         serializer.SerializeValue(ref arrivalBonus);
         serializer.SerializeValue(ref lateArrivalMinutes);
         serializer.SerializeValue(ref lateArrivalPenalty);

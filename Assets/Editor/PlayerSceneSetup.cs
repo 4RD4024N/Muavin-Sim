@@ -86,9 +86,13 @@ public static class PlayerSceneSetup
         TripManager tripManager = trip.AddComponent<TripManager>();
         typeof(TripManager).GetField("stopModel", PrivateInstance)?.SetValue(tripManager, BuildBusStopPrefab());
         typeof(TripManager).GetField("restStopModel", PrivateInstance)?.SetValue(tripManager, BuildRestStopPrefab());
+        typeof(TripManager).GetField("terminalModel", PrivateInstance)?.SetValue(tripManager, BuildTerminalPrefab());
         // The police checkpoint model when there is one (placeholder shapes otherwise).
         typeof(TripManager).GetField("policeModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(PoliceCheckpointModelPath));
+        // The terminals' tire shop when there is a model for it.
+        typeof(TripManager).GetField("tireShopModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>(TireShopModelPath));
         // The rest stop's market counter when there is a model for it.
         typeof(TripManager).GetField("marketModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(MarketStandModelPath));
@@ -769,6 +773,9 @@ public static class PlayerSceneSetup
     // RoadGenerator, and the bus is parked on it at the start, in the right lane.
     public const string PoliceCheckpointModelPath = "Assets/Models/environment/PoliceCheckpoint.glb";
     public const string MarketStandModelPath = "Assets/Models/stops/MarketStand.glb";
+    public const string TireShopModelPath = "Assets/Models/stops/TireShop.glb";
+    public const string ServiceVanModelPath = "Assets/Models/vehicles/ServiceVan.glb";
+    public const string TireMechanicModelPath = "Assets/Models/people/TireMechanic.glb";
     public const string SupplyCrateModelPath = "Assets/Models/equipments/SupplyCrate.glb";
     public const string TrafficModelFolder = "Assets/Models/vehicles/traffic";
     public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road.glb";
@@ -1211,6 +1218,120 @@ public static class PlayerSceneSetup
     // small black box). The bus is unrotated here: front -X, right (door side) +Z.
     public const string TachographModelPath = "Assets/Models/equipments/Tachograph.glb";
 
+    // The bus's outside hatches (BusHatches): every luggage bay door, paired with the bay
+    // behind it (by where they overlap along the bus), and the engine cover at the back - the
+    // model's EngineHatch, or a placeholder panel on the lower back until the model has one.
+    // Each gets a trigger box that moves with it (BusHatch, E); the engine (the model's
+    // Engine_* parts, or the space behind the cover) gets EngineAccess. The bus is unrotated
+    // here: front -X, back +X, the door side +Z.
+    private const string EngineHatchName = "EngineHatch";
+    private const string EnginePartPrefix = "Engine_";
+
+    private static void SetupHatches(GameObject bus, List<GameObject> bayDoors, List<Bounds> bays, Bounds hull, float groundY)
+    {
+        Transform busTransform = bus.transform;
+        var hatches = new List<Transform>();
+        var labels = new List<string>();
+        var bayOf = new List<int>();
+        foreach (GameObject door in bayDoors)
+        {
+            Bounds b = CombinedRendererBounds(door, null);
+            int bay = -1;
+            float best = 0.2f;
+            for (int i = 0; i < bays.Count; i++)
+            {
+                float overlap = Mathf.Min(b.max.x, bays[i].max.x) - Mathf.Max(b.min.x, bays[i].min.x);
+                if (overlap > best)
+                {
+                    best = overlap;
+                    bay = i;
+                }
+            }
+            hatches.Add(door.transform);
+            labels.Add(bay >= 0 ? "Bagaj" : "Servis");
+            bayOf.Add(bay);
+        }
+
+        // The engine cover: the model's, or a dark panel over the lower back.
+        Transform engineHatch = busTransform.Find(EngineHatchName);
+        if (engineHatch == null)
+        {
+            GameObject panel = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(panel.GetComponent<Collider>());
+            panel.name = EngineHatchName;
+            panel.transform.SetParent(busTransform, false);
+            panel.transform.position = new Vector3(hull.max.x + 0.03f, groundY + 1.0f, hull.center.z);
+            Vector3 lossy = busTransform.lossyScale;
+            panel.transform.localScale = new Vector3(0.04f / lossy.x, 1.05f / lossy.y, 2.0f / lossy.z);
+            panel.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Bus_EngineHatch", new Color(0.18f, 0.18f, 0.2f));
+            engineHatch = panel.transform;
+        }
+        int engineIndex = hatches.Count;
+        hatches.Add(engineHatch);
+        labels.Add("Motor");
+        bayOf.Add(-1);
+
+        // A trigger box on each hatch, a little proud of it, moving with it.
+        for (int i = 0; i < hatches.Count; i++)
+        {
+            Bounds b = CombinedRendererBounds(hatches[i].gameObject, null);
+            b.Expand(new Vector3(0.12f, 0.02f, 0.12f));
+            GameObject trigger = new GameObject("HatchTrigger");
+            trigger.transform.SetParent(hatches[i], false);
+            trigger.transform.SetPositionAndRotation(b.center, busTransform.rotation);
+            BoxCollider box = trigger.AddComponent<BoxCollider>();
+            box.isTrigger = true;
+            Vector3 lossy = trigger.transform.lossyScale;
+            box.size = new Vector3(b.size.x / lossy.x, b.size.y / lossy.y, b.size.z / lossy.z);
+            BusHatch hatch = trigger.AddComponent<BusHatch>();
+            typeof(BusHatch).GetField("index", PrivateInstance)?.SetValue(hatch, i);
+            SetPrompt(hatch, $"E - {labels[i]} kapağı");
+        }
+
+        // The engine: its parts in the model, or just behind the cover.
+        Bounds engine = new Bounds();
+        bool hasEngine = false;
+        foreach (Transform part in busTransform)
+        {
+            // Not the bay's walls (Engine_Bay) - they span the whole compartment.
+            if (!part.name.StartsWith(EnginePartPrefix) || part.name.StartsWith(EnginePartPrefix + "Bay")
+                || part.GetComponentInChildren<Renderer>() == null)
+                continue;
+            Bounds b = CombinedRendererBounds(part.gameObject, null);
+            if (hasEngine)
+                engine.Encapsulate(b);
+            else
+                engine = b;
+            hasEngine = true;
+        }
+        Bounds cover = CombinedRendererBounds(engineHatch.gameObject, null);
+        if (!hasEngine)
+            engine = new Bounds(cover.center - new Vector3(0.5f, 0f, 0f), new Vector3(0.9f, cover.size.y, cover.size.z));
+        // Reaching out to the opening, so it's what's aimed at through it (not the body).
+        engine.Encapsulate(new Vector3(cover.max.x + 0.15f, engine.center.y, engine.center.z));
+        GameObject access = new GameObject("EngineAccess");
+        access.transform.SetParent(busTransform, false);
+        access.transform.SetPositionAndRotation(engine.center, busTransform.rotation);
+        BoxCollider accessBox = access.AddComponent<BoxCollider>();
+        accessBox.isTrigger = true;
+        Vector3 accessScale = access.transform.lossyScale;
+        accessBox.size = new Vector3(engine.size.x / accessScale.x, engine.size.y / accessScale.y, engine.size.z / accessScale.z);
+        accessBox.enabled = false; // BusHatches turns it on while the cover is up
+        EngineAccess engineAccess = access.AddComponent<EngineAccess>();
+        SetPrompt(engineAccess, "E - Motor");
+
+        BusHatches hatchesComponent = bus.GetComponent<BusHatches>() ?? bus.AddComponent<BusHatches>();
+        var type = typeof(BusHatches);
+        type.GetField("hatches", PrivateInstance)?.SetValue(hatchesComponent, hatches.ToArray());
+        type.GetField("labels", PrivateInstance)?.SetValue(hatchesComponent, labels.ToArray());
+        type.GetField("bayOfHatch", PrivateInstance)?.SetValue(hatchesComponent, bayOf.ToArray());
+        type.GetField("engineHatch", PrivateInstance)?.SetValue(hatchesComponent, engineIndex);
+        type.GetField("engineAccess", PrivateInstance)?.SetValue(hatchesComponent, accessBox);
+        if (bus.GetComponent<BusEngine>() == null)
+            bus.AddComponent<BusEngine>();
+        Debug.Log($"[Hatches] {hatches.Count} hatches: {string.Join(", ", hatches.ConvertAll(h => h.name))}; bays {string.Join(",", bayOf)}; engine {(hasEngine ? "model" : "placeholder space")}.");
+    }
+
     // The refreshment depot: a small compartment by the middle door - on the left climbing the
     // steps in, set into the stairwell's rear wall under the galley - with the main box the
     // crates for the counter come from (RefreshmentDepot). The model, or a placeholder cabinet.
@@ -1290,6 +1411,10 @@ public static class PlayerSceneSetup
         // The refreshments on board, restocked from the rest stop's market.
         if (bus.GetComponent<RefreshmentStock>() == null)
             bus.AddComponent<RefreshmentStock>();
+        // Tire wear and blowouts, the roadside service's van and mechanic.
+        TireSystem tires = bus.GetComponent<TireSystem>() ?? bus.AddComponent<TireSystem>();
+        typeof(TireSystem).GetField("serviceVanModel", PrivateInstance)?.SetValue(tires, AssetDatabase.LoadAssetAtPath<GameObject>(ServiceVanModelPath));
+        typeof(TireSystem).GetField("mechanicModel", PrivateInstance)?.SetValue(tires, AssetDatabase.LoadAssetAtPath<GameObject>(TireMechanicModelPath));
         if (steeringWheel == null)
             return;
 
@@ -1607,7 +1732,10 @@ public static class PlayerSceneSetup
             if (part.name.StartsWith(BayDoorPrefix) && part.GetComponentInChildren<MeshRenderer>() != null)
                 bayDoors.Add(part.gameObject);
         }
-        interiorType.GetField("bayDoors", PrivateInstance)?.SetValue(interior, bayDoors.ToArray());
+        // The bay doors no longer open with the passenger doors (F): each is its own hatch,
+        // opened from beside it (E) - with the engine cover (BusHatches).
+        interiorType.GetField("bayDoors", PrivateInstance)?.SetValue(interior, new GameObject[0]);
+        SetupHatches(bus, bayDoors, bays, hullBounds, groundY);
 
         // Refreshments on the galley counter; without one, stands at the front of the aisle.
         Transform galley = busTransform.Find(GalleyName);
@@ -2419,6 +2547,17 @@ public static class PlayerSceneSetup
 
     private static GameObject BuildRestStopPrefab() =>
         BuildStopPrefab(RestStopModelPath, RestStopPrefabPath, "RestStop", SolidRestStopParts, "rest stops use the bus stop", PiecewiseRestStopParts);
+
+    // The big terminal (otogar) at both ends of a line (Assets/Models/stops/BusTerminal.glb), the
+    // same way: its floors, platforms, buildings, columns and parked buses are solid (buildings
+    // a box per separate piece, so their courtyards and halls stay open).
+    private const string TerminalModelPath = "Assets/Models/stops/BusTerminal.glb";
+    private const string TerminalPrefabPath = "Assets/Prefabs/BusTerminal.prefab";
+    private static readonly string[] SolidTerminalParts = { "Ground", "Platform", "Building", "Column", "ParkedBus", "Kiosk", "Wall" };
+    private static readonly string[] PiecewiseTerminalParts = { "Building", "Wall", "Platform" };
+
+    private static GameObject BuildTerminalPrefab() =>
+        BuildStopPrefab(TerminalModelPath, TerminalPrefabPath, "BusTerminal", SolidTerminalParts, "terminals use the bus stop", PiecewiseTerminalParts);
 
     private static GameObject BuildStopPrefab(string modelPath, string prefabPath, string name, string[] solidParts, string fallback,
         string[] piecewiseParts = null)

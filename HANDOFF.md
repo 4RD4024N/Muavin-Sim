@@ -215,6 +215,79 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
   - Blender karşılığı: trafik -Y yönüne akar, yol +X tarafında.
   - `Light_*` malzemeleri yanıp söner.
 
+### Dış kapaklar ve motor arızası (2026-10-02, batch play-mode testiyle doğrulandı; otobüs modeli revizyonu bekleniyor)
+
+- Bagaj kapakları artık yolcu kapılarıyla (F) açılmaz. `BusInterior.bayDoors` boş bırakılır.
+- `BusHatches` (Bus üzerinde): `BayDoor_*` ve `EngineHatch` kapaklarını `openMask` (ushort) ile ayrı ayrı tutar.
+  - Plug hareketi: 5 cm dışarı, sonra yüksekliğin %95'i kadar yukarı, 1.1 sn. Dışarı yönü yan kapaklarda yerel ±Z, arka kapakta +X.
+  - Her kapağın üstünde kapakla birlikte hareket eden `HatchTrigger` (`BusHatch`, E) var.
+  - Eşleşme: L1/R1 → bölme 0, L2/R2 → bölme 1, L3/R3 → "Servis" (bölme yok).
+- Bagaj yerleştirme ve çıkarma (R) sadece o bölmenin kapağı açıkken yapılır. Kapalıysa "Bagaj kapağı kapalı" ipucu çıkar.
+- `BusEngine`:
+  - Aşınma: 120 km'de %100; 1900 rpm üstü ve ağır yük aşınmayı artırır.
+  - Arıza ihtimali km başına yeni motorda 0.0005, tamamen aşınmışta 0.12.
+  - Arızalar: LowPower (gaz ×0.45, 45 km/h sınır) ve Stalled (drivetrain çalışmaz, `EngineRunning` false).
+  - Onarım: `EngineAccess` trigger'ı sadece motor kapağı açıkken aktif olur; otobüs durmalı.
+    - Arıza onarımı 20 sn; ücret LowPower 300 TL, Stalled 500 TL.
+    - Arıza yokken bakım 12 sn, 350 TL; motor %100'e döner.
+  - Raporda `repairCosts` görünür. HUD'da motor ışığı ve TripHud satırı var.
+- Model revize edildi (`Bus_Big.glb`): arka alt kısımda `Engine_Bay` bölmesi ve motor parçaları var (`Engine_Block`, `Engine_Turbo`, `Engine_Radiator`, `Engine_Belts` vb.). Hepsi `Bus_Coach_HD` altında; kapak `EngineHatch`. `EngineAccess` kutusu, `Engine_Bay` hariç `Engine_*` parçalarını kapsar. Model yoksa arka alta geçici panel konur. Batch probe ile doğrulandı: kapak 5,7 cm dışarı ve 1,12 m yukarı kayıyor, açıkken nişan `EngineAccess`'e geliyor, motor işi başlıyor, bagaj kapakları çalışıyor.
+
+### Hatlar ve ilerleme, büyük otogar (2026-10-02, batch play-mode ile doğrulandı; BusTerminal.glb bağlandı)
+
+- Her sefer `TripManager.lines`'tan bir hattı işler ve hep Ankara otogarından (rota başı, `RoadGenerator.StartDistance`) başlar. Seferler arası "gün" geçer.
+  - Otobüs başa taşınır: `ServerResetUnderBus(toStart)`. Otobüsü bir istemci sürüyorsa `PlaceBusOwnerRpc` ile taşınır.
+  - Dışarıdaki oyuncular `PlayerController.TeleportOwnerRpc` ile taşınır.
+  - Boarding, otobüs başa varınca (`startPending`, en fazla 3 sn) `BeginBoarding` ile kurulur.
+- Hatlar (rota mesafesi, mola, bilet, açılış seviyesi):
+
+  | Hat | Mesafe | Mola | Bilet | Seviye |
+  |---|---|---|---|---|
+  | Mamak | 8 km | yok | 250 TL | 1 |
+  | Hasanoğlan | 30 km | 16.5 km | 400 TL | 2 |
+  | Elmadağ | 38 km | 20 km | 500 TL | 4 |
+  | Kırıkkale | 73.5 km | 40 km | 800 TL | 6 |
+
+  - Molasız hatta kalkışta doğrudan ToDestination'a geçilir.
+  - Kilit, host'un `CareerProgress.Level`'ına göredir.
+- Rapor ekranı: host hat butonuyla açık hatlar arasında geçer, `RequestNextTrip(line)` ile seçer. Raporda kilitli hatlar açılış seviyeleriyle listelenir.
+- Büyük otogar: `Assets/Models/stops/BusTerminal.glb` → `Assets/Prefabs/BusTerminal.prefab`.
+  - Katı parçalar: Ground, Platform, Building, Column, ParkedBus, Kiosk, Wall. Building, Wall ve Platform parça parça kutulanır.
+  - Terminal ve Destination durakları bunu kullanır; yoksa otobüs durağı kullanılır.
+  - İşaretler: `Point_BusDoor`, `Point_SignText` (büyük yazı, 0.14), `Point_Waiting_*`, `Point_TireShop`.
+- Durak görselinin kapladığı alandaki rota binaları gizlenir: `RouteBuildings.ClearArea`.
+- Probe sonucu:
+  - Otogar 160 × 90 m, 26 bin üçgen, 209 collider.
+  - Kapı işareti otobüsün ön kapısına 1 cm.
+  - Yolcular ön peronda bekliyor.
+  - Tamirhane `Point_TireShop`'ta (terminal space -62, 0, 14).
+  - Altında kalan 14 bina gizleniyor.
+
+### Lastikler (2026-10-02, batch play-mode testiyle doğrulandı; 3 model bağlandı)
+
+- `TireSystem` (Bus üzerinde, sunucu hesaplar):
+  - Her tekerlek kullanıldıkça aşınır: 40 km'de %100, hız ve yükle artar.
+  - Km başına patlama ihtimali yeni lastikte 0.0008, tamamen aşınmışta 0.3'tür (aşınmanın küpüyle büyür). 80 km/h'de ×1, hızın karesiyle artar.
+  - Aşınma, `NetworkList<byte>` ile yüzde olarak paylaşılır; patlaklar `flats` bit maskesiyle.
+- Patlak lastik (`VehicleWheel.IsFlat`, değeri `Vehicle` her adımda aktarır):
+  - Yuvarlanma yarıçapı ×0.75, tutuş ×0.45, 2.5 m/s² sürüklenme (o tarafa çeker).
+  - `Vehicle.TopSpeed` 25 km/h'ye düşer.
+  - Patlama sesi ve tekerlek turuna göre çalan "lap lap" sesi prosedüreldir.
+- Yol yardımı:
+  1. Otobüsteki biri L'ye basar.
+  2. 60 sn sonra lastikçi gelir; otobüs duruyorsa servis aracı arkasına park eder (yoksa "durdur" uyarısı verir).
+  3. Tamirci patlak tekerleğin yanına geçer; otobüs dururken 25 sn çalışır, hareket edince iş durur.
+  4. Ücret: 400 TL + lastik başına 200 TL.
+- Otogar tamirhanesi (`TireShop`): Terminal ve Destination duraklarında `BuildTireShop` ile kurulur.
+  - Konum: platformun ötesinde, otobüsün önünde. Altında rota zemini olan ilk aday nokta seçilir; altına her durumda beton plaka konur, çünkü şehirde zemin boşlukları var.
+  - Yalnızca %25'ten fazla aşınmış ve patlak lastikleri değiştirir: lastik başına 120 TL.
+- Raporda `tireCosts` görünür. TripHud'da patlak ve servis satırı, şoför HUD'unda aşınma göstergesi var.
+- Not: `TripManager.Ground` zemin bulamazsa artık sorulan noktanın yüksekliğini döndürür (önceden y = 0 döndürüyordu).
+- Modeller (yoksa placeholder kullanılır):
+  - `Assets/Models/stops/TireShop.glb`: tabela yazısı, `Sign_Yellow` parçasının önüne yazılır.
+  - `Assets/Models/vehicles/ServiceVan.glb`
+  - `Assets/Models/people/TireMechanic.glb`
+
 ### Trafik (2026-10-02, batch play-mode testiyle doğrulandı; 10 araç modeli bağlandı)
 
 - `TrafficManager` sahnedeki "Traffic" NetworkObject'idir. Sunucu sürer; `NetworkList<Car>` (model, renk, yön, rota mesafesi, yanal, hız) 5 Hz ile gönderilir, her peer arada kendisi ilerletir.
