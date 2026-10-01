@@ -23,9 +23,12 @@ using UnityEngine;
 // BaggagePickup): every trip picks some, writes their tickets and bag codes, and puts them at
 // the terminal; the rest stay hidden. More passengers come as the host's level rises.
 //
-// On the road: the speed limit is enforced by radars that turn up ahead every so often (a
-// fine for passing one too fast), and the timetable gives an arrival time - on time earns a
-// bonus, late costs per minute. Speeding gets there sooner but risks fines and passengers.
+// On the road: the speed limit is enforced by radars that turn up ahead every so often, and
+// the timetable gives an arrival time - on time earns a bonus, late costs per minute. A radar
+// only records the offence; a police checkpoint (çevirme) then sets up on the shoulder ahead.
+// Pull over by the officer and stop, and the fine is written there; drive past and it's
+// doubled plus a fine for not stopping. Speeding gets there sooner but risks all that. The
+// tachograph (driving and break times) calls the police out too, and every check reads it.
 //
 // Stops are placed ahead of the bus along its heading (the road is generated under the bus),
 // built on each peer from the replicated position and facing: the BusStop model when there is
@@ -73,6 +76,11 @@ public class TripManager : NetworkBehaviour
     // Prefab from Assets/Models/stops/RestStop.glb: the rest stop (bus stop model without it).
     // Same Point_BusDoor rule; Point_Stroll_* is where passengers spend the break.
     [SerializeField] private GameObject restStopModel;
+    // The rest stop's market counter (Assets/Models/stops/MarketStand.glb, placeholder shapes
+    // without it), by the building's door: E buys a supply box for the galley. Front (the
+    // customer side) toward the road, local -Z like the stop's.
+    [SerializeField] private GameObject marketModel;
+    [SerializeField] private Vector3 marketStandLocal = new Vector3(2.7f, 0.18f, 14.2f);
     // Without a road (Q): a stop ahead is this far right of the line the front door is on.
     [SerializeField] private float stopPullOver = 2.5f;
     // The stop's Point_BusDoor sits this far inside the road's right edge (the bus's side 0.2 m
@@ -106,6 +114,21 @@ public class TripManager : NetworkBehaviour
     [SerializeField] private int speedingFineBase = 300;
     [SerializeField] private int speedingFinePerKmh = 20; // per km/h over the limit
 
+    [Header("Police checkpoint")]
+    // Assets/Models/environment/PoliceCheckpoint.glb (placeholder shapes without it): origin
+    // at the police car on the right shoulder, +Z the way traffic goes, +X away from the road.
+    // Point_BusStop is where the bus's front door stops, Point_SignText the warning sign's
+    // text; Light_* materials flash.
+    [SerializeField] private GameObject policeModel;
+    [SerializeField] private float policeAfterRadar = 200f;    // meters driven past the radar first
+    [SerializeField] private float policeShowsUpAhead = 500f;
+    [SerializeField] private float policeShoulderOffset = 1.5f; // car center past the road's right edge
+    [SerializeField] private float policeCheckSeconds = 4f;     // stopped by the officer this long
+    [SerializeField] private float policeAlongTolerance = 8f;
+    [SerializeField] private float policeSideTolerance = 3f;
+    [SerializeField] private float policeMissedDistance = 30f;  // front door this far past: drove on
+    [SerializeField] private int policeEvasionPenalty = 500;    // on top of the doubled fine
+
     [Header("Arrival schedule")]
     // The timetable's driving speed over both legs, plus the rest break and some slack.
     [SerializeField] private float plannedAverageKmh = 70f;
@@ -137,6 +160,14 @@ public class TripManager : NetworkBehaviour
         Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<Vector3> radarForward = new NetworkVariable<Vector3>(
         Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // The police checkpoint ahead: the car's spot and the road direction (zero = none), and
+    // how far the bus's front door still is from where it should stop.
+    private readonly NetworkVariable<Vector3> policePosition = new NetworkVariable<Vector3>(
+        Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<Vector3> policeForward = new NetworkVariable<Vector3>(
+        Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> policeDistance = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     // Server time the timetable says the bus arrives (0 until it leaves the terminal).
     private readonly NetworkVariable<double> arrivalDue = new NetworkVariable<double>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
@@ -161,6 +192,15 @@ public class TripManager : NetworkBehaviour
     private float nextRadarAfter;
     private int speedingTickets;
     private int speedingFines;
+    // Recorded by radars, not yet written by the police.
+    private int pendingFine;
+    private int pendingTickets;
+    private float drivenSinceOffence;
+    private float stoppedAtPolice;
+    private int policeEvasions;
+    private int tachoViolations;
+    private int tachoFines;
+    private int supplyCosts;
     private int bagsDelivered;
     private double arrivedAt;
     private float nextDockHint;
@@ -170,7 +210,15 @@ public class TripManager : NetworkBehaviour
 
     // Local (every peer).
     private GameObject stopVisual;
+    private GameObject marketStand;
     private GameObject radarVisual;
+    private GameObject policeVisual;
+    // Flashing light materials: which color property lights them, and its "on" color.
+    private readonly List<(Material material, int property, Color on)> policeLights = new List<(Material, int, Color)>();
+    private Vector3 policeBusStopLocal = new Vector3(-2.9f, 0f, -9f);
+    private Vector3 policeSignTextLocal = new Vector3(0.5f, 1.9f, -90.05f);
+    private static readonly int EmissionColor = Shader.PropertyToID("_EmissionColor");
+    private static readonly int GltfEmissive = Shader.PropertyToID("emissiveFactor"); // glTFast's materials
 
     // The Point_* markers of a stop model (stop space); the placeholder's layout without one.
     private class StopLayout
@@ -214,6 +262,9 @@ public class TripManager : NetworkBehaviour
     public bool HasArrivalTime => arrivalDue.Value > 0 && CurrentPhase < Phase.Arrived;
     public float ArrivalSecondsLeft => (float)(arrivalDue.Value - Now);
     public bool RadarAhead => radarForward.Value != Vector3.zero;
+    public bool PoliceAhead => policeForward.Value != Vector3.zero;
+    // Along the road from the bus's front door to where it stops for the police (+ = ahead).
+    public float PoliceDistance => policeDistance.Value;
     public static float SpeedLimitKmh => Instance != null ? Instance.speedLimitKmh : 100f;
 
     private static double Now => NetworkManager.Singleton != null ? NetworkManager.Singleton.ServerTime.Time : Time.timeAsDouble;
@@ -223,6 +274,16 @@ public class TripManager : NetworkBehaviour
         Instance = this;
         ReadStopMarkers(stopModel, busStopLayout);
         ReadStopMarkers(restStopModel, restStopLayout);
+        if (policeModel != null)
+        {
+            foreach (Transform marker in policeModel.GetComponentsInChildren<Transform>(true))
+            {
+                if (marker.name == "Point_BusStop")
+                    policeBusStopLocal = policeModel.transform.InverseTransformPoint(marker.position);
+                else if (marker.name == "Point_SignText")
+                    policeSignTextLocal = policeModel.transform.InverseTransformPoint(marker.position);
+            }
+        }
     }
 
     private static void ReadStopMarkers(GameObject model, StopLayout layout)
@@ -275,6 +336,9 @@ public class TripManager : NetworkBehaviour
         RebuildStopVisual();
         radarForward.OnValueChanged += (_, _) => RebuildRadarVisual();
         RebuildRadarVisual();
+        policeForward.OnValueChanged += (_, _) => RebuildPoliceVisual();
+        policePosition.OnValueChanged += (_, _) => RebuildPoliceVisual();
+        RebuildPoliceVisual();
 
         if (IsServer)
             FindBus();
@@ -286,8 +350,12 @@ public class TripManager : NetworkBehaviour
             Instance = null;
         if (stopVisual != null)
             Destroy(stopVisual);
+        if (marketStand != null)
+            Destroy(marketStand);
         if (radarVisual != null)
             Destroy(radarVisual);
+        if (policeVisual != null)
+            Destroy(policeVisual);
         base.OnDestroy();
     }
 
@@ -332,8 +400,10 @@ public class TripManager : NetworkBehaviour
             case Phase.ToDestination:
                 drivenSinceLastStop += step.magnitude;
                 drivenSinceRadar += step.magnitude;
+                drivenSinceOffence += step.magnitude;
                 UpdateDrivingLeg(busPosition);
                 UpdateRadar(busPosition);
+                UpdatePolice(busPosition);
                 break;
 
             case Phase.RestStop:
@@ -399,6 +469,15 @@ public class TripManager : NetworkBehaviour
         missedStops = 0;
         speedingTickets = 0;
         speedingFines = 0;
+        pendingFine = 0;
+        pendingTickets = 0;
+        policeEvasions = 0;
+        tachoViolations = 0;
+        tachoFines = 0;
+        supplyCosts = 0;
+        ClearPolice();
+        // The time between trips is the driver's daily rest.
+        Tachograph.Instance?.ServerNewDay();
         bagsDelivered = 0;
         drivenSinceLastStop = 0f;
         leftBehindCount.Value = 0;
@@ -706,12 +785,18 @@ public class TripManager : NetworkBehaviour
                 follower.BeginRestStop(goTo, Time.time + restSeconds + lateness, stroll.Count > 0 ? 1f : 4f);
             }
             Announce($"Mola: {restSeconds:0} sn. Kalkmadan önce yoklama yap - herkes otobüste olsun!");
+            RefreshmentStock stock = RefreshmentStock.Instance;
+            if (stock != null && stock.FillShare < 0.7f)
+                Announce($"İkram deposu azaldı (%{stock.FillShare * 100f:0}) - marketten ikram kolisi al (E), orta kapıdaki depoya götür.");
             return; // the rest stop stays until the bus leaves it (Depart clears it)
         }
 
         // The destination: everyone off, and they wait by the luggage bays for their bags.
         arrivedAt = Now;
         radarForward.Value = Vector3.zero;
+        ClearPolice();
+        pendingFine = 0; // never pulled over: lucky this time
+        pendingTickets = 0;
         phase.Value = (byte)Phase.Arrived;
         phaseEndsAt.Value = Now + unloadSeconds;
 
@@ -789,6 +874,10 @@ public class TripManager : NetworkBehaviour
             tips = happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1),
             speedingTickets = speedingTickets,
             speedingFines = speedingFines,
+            policeEvasions = policeEvasions,
+            tachoViolations = tachoViolations,
+            tachoFines = tachoFines,
+            supplyCosts = supplyCosts,
             bagsDelivered = bagsDelivered,
             bagBonus = Skills.Has(Skills.BaggageMaster) ? bagsDelivered * bagMasterBonusPerBag : 0,
             undeliveredBags = undelivered,
@@ -808,7 +897,8 @@ public class TripManager : NetworkBehaviour
         }
         report.total = report.fares + report.tips + report.arrivalBonus + report.bagBonus
                        - report.latePenalty - report.leftBehindPenalty - report.missedStopPenalty
-                       - report.speedingFines - report.lateArrivalPenalty - report.undeliveredPenalty;
+                       - report.speedingFines - report.tachoFines - report.lateArrivalPenalty - report.undeliveredPenalty
+                       - report.supplyCosts;
         report.xp = CareerProgress.XpForTrip(report.total);
         ShowReportClientRpc(report);
     }
@@ -827,7 +917,7 @@ public class TripManager : NetworkBehaviour
         {
             bool stopComing = CurrentStop != StopKind.None
                               || legLength - drivenSinceLastStop < stopShowsUpAhead + radarShowsUpAhead;
-            if (drivenSinceRadar >= nextRadarAfter && !stopComing)
+            if (drivenSinceRadar >= nextRadarAfter && !stopComing && !PoliceAhead)
                 PlaceRadarAhead(busPosition);
             return;
         }
@@ -852,9 +942,11 @@ public class TripManager : NetworkBehaviour
                 int fine = speedingFineBase + Mathf.RoundToInt(over) * speedingFinePerKmh;
                 if (Skills.Has(Skills.FamiliarFace))
                     fine /= 2;
-                speedingTickets++;
-                speedingFines += fine;
-                Announce($"RADAR: {kmh:0} km/h (sınır {speedLimitKmh:0}) - hız cezası {fine} TL!");
+                // Recorded only: the police further on write the fine.
+                pendingTickets++;
+                pendingFine += fine;
+                drivenSinceOffence = 0f;
+                Announce($"RADAR: {kmh:0} km/h (sınır {speedLimitKmh:0}) - hız ihlali kaydedildi! İleride polis çevirmesi olabilir.");
             }
             else
             {
@@ -886,6 +978,113 @@ public class TripManager : NetworkBehaviour
         nextRadarAfter = Random.Range(radarSpacing.x, radarSpacing.y);
     }
 
+    // After a radar caught the bus, or the tachograph logged driving past its limits: a
+    // checkpoint on the right shoulder ahead (once there's room before the next stop -
+    // otherwise on the next leg). Stopping by the officer gets the fines written (the police
+    // read the tachograph at every check); driving past doubles them, plus a fine for not
+    // stopping.
+    private void UpdatePolice(Vector3 busPosition)
+    {
+        Tachograph tachograph = Tachograph.Instance;
+        if (!PoliceAhead)
+        {
+            bool room = CurrentStop == StopKind.None && !RadarAhead
+                        && legLength - drivenSinceLastStop > policeShowsUpAhead + stopShowsUpAhead + 100f;
+            bool radarCaught = pendingFine > 0 && drivenSinceOffence >= policeAfterRadar;
+            bool tachographBroken = tachograph != null && tachograph.HasViolation;
+            if ((radarCaught || tachographBroken) && room)
+                PlacePoliceAhead(busPosition);
+            return;
+        }
+
+        Vector3 forward = policeForward.Value;
+        Vector3 stopPoint = policePosition.Value + Quaternion.LookRotation(forward, Vector3.up) * policeBusStopLocal;
+        Vector3 offset = Flat(stopPoint - bus.FrontDoorWorld);
+        float along = Vector3.Dot(offset, forward);
+        float sideways = (offset - forward * along).magnitude;
+        if (Mathf.Abs(policeDistance.Value - along) > 0.5f)
+            policeDistance.Value = along;
+
+        if (along < -policeMissedDistance)
+        {
+            int fine = pendingFine * 2 + policeEvasionPenalty;
+            speedingFines += fine;
+            speedingTickets += pendingTickets;
+            int tachographFine = tachograph != null ? tachograph.ServerFine(out _) * 2 : 0;
+            if (tachographFine > 0)
+            {
+                tachoFines += tachographFine;
+                tachoViolations++;
+            }
+            policeEvasions++;
+            Announce($"Polis çevirmesinde durmadın! Cezalar iki katı + kaçma cezası: {fine + tachographFine} TL.");
+            pendingFine = 0;
+            pendingTickets = 0;
+            ClearPolice();
+            return;
+        }
+
+        bool stoppedThere = bus.Speed < 0.5f && Mathf.Abs(along) <= policeAlongTolerance && sideways <= policeSideTolerance;
+        if (!stoppedThere)
+        {
+            stoppedAtPolice = 0f;
+            return;
+        }
+        if (stoppedAtPolice == 0f)
+            Announce("Polis: \"İyi günler, ehliyet ruhsat lütfen...\" - bekle.");
+        stoppedAtPolice += Time.fixedDeltaTime;
+        if (stoppedAtPolice < policeCheckSeconds)
+            return;
+
+        speedingFines += pendingFine;
+        speedingTickets += pendingTickets;
+        string written = pendingFine > 0 ? $"radar hız ihlali {pendingFine} TL" : "";
+        string tachoReason = "";
+        int tachoFine = tachograph != null ? tachograph.ServerFine(out tachoReason) : 0;
+        if (tachoFine > 0)
+        {
+            tachoFines += tachoFine;
+            tachoViolations++;
+            written += (written.Length > 0 ? ", " : "") + $"takograf ({tachoReason}) {tachoFine} TL";
+        }
+        Announce(written.Length > 0
+            ? $"Polis: ceza yazıldı - {written}. İyi yolculuklar."
+            : "Polis: takograf ve belgeler tamam. İyi yolculuklar.");
+        pendingFine = 0;
+        pendingTickets = 0;
+        ClearPolice();
+    }
+
+    private void PlacePoliceAhead(Vector3 busPosition)
+    {
+        Vector3 forward = BusForward;
+        Vector3 position = busPosition + forward * policeShowsUpAhead + bus.DoorSideWorld * (stopPullOver + 3f);
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null && road.SampleAhead(bus.FrontDoorWorld, policeShowsUpAhead, out Vector3 center, out Vector3 direction))
+        {
+            forward = direction;
+            position = center + Vector3.Cross(Vector3.up, direction) * (road.RoadWidth * 0.5f + policeShoulderOffset);
+        }
+        stoppedAtPolice = 0f;
+        policePosition.Value = Ground(position);
+        policeForward.Value = forward;
+        policeDistance.Value = policeShowsUpAhead;
+        Announce($"Polis çevirmesi {policeShowsUpAhead:0} m ileride - sağa yanaş ve polisin yanında dur.");
+    }
+
+    private void ClearPolice()
+    {
+        policeForward.Value = Vector3.zero;
+        stoppedAtPolice = 0f;
+    }
+
+    // Server: the galley restocked from the market's supply box - an expense on the report.
+    public void ServerAddSupplyCost(int cost)
+    {
+        if (IsServer)
+            supplyCosts += Mathf.Max(0, cost);
+    }
+
     private void Announce(string message) => AnnounceClientRpc(message);
 
     [Rpc(SendTo.ClientsAndHost)]
@@ -903,8 +1102,13 @@ public class TripManager : NetworkBehaviour
         if (stopVisual != null)
             Destroy(stopVisual);
         stopVisual = null;
+        if (marketStand != null)
+            Destroy(marketStand);
+        marketStand = null;
         if (CurrentStop == StopKind.None)
             return;
+        if (CurrentStop == StopKind.RestStop)
+            BuildMarketStand();
 
         Color signColor = CurrentStop == StopKind.RestStop ? new Color(0.15f, 0.45f, 0.85f) : new Color(0.15f, 0.6f, 0.3f);
         GameObject model = ModelFor(CurrentStop);
@@ -943,6 +1147,75 @@ public class TripManager : NetworkBehaviour
             beaconRenderer.material.EnableKeyword("_EMISSION");
             beaconRenderer.material.SetColor("_EmissionColor", beaconRenderer.material.color * 2f);
         }
+    }
+
+    // The rest stop's market counter, by the building's door (or beside the placeholder stop's
+    // platform). Its root hangs under this NetworkObject (the MarketStand interactable needs
+    // one above it), placed in world space at the stop.
+    private void BuildMarketStand()
+    {
+        Vector3 local = UsesRestStopModel(StopKind.RestStop) ? marketStandLocal : new Vector3(4f, 0.2f, 1.2f);
+        marketStand = new GameObject("MarketStand");
+        marketStand.transform.SetParent(transform, false);
+        marketStand.transform.SetPositionAndRotation(StopPoint(local), StopRotation);
+
+        Vector3? signText = new Vector3(0f, 2.8f, -0.1f);
+        if (marketModel != null)
+        {
+            GameObject model = Instantiate(marketModel, marketStand.transform);
+            model.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            Transform point = null;
+            foreach (Transform child in model.GetComponentsInChildren<Transform>(true))
+            {
+                if (child.name == "Point_SignText")
+                    point = child;
+            }
+            signText = point != null ? marketStand.transform.InverseTransformPoint(point.position) : (Vector3?)null;
+        }
+        else
+        {
+            // Counter toward the road, a shelf of goods behind it, an awning and a sign.
+            Color wood = new Color(0.55f, 0.38f, 0.22f);
+            AddMarketPart(PrimitiveType.Cube, new Vector3(0f, 0.5f, 0f), new Vector3(2f, 1f, 0.7f), wood);
+            AddMarketPart(PrimitiveType.Cube, new Vector3(0f, 1.05f, 0.55f), new Vector3(2f, 2.1f, 0.35f), wood * 0.8f);
+            Color[] goods = { new Color(0.85f, 0.2f, 0.15f), new Color(1f, 0.6f, 0.1f), new Color(0.2f, 0.6f, 0.3f), new Color(0.55f, 0.8f, 1f) };
+            for (int i = 0; i < 8; i++)
+                AddMarketPart(PrimitiveType.Cube, new Vector3(-0.75f + (i % 4) * 0.5f, 1.25f + (i / 4) * 0.5f, 0.35f), new Vector3(0.35f, 0.3f, 0.2f), goods[i % goods.Length]);
+            AddMarketPart(PrimitiveType.Cube, new Vector3(0f, 2.55f, 0f), new Vector3(2.4f, 0.08f, 1.4f), new Color(0.8f, 0.15f, 0.15f));
+        }
+
+        // "MARKET" facing the road (a TextMesh reads from its -Z side).
+        if (signText.HasValue)
+        {
+            GameObject textObj = new GameObject("MarketText");
+            textObj.transform.SetParent(marketStand.transform, false);
+            textObj.transform.localPosition = signText.Value + new Vector3(0f, 0f, -0.03f);
+            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            TextMesh text = textObj.AddComponent<TextMesh>();
+            text.font = font;
+            text.text = "MARKET";
+            text.fontSize = 60;
+            text.characterSize = 0.04f;
+            text.anchor = TextAnchor.MiddleCenter;
+            text.color = Color.white;
+            textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        }
+
+        // What's aimed at (and bumped into): the counter.
+        BoxCollider counter = marketStand.AddComponent<BoxCollider>();
+        counter.center = new Vector3(0f, 1.1f, 0.15f);
+        counter.size = new Vector3(2.2f, 2.2f, 1.1f);
+        marketStand.AddComponent<MarketStand>();
+    }
+
+    private void AddMarketPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
+    {
+        GameObject part = GameObject.CreatePrimitive(shape);
+        Destroy(part.GetComponent<Collider>());
+        part.transform.SetParent(marketStand.transform, false);
+        part.transform.localPosition = localPosition;
+        part.transform.localScale = scale;
+        part.GetComponent<Renderer>().material.color = color;
     }
 
     // The stop's name on its sign, at Point_SignText. The bus stop's sign faces the road; the
@@ -1078,11 +1351,121 @@ public class TripManager : NetworkBehaviour
         part.GetComponent<Renderer>().material.color = color;
     }
 
+    // The checkpoint: the PoliceCheckpoint model, or a placeholder police car with its light
+    // bar, an officer at the lane's edge, cones leading onto the shoulder and a warning sign
+    // for the oncoming bus. Checkpoint space: +Z the way traffic goes, +X away from the road.
+    private void RebuildPoliceVisual()
+    {
+        if (policeVisual != null)
+            Destroy(policeVisual);
+        policeVisual = null;
+        policeLights.Clear();
+        if (!PoliceAhead)
+            return;
+
+        Quaternion rotation = Quaternion.LookRotation(policeForward.Value, Vector3.up);
+        if (policeModel != null)
+        {
+            policeVisual = Instantiate(policeModel, policePosition.Value, rotation);
+            policeVisual.name = "PoliceCheckpoint";
+            foreach (Renderer r in policeVisual.GetComponentsInChildren<Renderer>())
+            {
+                foreach (Material material in r.materials)
+                {
+                    if (material != null && material.name.StartsWith("Light_"))
+                        AddPoliceLight(material);
+                }
+            }
+            AddPoliceSignText();
+            return;
+        }
+
+        policeVisual = new GameObject("PoliceCheckpoint");
+        policeVisual.transform.SetPositionAndRotation(policePosition.Value, rotation);
+        Color navy = new Color(0.08f, 0.16f, 0.4f);
+        AddPolicePart(PrimitiveType.Cube, new Vector3(0f, 0.75f, 0f), new Vector3(1.8f, 0.9f, 4.6f), Color.white);
+        AddPolicePart(PrimitiveType.Cube, new Vector3(0f, 1.45f, -0.3f), new Vector3(1.6f, 0.55f, 2.4f), new Color(0.2f, 0.25f, 0.3f));
+        AddPolicePart(PrimitiveType.Cube, new Vector3(0f, 0.8f, 0f), new Vector3(1.82f, 0.18f, 4.62f), navy);
+        AddPoliceLight(AddPolicePart(PrimitiveType.Cube, new Vector3(-0.35f, 1.8f, -0.3f), new Vector3(0.6f, 0.14f, 0.25f), new Color(0.1f, 0.3f, 1f)).GetComponent<Renderer>().material);
+        AddPoliceLight(AddPolicePart(PrimitiveType.Cube, new Vector3(0.35f, 1.8f, -0.3f), new Vector3(0.6f, 0.14f, 0.25f), new Color(1f, 0.1f, 0.1f)).GetComponent<Renderer>().material);
+
+        // The officer, in a hi-vis vest, beside where the bus stops.
+        Vector3 officer = policeBusStopLocal + new Vector3(1.9f, 0f, 1.5f);
+        AddPolicePart(PrimitiveType.Capsule, officer + new Vector3(0f, 0.9f, 0f), new Vector3(0.5f, 0.9f, 0.5f), navy);
+        AddPolicePart(PrimitiveType.Cube, officer + new Vector3(0f, 1.2f, 0f), new Vector3(0.55f, 0.45f, 0.4f), new Color(0.85f, 1f, 0.1f));
+
+        // Cones from the lane's edge out onto the shoulder, leading the bus in.
+        for (int i = 0; i < 6; i++)
+            AddPolicePart(PrimitiveType.Cylinder, new Vector3(-1.6f + i * 0.15f, 0.35f, -60f + i * 8f), new Vector3(0.35f, 0.35f, 0.35f), new Color(1f, 0.45f, 0.05f));
+
+        AddPolicePart(PrimitiveType.Cube, new Vector3(0.5f, 1.9f, -90f), new Vector3(1.6f, 1f, 0.08f), new Color(0.95f, 0.8f, 0.1f));
+        AddPolicePart(PrimitiveType.Cylinder, new Vector3(0.5f, 0.7f, -89.9f), new Vector3(0.08f, 0.7f, 0.08f), Color.gray);
+        AddPoliceSignText();
+    }
+
+    // The warning sign's text, facing the oncoming bus (a TextMesh reads from its -Z side),
+    // just in front of the panel.
+    private void AddPoliceSignText()
+    {
+        GameObject textObj = new GameObject("SignText");
+        textObj.transform.SetParent(policeVisual.transform, false);
+        textObj.transform.SetLocalPositionAndRotation(policeSignTextLocal + new Vector3(0f, 0f, -0.1f), Quaternion.identity);
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.text = "DİKKAT\nTRAFİK KONTROL";
+        text.fontSize = 60;
+        text.characterSize = 0.022f;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.color = Color.black;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+    }
+
+    // A light that flashes: the model's glTF material lights up through emissiveFactor, the
+    // placeholder's URP Lit one through _EmissionColor.
+    private void AddPoliceLight(Material material)
+    {
+        if (material.HasProperty(GltfEmissive))
+        {
+            Color on = material.GetColor(GltfEmissive);
+            if (on.maxColorComponent < 0.05f && material.HasProperty("baseColorFactor"))
+                on = material.GetColor("baseColorFactor") * 2f;
+            policeLights.Add((material, GltfEmissive, on));
+        }
+        else if (material.HasProperty(EmissionColor))
+        {
+            material.EnableKeyword("_EMISSION");
+            policeLights.Add((material, EmissionColor, material.color * 4f));
+        }
+    }
+
+    private GameObject AddPolicePart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
+    {
+        GameObject part = GameObject.CreatePrimitive(shape);
+        Destroy(part.GetComponent<Collider>());
+        part.transform.SetParent(policeVisual.transform, false);
+        part.transform.localPosition = localPosition;
+        part.transform.localScale = scale;
+        part.GetComponent<Renderer>().material.color = color;
+        return part;
+    }
+
     private void Update()
     {
         // Clients don't know the bus until they look for it (for the stop's facing).
         if (vehicle == null)
             vehicle = FindAnyObjectByType<Vehicle>();
+
+        // The light bar flashes, one side then the other.
+        for (int i = 0; i < policeLights.Count; i++)
+        {
+            (Material material, int property, Color on) light = policeLights[i];
+            if (light.material == null)
+                continue;
+            bool lit = (Mathf.FloorToInt(Time.time * 3f) + i) % 2 == 0;
+            light.material.SetColor(light.property, lit ? light.on : Color.black);
+        }
     }
 }
 
@@ -1101,6 +1484,10 @@ public struct TripReport : INetworkSerializable
     public int tips;
     public int speedingTickets;
     public int speedingFines;
+    public int policeEvasions;
+    public int tachoViolations;
+    public int tachoFines;
+    public int supplyCosts;
     public int arrivalBonus;
     public int lateArrivalMinutes;
     public int lateArrivalPenalty;
@@ -1127,6 +1514,10 @@ public struct TripReport : INetworkSerializable
         serializer.SerializeValue(ref tips);
         serializer.SerializeValue(ref speedingTickets);
         serializer.SerializeValue(ref speedingFines);
+        serializer.SerializeValue(ref policeEvasions);
+        serializer.SerializeValue(ref tachoViolations);
+        serializer.SerializeValue(ref tachoFines);
+        serializer.SerializeValue(ref supplyCosts);
         serializer.SerializeValue(ref arrivalBonus);
         serializer.SerializeValue(ref lateArrivalMinutes);
         serializer.SerializeValue(ref lateArrivalPenalty);

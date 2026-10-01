@@ -18,6 +18,27 @@ public static class DrinkVisual
             return item;
         }
 
+        if (drink == DrinkType.CounterRefill)
+        {
+            // A plastic crate with a few things in it.
+            GameObject crate = new GameObject("DepotCrate");
+            crate.transform.SetParent(parent, false);
+            Part(PrimitiveType.Cube, crate.transform, new Vector3(0f, 0.06f, 0f), new Vector3(0.32f, 0.12f, 0.22f), DrinkTypes.DisplayColor(drink));
+            Part(PrimitiveType.Cylinder, crate.transform, new Vector3(-0.08f, 0.15f, 0f), new Vector3(0.05f, 0.05f, 0.05f), DrinkTypes.DisplayColor(DrinkType.Water));
+            Part(PrimitiveType.Cube, crate.transform, new Vector3(0.06f, 0.14f, 0f), new Vector3(0.09f, 0.05f, 0.06f), DrinkTypes.DisplayColor(DrinkType.Cake));
+            return crate;
+        }
+
+        if (drink == DrinkType.Supplies)
+        {
+            // A cardboard box.
+            GameObject box = new GameObject("SupplyBox");
+            box.transform.SetParent(parent, false);
+            Part(PrimitiveType.Cube, box.transform, new Vector3(0f, 0.1f, 0f), new Vector3(0.3f, 0.2f, 0.24f), DrinkTypes.DisplayColor(drink));
+            Part(PrimitiveType.Cube, box.transform, new Vector3(0f, 0.2f, 0f), new Vector3(0.31f, 0.01f, 0.05f), new Color(0.85f, 0.8f, 0.7f));
+            return box;
+        }
+
         if (!DrinkTypes.CanSpill(drink))
         {
             // A small primitive bottle with a cap.

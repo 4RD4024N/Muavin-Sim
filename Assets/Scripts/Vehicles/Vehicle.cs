@@ -94,8 +94,16 @@ public class Vehicle : Interactable
     [Header("Seating")]
     [SerializeField] private Transform driverSeat;
     [SerializeField] private Transform exitPoint;
-    // From inside the bus, only aiming at this collider offers driving (walls/seats don't).
+    // From inside the bus, only aiming at these colliders offers driving (walls/seats don't).
     [SerializeField] private Collider driverSeatCollider;
+    [SerializeField] private Collider steeringWheelCollider;
+
+    [Header("Steering wheel")]
+    // The cab's steering wheel (the model's Steering_Wheel, a flat ring around its local Y -
+    // the column), turned by the front wheels' angle times steeringWheelRatio: ~1.25 turns
+    // each way at full lock, like a real coach.
+    [SerializeField] private Transform steeringWheel;
+    [SerializeField] private float steeringWheelRatio = 15f;
 
     // Disabled box spanning the whole hull: not a collider any more (the model-shaped ones
     // are children), just the solid-body size for the inertia below and RoadGenerator.
@@ -142,6 +150,11 @@ public class Vehicle : Interactable
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<int> netGear = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // Front wheel angle, for the steering wheel on every peer.
+    private readonly NetworkVariable<float> netSteer = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private Quaternion steeringWheelRest;
+    private float shownSteer;
 
     public static readonly List<Vehicle> All = new List<Vehicle>();
 
@@ -158,6 +171,8 @@ public class Vehicle : Interactable
     public float Accelerator => SimulatesLocally ? accelerator : netAccelerator.Value;
     // 0-1 share of full braking (service brake, handbrake or the parked-bus brake).
     public float BrakeAmount => SimulatesLocally ? brakeAmount : netBrake.Value;
+    // Front wheel angle in degrees, positive to the right.
+    public float SteerAngle => SimulatesLocally ? currentSteerAngle : netSteer.Value;
     // Current gear (-1 reverse); every change fires the shift hiss on all peers.
     public int Gear => SimulatesLocally ? drivetrain.Gear : netGear.Value;
     public bool Handbrake => handbrake;
@@ -183,6 +198,7 @@ public class Vehicle : Interactable
     private readonly Dictionary<VehicleWheel, float> driveShare = new Dictionary<VehicleWheel, float>();
 
     public bool IsOccupied => driverClientId.Value != UnoccupiedSentinel;
+    public ulong DriverClientId => driverClientId.Value;
     public bool IsDrivenByLocalPlayer => IsOccupied && NetworkManager.Singleton != null && driverClientId.Value == NetworkManager.Singleton.LocalClientId;
 
     private void Awake()
@@ -198,6 +214,8 @@ public class Vehicle : Interactable
         MakeBodyCollidersFrictionless();
         BuildDrivenAxles();
         BuildAllAxles();
+        if (steeringWheel != null)
+            steeringWheelRest = steeringWheel.localRotation;
         MeasureDriveWheelRadius();
 
         // Pitch and roll are free: the springs and anti-roll bars hold the body level and
@@ -267,6 +285,17 @@ public class Vehicle : Interactable
     // Shift/Ctrl shift up/down (switching the gearbox to manual), M back to automatic,
     // Space pulls/releases the handbrake, C sets/cancels cruise control at the current speed.
     // The gearbox lives on the driver's machine, which is the one simulating the bus.
+    // The steering wheel follows the front wheels (smoothed: remote peers get the angle in
+    // network steps). Positive about the ring's axis, which points up at the driver, turns it
+    // clockwise as the driver sees it - to the right.
+    private void LateUpdate()
+    {
+        if (steeringWheel == null)
+            return;
+        shownSteer = Mathf.Lerp(shownSteer, SteerAngle, 1f - Mathf.Exp(-15f * Time.deltaTime));
+        steeringWheel.localRotation = steeringWheelRest * Quaternion.AngleAxis(shownSteer * steeringWheelRatio, Vector3.up);
+    }
+
     private void Update()
     {
         Keyboard keyboard = Keyboard.current;
@@ -537,6 +566,8 @@ public class Vehicle : Interactable
                 netBrake.Value = brakeAmount;
             if (netGear.Value != drivetrain.Gear)
                 netGear.Value = drivetrain.Gear;
+            if (Mathf.Abs(netSteer.Value - currentSteerAngle) > 0.5f)
+                netSteer.Value = currentSteerAngle;
         }
 
         ApplyDriveResistance();
@@ -769,7 +800,8 @@ public class Vehicle : Interactable
     // it: the bus is scaled 0.5 and Rigidbody.centerOfMass doesn't take that scale the way
     // Transform local space does - a local-space value landed twice as far from the model's
     // off-center pivot, out past the left wheels, and the bus sat tipped onto them.
-    public bool IsDriverSeatCollider(Collider candidate) => candidate != null && candidate == driverSeatCollider;
+    public bool IsDriverSeatCollider(Collider candidate) =>
+        candidate != null && (candidate == driverSeatCollider || candidate == steeringWheelCollider);
 
     // The hull is now thin walls, floor, roof and seats; Unity's automatic inertia from those
     // would treat the bus as a hollow shell and change how it rolls and turns. Use a solid box

@@ -12,6 +12,10 @@ public enum DrinkType : byte
     Cake = 4,
     Juice = 5,
     Soda = 6,
+    // The rest stop market's supply box, carried to the galley to restock it - not served.
+    Supplies = 7,
+    // A crate from the bus's refreshment depot, carried to the galley to top the counter up.
+    CounterRefill = 8,
 }
 
 public static class DrinkTypes
@@ -27,6 +31,8 @@ public static class DrinkTypes
         DrinkType.Cake => "Kek",
         DrinkType.Juice => "Meyve suyu",
         DrinkType.Soda => "Soda",
+        DrinkType.Supplies => "İkram kolisi",
+        DrinkType.CounterRefill => "İkram kasası",
         _ => "",
     };
 
@@ -38,10 +44,16 @@ public static class DrinkTypes
         DrinkType.Cake => new Color(0.8f, 0.2f, 0.15f),
         DrinkType.Juice => new Color(1f, 0.6f, 0.1f),
         DrinkType.Soda => new Color(0.2f, 0.6f, 0.3f),
+        DrinkType.Supplies => new Color(0.72f, 0.55f, 0.35f),
+        DrinkType.CounterRefill => new Color(0.2f, 0.35f, 0.65f),
         _ => Color.white,
     };
 
     // Only tea sloshes out of its open glass; water comes in a sealed bottle, and the rest
     // are bottled or packaged too.
     public static bool CanSpill(DrinkType drink) => drink == DrinkType.Tea;
+
+    // Something a passenger can be handed (not the supply box or depot crate, not empty hands).
+    public static bool IsServable(DrinkType drink) =>
+        drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill;
 }

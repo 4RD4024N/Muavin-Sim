@@ -57,7 +57,7 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
 
 - Araç raycast tekerleklidir.
 - Şanzıman 12 vitesli AMT'dir:
-  - Overdrive oranlar (12. vites 0.84), final oran 3.0. Tork tepe 1100 Nm, 1900 rpm'de 1060. Otomatik vites 1350–1900 rpm'de büyütür.
+  - Overdrive oranlar (12. vites 0.84), final oran 3.0. Tork tepe 1320 Nm (2026-10-01'de kullanıcı isteğiyle ~%20 artırıldı, önce 1100), 1900 rpm'de 1270. Otomatik vites 1350–1900 rpm'de büyütür.
   - Kalkış debriyajı 1100 rpm'de.
   - Turbo gecikmesi var.
   - Otomatik mod 3. vitesten (7.75) başlar ve başlangıç vitesinin altına inmez; bu, kalkışta kickdown'ı önler.
@@ -122,6 +122,23 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
 - Yolcular otogarda `Point_Waiting_*` noktalarında bekler; tabela yazısı `Point_SignText`'e gelir.
 - Yolcular hâlâ orta kapıdan biner. Orta kapı, ön kapının 6.35 m gerisinde, peronun ucunda kalır.
 
+### Rigged insan figürü (2026-10-01, model geldi, batch kurulum + probe ile doğrulandı, oyunda test edilmedi)
+
+- HumanRigged.glb glTFast ile içe aktarılır (`animationMethod: 2`, Mecanim/Generic). Humanoid avatar yok; kemik adları Mecanim standardında değil, Generic kalmalı. Probe: Sit'te kalça 0.85 m, CrouchIdle'da 0.55 m.
+- Şoför: sürerken `PlayerController.UpdateFigurePose` figürü (visualBody) 0.85 m aşağı alır ve oturtur (her peer'de, `Vehicle.DriverClientId`). Kamera oyuncu kökünde kaldığı için bakış açısı değişmez.
+
+- `Assets/Models/people/HumanRigged.glb` varsa `BuildHumanoid` onu kurar (`BuildRiggedHuman`); yoksa eski parçalı Human.glb ve `HumanoidLimbAnimator` kullanılır.
+- Model: tek iskelet ve skinned mesh'ler. Varyant obje adları ve materyal adları Human.glb ile aynıdır, bu yüzden `HumanAppearance` değişmeden çalışır.
+- Klipler (glTFast Mecanim, hepsi loop): Idle, Walk, Run, TurnLeft, TurnRight, Jump, Fall, CrouchIdle, CrouchWalk, Sit, Carry. `Armature|Idle` gibi önekler atılır. Eksik klip uyarı olarak loglanır.
+- `HumanAnimator` klipleri Playables mixer'la, Animator controller olmadan oynatır.
+  - Hız, dikey hız ve dönüş, figürün bulunduğu parent uzayında ölçülür (otobüste ayakta durmak yürüme sayılmaz).
+  - Yürüme ve koşma hızla harmanlanır, klip hızı yer hızına göre ayarlanır.
+  - Jump tek sefer oynar, son karede durur.
+  - Carry, sadece kollarda bir üst katmandır (AvatarMask: adında Shoulder, Arm veya Hand geçen kemikler).
+- Oyuncu: eğilmede figür ölçeklenmez, CrouchIdle/CrouchWalk oynar. Elde bir şey varsa Carry, direksiyondaysa Sit (`Vehicle.DriverClientId`).
+- Yolcu: oturma `Passenger.ApplySeated` üzerinden gelir.
+- Sit klibinde Hips kemiği 0.85 m'de kalır: koltuğa yerleştirme `seat - up * 0.85` ile yapılır.
+
 ### İnsan figürü (2026-09-29, batch testiyle doğrulandı)
 
 - Model: `Assets/Models/people/Human.glb`. Parçalı yapıda: armature yok, parçalar pivot Empty'lerine bağlı.
@@ -137,6 +154,66 @@ Unity 6 (6000.6.0f1), URP, Netcode for GameObjects ve yeni Input System kullanı
   - Muavin: yelek ve kravat, seed `OwnerClientId`'den türetilir.
 - NPC'ler engele takılınca (0.6 sn'de 0.25 m'den az ilerleme) 0.8 sn yana adım atar (`NpcFollower.AvoidObstacles`). Duraktaki saksılar yürüme yolunu kesiyordu.
 - Oturuşta ayaklar zeminden 0.18 m yukarıda kalıyor: koltuk minderi zeminden 0.61 m yüksek, baldır 0.47 m.
+
+### İkram deposu ve tezgâh stoğu (2026-10-01, batch kurulum + probe ile doğrulandı, oyunda test edilmedi)
+
+- `RefreshmentStock` iki katmanlıdır.
+  - Tezgâh: her türden 3 adet (`counterCapacity`). `CounterShelf` "Items" altındaki ilk N objeyi gösterir: 3 su, birini alınca 2.
+  - Depo: çay 10, su 8, kolonya 12, kek 6, meyve suyu 6, soda 6.
+- Depo dolabı (`RefreshmentDepot`): orta kapıdan girerken solda, basamak boşluğunun arka duvarında, galley'nin altında.
+  - Ağız bus local (1.13, 0.70, 0.65), -X'e (basamaklara) bakar. Boyut 0.60 × 0.80 × 0.64; tepesi galley zemin plakasının (y 1.53) altında kalır.
+  - Probe: 3. basamaktan ağzın 0.85–1.30 m'si hedeflenebilir.
+- Akış:
+  1. Depoda E, elde `DrinkType.CounterRefill` ("İkram kasası") verir.
+  2. Tezgâhta E: her tür tezgâh kapasitesine kadar depodan doldurulur.
+  3. Marketten alınan koli (`Supplies`) depoda E ile depoyu doldurur; maliyet `supplyCosts`'a yazılır.
+- Modeller geldi ve bağlandı (batch probe; yoksa placeholder kullanılır):
+  - `Assets/Models/equipments/RefreshmentDepot.glb`: ağız Blender -Y, orijin ağzın alt ortası. Varsa `Point_SignText`'e "İKRAM DEPOSU" yazılır.
+  - `Assets/Models/equipments/DepotCrate.glb`: elde gerçek boyutunda tutulur (0.164 m).
+
+### Mola tesisi marketi ve ikram stoğu (2026-10-01, derlendi + batch kurulum/probe, oyunda test edilmedi)
+
+- `RefreshmentStock` (Bus üzerinde, `NetworkList<byte>`) her ikramın stoğunu tutar: çay 10, su 8, kolonya 12, kek 6, meyve suyu 6, soda 6.
+  - İlk seferde dolu başlar, seferler arası stok kalır.
+  - Tezgâhtan her alış 1 düşer. Biten ikram alınamaz. 2 kalınca ve bitince herkese uyarı gider.
+- Mola tesisinde `MarketStand` bulunur. `TripManager.BuildMarketStand`, rest stop görseliyle birlikte kurar.
+  - Konum: stop space (2.7, 0.18, 14.2), kapıyla çay bahçesi arası. Probe ile çakışma yok.
+  - Kökü TripManager'ın altına bağlıdır, çünkü Interactable bir NetworkObject ister.
+- Akış:
+  - E ile marketten `DrinkType.Supplies` ("ikram kolisi") alınır. Elde taşınır, yolcuya verilemez (`IsServable`).
+  - (Güncel: koli artık depoya boşaltılır, bkz. İkram deposu.) Tezgâhta E: tüm stok dolar. Eklenen birim × fiyat (çay 4, su 6, kolonya 2, kek 12, meyve suyu 10, soda 10 TL), raporda "İkram alımı" satırına gider (`supplyCosts`).
+- Molaya varınca stok %70'in altındaysa hatırlatma yapılır.
+- Modeller geldi ve bağlandı (batch probe ile doğrulandı; yoksa placeholder kullanılır):
+  - `Assets/Models/stops/MarketStand.glb`: müşteri tarafı Blender +Y. Varsa `Point_SignText`'e "MARKET" yazılır.
+  - `Assets/Models/equipments/SupplyCrate.glb`: elde 0.22 m yüksekliğe ölçeklenir.
+
+### Takograf (2026-10-01, derlendi + batch kurulum/probe, oyunda test edilmedi)
+
+- `Tachograph` (Bus üzerinde, NetworkBehaviour, sunucu hesaplar) AB/AETR kurallarını uygular, hızlandırılmış saatle: `gameHourSeconds` = 80 sn, 1 takograf saati.
+  - Kesintisiz sürüş en fazla 4.5 sa. Ardından 45 dk mola; 15 + 30 dk olarak bölünebilir (bu sırayla).
+  - Günlük sürüş en fazla 9 sa. Her yeni sefer (`StartTrip`) günlük dinlenme sayılır: `ServerNewDay`.
+- Modlar:
+  - Sürüş: otobüs hareket ediyor.
+  - Mola: duruyor ve şoför koltuğu boş (motor kapalı).
+  - Diğer iş: duruyor ama şoför koltukta. Sürüşe eklenmez, mola da sayılmaz.
+- Sınır aşımı "cezalanmamış dakika" olarak birikir. 5 dk'yı geçince `HasViolation` olur ve polis çevirmesi kurulur. Polis her kontrolde takografı okur (`ServerFine`):
+  - Kesintisiz aşım: 400 TL + her başlayan yarım saat için 100 TL.
+  - Günlük aşım: 600 TL + her başlayan yarım saat için 100 TL.
+  - Çevirmeden kaçarsan 2 katı.
+- Raporda `tachoViolations` ve `tachoFines` görünür. Şoför HUD'unda takograf satırı var.
+- Panel cihazı: direksiyonun 0.7 m sağında, orta konsolun üstünde (panel BoxCollider'larından hesaplanır; üst üste binenlerde en yüksek yüzey), şoföre dönük. `Assets/Models/equipments/Tachograph.glb` varsa o kullanılır, `Point_Display`'e ekran yazısı gelir. Yoksa siyah kutu.
+
+### Radar ve polis çevirmesi (2026-10-01, derlendi, oyunda test edilmedi)
+
+- Kullanıcı isteği: radar cezayı doğrudan kesmez. İhlal `pendingFine` olarak tutulur.
+- Radardan 200 m sonra, bir sonraki durağa önce yer varsa sağ bankete bir polis çevirmesi kurulur: 500 m ileride, araç yol kenarından 1.5 m dışarıda. Yer yoksa sonraki etapta kurulur; sefer biterse ceza düşer.
+- Ön kapı `Point_BusStop`'a ±8 m (yol boyu) / 3 m (yan) yakınken 4 sn durursan ceza yazılır.
+- Durmadan 30 m geçersen ceza 2 katına çıkar, üstüne 500 TL kaçma cezası eklenir. Raporda `policeEvasions` görünür.
+- Çevirme varken yeni radar kurulmaz.
+- Model: `Assets/Models/environment/PoliceCheckpoint.glb` (kurulum atar, batch probe ile doğrulandı). Yoksa placeholder kullanılır. Işıklar glTFast `emissiveFactor` ile yanıp söner; levha yazısı `Point_SignText`.
+  - Eksenler (Unity): +Z trafik yönü, +X yoldan dışarı, orijin polis aracı.
+  - Blender karşılığı: trafik -Y yönüne akar, yol +X tarafında.
+  - `Light_*` malzemeleri yanıp söner.
 
 ### Sabit rota: Ankara – Kırıkkale (2026-09-29, batch kurulum + collider probe ile doğrulandı, oyunda sürülmedi)
 

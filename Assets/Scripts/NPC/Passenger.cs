@@ -65,6 +65,7 @@ public class Passenger : NetworkBehaviour
 
     private CharacterController controller;
     private HumanoidLimbAnimator limbAnimator;
+    private HumanAnimator humanAnimator;
     private PassengerTicketHolder ticketHolder;
     private BusInterior interior;
     private TextMesh label;
@@ -104,6 +105,7 @@ public class Passenger : NetworkBehaviour
     {
         controller = GetComponent<CharacterController>();
         limbAnimator = GetComponentInChildren<HumanoidLimbAnimator>();
+        humanAnimator = GetComponentInChildren<HumanAnimator>();
         ticketHolder = GetComponent<PassengerTicketHolder>();
         label = CreateLabel(transform);
     }
@@ -357,6 +359,8 @@ public class Passenger : NetworkBehaviour
     {
         if (limbAnimator != null)
             limbAnimator.SetSeated(IsSeated);
+        if (humanAnimator != null)
+            humanAnimator.SetSeated(IsSeated);
         if (!IsSeated)
             return; // standing: NpcFollower (server) decides whether the controller is on
 

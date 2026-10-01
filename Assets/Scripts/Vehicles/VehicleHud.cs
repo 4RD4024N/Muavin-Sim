@@ -10,6 +10,7 @@ public class VehicleHud : MonoBehaviour
     private Text speedText;
     private Text detailText;
     private Text handbrakeText;
+    private Text tachographText;
     private RectTransform rpmFill;
     private Image rpmFillImage;
 
@@ -37,13 +38,14 @@ public class VehicleHud : MonoBehaviour
         RectTransform panelRect = (RectTransform)panel.transform;
         panelRect.anchorMin = panelRect.anchorMax = panelRect.pivot = new Vector2(1f, 0f);
         panelRect.anchoredPosition = new Vector2(-30f, 30f);
-        panelRect.sizeDelta = new Vector2(340f, 200f);
+        panelRect.sizeDelta = new Vector2(340f, 236f);
         Image panelImage = panel.GetComponent<Image>();
         panelImage.color = new Color(0f, 0f, 0f, 0.55f);
         panelImage.raycastTarget = false;
 
         speedText = CreateText(panelRect, font, 64, TextAnchor.UpperRight, new Vector2(-20f, -10f), new Vector2(280f, 70f));
         detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(300f, 70f));
+        tachographText = CreateText(panelRect, font, 18, TextAnchor.UpperRight, new Vector2(-20f, -150f), new Vector2(320f, 44f));
         Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(520f, 24f));
         hint.text = "Shift/Ctrl: vites   M: otomatik   Space: el freni   F: kapı   C: hız sabitleyici   H: yardım";
         hint.color = new Color(1f, 1f, 1f, 0.7f);
@@ -74,6 +76,21 @@ public class VehicleHud : MonoBehaviour
         rpmFillImage.raycastTarget = false;
 
         panel.SetActive(false);
+    }
+
+    // Driving time since the last break against the 4.5 h limit (yellow in its last half hour,
+    // red past it), and today's driving against 9 h.
+    private static string TachographLine(Tachograph tachograph)
+    {
+        if (tachograph == null)
+            return "";
+        float left = tachograph.ContinuousLimitHours - tachograph.ContinuousHours;
+        string color = left < 0f ? "#F25A4B" : left < 0.5f ? "#F2D24B" : "#FFFFFF";
+        string driving = $"<color={color}>Sürüş {Tachograph.Clock(tachograph.ContinuousHours)}/{Tachograph.Clock(tachograph.ContinuousLimitHours)}</color>";
+        string rest = tachograph.CurrentMode == Tachograph.Mode.Rest
+            ? $"   <color=#7CE07C>Mola {tachograph.BreakRunMinutes:0}/{tachograph.BreakNeededMinutes:0} dk</color>"
+            : "";
+        return $"Takograf: {driving}{rest}\n<size=16>Günlük {Tachograph.Clock(tachograph.DailyHours)}/{Tachograph.Clock(tachograph.DailyLimitHours)}</size>";
     }
 
     private static Text CreateText(RectTransform parent, Font font, int size, TextAnchor anchor, Vector2 position, Vector2 box)
@@ -137,6 +154,8 @@ public class VehicleHud : MonoBehaviour
         if (vehicle.CruiseSpeed > 0f)
             limitLine = $"<color=#7CC8FF>Sabit {vehicle.CruiseSpeed * 3.6f:0}</color>   " + limitLine;
         detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>\n<size=20>{limitLine}</size>";
+
+        tachographText.text = TachographLine(vehicle.GetComponent<Tachograph>());
 
         float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));
         rpmFill.anchorMax = new Vector2(fraction, 1f);

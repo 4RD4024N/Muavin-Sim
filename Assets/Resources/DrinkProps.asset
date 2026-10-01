@@ -55,6 +55,20 @@ MonoBehaviour:
     liquidBottom: 0
     liquidTop: 0
     liquidDiameter: 0
+  - drink: 7
+    model: {fileID: 2182428488297011125, guid: 0213eeaaf32844546a1285c5a63168b6, type: 3}
+    material: {fileID: 0}
+    height: 0.22
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
+  - drink: 8
+    model: {fileID: 5669249574282751255, guid: 9fa6512c2a2c5b74b98ce8b4dd046e22, type: 3}
+    material: {fileID: 0}
+    height: 0.164
+    liquidBottom: 0
+    liquidTop: 0
+    liquidDiameter: 0
   cupModel: {fileID: 8771091787928289351, guid: 354a365afbe02274d8cd7e011a9358e9, type: 3}
   cupMaterial: {fileID: 2100000, guid: 58e83bfaf4d865341b3468ec13dea633, type: 2}
   cupHeight: 0.09

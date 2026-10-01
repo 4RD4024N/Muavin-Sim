@@ -97,7 +97,9 @@ public class SatisfactionHud : MonoBehaviour
                 string color = amount >= 0.7f ? "#7CE07C" : amount >= 0.35f ? "#F2D24B" : "#F07070";
                 fill = $" <color={color}>%{amount * 100f:0} dolu</color>";
             }
-            lines.AppendLine($"Elinde: {DrinkTypes.DisplayName(held)}{fill} (G: dök)");
+            lines.AppendLine(held == DrinkType.Supplies ? "Elinde: İkram kolisi (orta kapıdaki ikram deposuna götür, E)"
+                : held == DrinkType.CounterRefill ? "Elinde: İkram kasası (ikram tezgâhına götür, E)"
+                : $"Elinde: {DrinkTypes.DisplayName(held)}{fill} (G: dök)");
         }
 
         text.text = lines.ToString();

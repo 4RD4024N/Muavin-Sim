@@ -68,6 +68,12 @@ public class PlayerController : NetworkBehaviour
     private NetworkTransform networkTransform;
     private InputSystem_Actions inputActions;
     private Renderer[] visualBodyRenderers;
+    // The rigged figure's clips (crouch, carry, sit) - without it the figure is squashed to crouch.
+    private HumanAnimator humanAnimator;
+    private HumanoidLimbAnimator limbAnimator; // the older segmented figure
+    // At the wheel the figure sits: its hips (this far above its feet) on the seat point the
+    // player is placed at - like a seated passenger (Passenger.HipHeight).
+    private const float SeatedHipHeight = 0.85f;
     private Vector3 verticalVelocity;
     private Vector2 moveInput;
     private Vector2 lookInput;
@@ -149,7 +155,11 @@ public class PlayerController : NetworkBehaviour
         if (cameraRigRoot != null)
             standingCameraRigLocalY = cameraRigRoot.transform.localPosition.y;
         if (visualBody != null)
+        {
             visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
+            humanAnimator = visualBody.GetComponentInChildren<HumanAnimator>(true);
+            limbAnimator = visualBody.GetComponentInChildren<HumanoidLimbAnimator>(true);
+        }
 
         if (throwChargeBarRect != null)
             chargeBarRestPosition = throwChargeBarRect.anchoredPosition;
@@ -246,7 +256,11 @@ public class PlayerController : NetworkBehaviour
         controller.height = targetHeight;
         controller.center = new Vector3(standingCenter.x, targetHeight * 0.5f, standingCenter.z);
 
-        if (visualBody != null)
+        if (humanAnimator != null)
+        {
+            humanAnimator.SetCrouching(isCrouching);
+        }
+        else if (visualBody != null)
         {
             // visualBody's pivot sits at ground level (feet), so scaling it vertically
             // shortens the whole rig toward the ground without distorting proportions
@@ -269,7 +283,7 @@ public class PlayerController : NetworkBehaviour
     {
         // Holding a drink and looking at a seated passenger who asked for one hands it over
         // (the server decides whether it was the right drink).
-        if (currentInteractable is PassengerTicketHolder drinkTarget && HeldDrink != DrinkType.None)
+        if (currentInteractable is PassengerTicketHolder drinkTarget && DrinkTypes.IsServable(HeldDrink))
         {
             Passenger passenger = drinkTarget.GetComponent<Passenger>();
             if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
@@ -313,23 +327,136 @@ public class PlayerController : NetworkBehaviour
         pickup.RequestPickUp();
     }
 
-    // Called by RefreshmentDispenser. Taking a different drink swaps the cup.
+    // Called by RefreshmentDispenser. Taking a different drink swaps the cup; with a crate
+    // from the depot in hand, the counter is topped up instead.
     public void RequestTakeDrink(DrinkType drink)
     {
         if (!IsOwner || heldPickup != null || drink == DrinkType.None)
             return;
 
-        TakeDrinkServerRpc((byte)drink);
+        if (HeldDrink == DrinkType.CounterRefill)
+            RefillCounterServerRpc();
+        else if (HeldDrink == DrinkType.Supplies)
+            TripHud.Toast("Market kolisi orta kapıdaki ikram deposuna boşaltılır.");
+        else
+            TakeDrinkServerRpc((byte)drink);
     }
 
     [Rpc(SendTo.Server)]
     private void TakeDrinkServerRpc(byte drink, RpcParams rpcParams = default)
     {
-        if (rpcParams.Receive.SenderClientId != OwnerClientId || drink == 0)
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || drink == 0 || !DrinkTypes.IsServable((DrinkType)drink)
+            || heldDrink.Value == (byte)DrinkType.Supplies || heldDrink.Value == (byte)DrinkType.CounterRefill)
             return;
 
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock != null && !stock.ServerTake((DrinkType)drink))
+        {
+            ToastOwnerRpc($"Tezgâhta {DrinkTypes.DisplayName((DrinkType)drink).ToLowerInvariant()} kalmadı - orta kapıdaki ikram deposundan kasa getir.");
+            return;
+        }
         heldDrink.Value = drink;
     }
+
+    // The depot crate unpacked at the galley: every item back up to what fits on the counter.
+    [Rpc(SendTo.Server)]
+    private void RefillCounterServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.CounterRefill)
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null)
+            return;
+        int units = stock.ServerRefillCounter();
+        heldDrink.Value = 0;
+        ToastOwnerRpc(units > 0 ? $"Tezgâha {units} ikram dizildi." : "Tezgâh zaten dolu.");
+    }
+
+    // Called by RefreshmentDepot (the compartment by the middle door): empty-handed, a crate
+    // for the galley counter; with the market's supply box, the depot is restocked.
+    public void RequestUseDepot()
+    {
+        if (!IsOwner)
+            return;
+        if (HeldDrink == DrinkType.Supplies)
+        {
+            RestockServerRpc();
+            return;
+        }
+        if (heldPickup != null || HeldDrink != DrinkType.None)
+        {
+            TripHud.Toast("Elin dolu - önce elindekini bırak (G).");
+            return;
+        }
+        TakeCounterRefillServerRpc();
+    }
+
+    [Rpc(SendTo.Server)]
+    private void TakeCounterRefillServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != 0)
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null)
+            return;
+        if (stock.CounterRefillUnits == 0)
+        {
+            ToastOwnerRpc(stock.CounterFull ? "Tezgâh dolu - kasaya gerek yok."
+                : "Depoda tezgâhta eksik olan ikramlardan kalmadı - mola tesisindeki marketten ikram kolisi al.");
+            return;
+        }
+        heldDrink.Value = (byte)DrinkType.CounterRefill;
+        ToastOwnerRpc("İkram kasası alındı - yukarıdaki ikram tezgâhına götür (E).");
+    }
+
+    // Called by MarketStand (the rest stop's market): a supply box for the galley.
+    public void RequestBuySupplies()
+    {
+        if (!IsOwner)
+            return;
+        if (heldPickup != null || HeldDrink != DrinkType.None)
+        {
+            TripHud.Toast("Elin dolu - önce elindekini bırak (G).");
+            return;
+        }
+        BuySuppliesServerRpc();
+    }
+
+    [Rpc(SendTo.Server)]
+    private void BuySuppliesServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != 0)
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null)
+            return;
+        if (stock.MissingUnits == 0)
+        {
+            ToastOwnerRpc("Otobüsteki ikram deposu zaten dolu.");
+            return;
+        }
+        heldDrink.Value = (byte)DrinkType.Supplies;
+        ToastOwnerRpc("İkram kolisi alındı - otobüsün orta kapısındaki ikram deposuna götür (E).");
+    }
+
+    // The market's supply box emptied into the depot: everything there back to full, paid for
+    // the units added.
+    [Rpc(SendTo.Server)]
+    private void RestockServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.Supplies)
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null)
+            return;
+        int units = stock.ServerRestock(out int cost);
+        TripManager.Instance?.ServerAddSupplyCost(cost);
+        heldDrink.Value = 0;
+        ToastOwnerRpc($"Depoya yerleştirildi: {units} ürün, {cost} TL (sefer raporundan düşülür).");
+    }
+
+    [Rpc(SendTo.Owner)]
+    private void ToastOwnerRpc(string message) => TripHud.Toast(message);
 
     [Rpc(SendTo.Server)]
     private void ServeDrinkServerRpc(NetworkObjectReference passengerReference, float cupFill, RpcParams rpcParams = default)
@@ -409,6 +536,28 @@ public class PlayerController : NetworkBehaviour
         if (before >= 0.35f && drinkFill < 0.35f)
             TripHud.Toast("Bardak neredeyse boşaldı - G ile dök, yenisini al.");
         UpdateCupVisual();
+    }
+
+    private void LateUpdate() => UpdateFigurePose();
+
+    // The figure's pose on every peer: sitting at the wheel (not standing on the seat, legs
+    // swinging as the bus moves - the player's own transform stays on the seat point for the
+    // camera, so only the figure goes down), and carrying (a drink, the supply box or a bag).
+    private void UpdateFigurePose()
+    {
+        bool driving = false;
+        foreach (Vehicle vehicle in Vehicle.All)
+            driving |= vehicle != null && vehicle.IsSpawned && vehicle.IsOccupied && vehicle.DriverClientId == OwnerClientId;
+
+        if (visualBody != null)
+            visualBody.localPosition = driving ? Vector3.down * SeatedHipHeight : Vector3.zero;
+        if (limbAnimator != null)
+            limbAnimator.SetSeated(driving);
+        if (humanAnimator != null)
+        {
+            humanAnimator.SetSeated(driving);
+            humanAnimator.SetCarrying(HeldDrink != DrinkType.None || heldPickup != null);
+        }
     }
 
     private void UpdateCupVisual()
@@ -1079,9 +1228,10 @@ public class PlayerController : NetworkBehaviour
 
             Interactable interactable = collider.GetComponentInParent<Interactable>();
 
-            // Every bus collider (walls, seats, floor) belongs to the Vehicle. Outside, any of
-            // them offers driving; inside, only the driver seat does.
-            if (interactable is Vehicle vehicle && currentInterior != null && !vehicle.IsDriverSeatCollider(collider))
+            // Every bus collider (walls, seats, floor) belongs to the Vehicle, but only the
+            // driver seat and the steering wheel offer driving - so it's taken from the cab,
+            // never from outside.
+            if (interactable is Vehicle vehicle && !vehicle.IsDriverSeatCollider(collider))
                 return null;
 
             return interactable;
@@ -1098,7 +1248,7 @@ public class PlayerController : NetworkBehaviour
                 return $"E - Bagajı al ({BagLabel(bag)})";
             case PassengerTicketHolder holder:
                 Passenger passenger = holder.GetComponent<Passenger>();
-                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && HeldDrink != DrinkType.None)
+                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && DrinkTypes.IsServable(HeldDrink))
                 {
                     string wanted = DrinkTypes.DisplayName(passenger.WantedDrink);
                     return $"E - {DrinkTypes.DisplayName(HeldDrink)} ver ({wanted} istiyor)";
@@ -1111,6 +1261,46 @@ public class PlayerController : NetworkBehaviour
                     && TripManager.Instance != null && TripManager.Instance.CurrentPhase == TripManager.Phase.Arrived)
                     return $"E - Bagajı teslim et ({holder.PassengerName})";
                 return $"E - Bileti gör ({holder.PassengerName})";
+            case RefreshmentDispenser dispenser:
+            {
+                if (HeldDrink == DrinkType.CounterRefill)
+                    return "E - Kasadaki ikramları tezgâha diz";
+                if (HeldDrink == DrinkType.Supplies)
+                    return "Market kolisi - orta kapıdaki ikram deposuna götür";
+                RefreshmentStock stock = RefreshmentStock.Instance;
+                if (stock == null || !stock.Tracks(dispenser.Drink))
+                    return target.Prompt;
+                string name = DrinkTypes.DisplayName(dispenser.Drink);
+                int onCounter = stock.CounterCount(dispenser.Drink);
+                int inDepot = stock.DepotCount(dispenser.Drink);
+                return onCounter > 0
+                    ? $"E - {name} al (tezgâhta {onCounter}, depoda {inDepot})"
+                    : inDepot > 0 ? $"Tezgâhta {name.ToLowerInvariant()} yok - orta kapıdaki depodan kasa getir"
+                    : $"{name} tükendi - mola tesisi marketinden al";
+            }
+            case RefreshmentDepot:
+            {
+                RefreshmentStock stock = RefreshmentStock.Instance;
+                if (HeldDrink == DrinkType.Supplies)
+                    return "E - Market kolisini depoya boşalt";
+                if (heldPickup != null || HeldDrink != DrinkType.None)
+                    return "İkram deposu - elin dolu";
+                if (stock == null)
+                    return "İkram deposu";
+                int units = stock.CounterRefillUnits;
+                string level = $"depo %{stock.FillShare * 100f:0}";
+                return units > 0 ? $"E - İkram kasası al ({units} ürün tezgâha, {level})"
+                    : stock.CounterFull ? $"İkram deposu - tezgâh dolu ({level})"
+                    : $"İkram deposu - eksikler depoda da yok, marketten al ({level})";
+            }
+            case MarketStand:
+            {
+                if (heldPickup != null || HeldDrink != DrinkType.None)
+                    return "Market - elin dolu";
+                RefreshmentStock stock = RefreshmentStock.Instance;
+                int missing = stock != null ? stock.MissingUnits : 0;
+                return missing > 0 ? $"E - İkram kolisi al (depoda {missing} ürün eksik)" : "Market - otobüsteki ikram deposu dolu";
+            }
             default:
                 return target.Prompt;
         }

@@ -6,6 +6,7 @@ using UnityEngine;
 // power around 1900 rpm, governor at ~2050 rpm. Tuned with the bus's 8 t mass and the drag in
 // Vehicle for 0-50 km/h in ~8 s and a 150 km/h top speed, reached in the overdrive 12th at
 // ~1900 rpm; the gears are a little long, so each one pulls for a while before the next.
+// Since raised ~20% on request (1320 Nm flat), so it pulls noticeably harder.
 //
 // Automatic by default (pulls away in a higher gear like a real AMT); Shift/Ctrl shift by
 // hand and switch to manual, M goes back to automatic.
@@ -17,9 +18,9 @@ public class VehicleDrivetrain
 {
     [Tooltip("Engine torque (Nm) by rpm at full throttle.")]
     [SerializeField] private AnimationCurve torqueCurve = new AnimationCurve(
-        new Keyframe(600f, 670f), new Keyframe(800f, 910f), new Keyframe(1000f, 1100f),
-        new Keyframe(1400f, 1100f), new Keyframe(1700f, 1090f), new Keyframe(1900f, 1060f),
-        new Keyframe(2000f, 980f), new Keyframe(2150f, 0f));
+        new Keyframe(600f, 800f), new Keyframe(800f, 1090f), new Keyframe(1000f, 1320f),
+        new Keyframe(1400f, 1320f), new Keyframe(1700f, 1310f), new Keyframe(1900f, 1270f),
+        new Keyframe(2000f, 1180f), new Keyframe(2150f, 0f));
     [SerializeField] private float idleRpm = 600f;
     [SerializeField] private float redlineRpm = 2050f; // governor cuts fuel here
     // Engine drag with the throttle closed (engine braking), Nm at idle and at redline.

@@ -131,7 +131,9 @@ public class TripHud : MonoBehaviour
             (r.lateMinutes > 0 ? $"Gecikme ({r.lateMinutes} dk): {Money(-r.latePenalty)}\n" : "Zamanında kalkış\n") +
             (r.leftBehind > 0 ? $"Yolda bırakılan yolcu ({r.leftBehind}): {Money(-r.leftBehindPenalty)}\n" : "") +
             (r.missedStops > 0 ? $"Kaçırılan durak ({r.missedStops}): {Money(-r.missedStopPenalty)}\n" : "") +
-            (r.speedingTickets > 0 ? $"Hız cezası ({r.speedingTickets} radar): {Money(-r.speedingFines)}\n" : "") +
+            (r.speedingTickets > 0 ? $"Polis cezası ({r.speedingTickets} hız ihlali" + (r.policeEvasions > 0 ? $", {r.policeEvasions} kez durmadın" : "") + $"): {Money(-r.speedingFines)}\n" : "") +
+            (r.supplyCosts > 0 ? $"İkram alımı (market): {Money(-r.supplyCosts)}\n" : "") +
+            (r.tachoViolations > 0 ? $"Takograf cezası ({r.tachoViolations} kontrol): {Money(-r.tachoFines)}\n" : "") +
             (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
             $"Teslim edilen bagaj: {r.bagsDelivered}" + (r.bagBonus > 0 ? $" ({Money(r.bagBonus)})" : "") + "\n" +
             (r.undeliveredBags > 0 ? $"Teslim edilmeyen bagaj ({r.undeliveredBags}): {Money(-r.undeliveredPenalty)}\n" : "") +
@@ -192,7 +194,7 @@ public class TripHud : MonoBehaviour
             return;
         }
 
-        statusText.text = StatusLine(trip) + ArrivalLine(trip) + "\n" + CountsLine(trip);
+        statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();
     }
 
@@ -251,6 +253,16 @@ public class TripHud : MonoBehaviour
         return left >= 0f
             ? $"   <size=24>Varışa: <b>{Clock(left)}</b></size>"
             : $"   <size=24><color=#F07070>Varış {Clock(left)} gecikti</color></size>";
+    }
+
+    // A police checkpoint ahead: how far, then whether the bus is where it should stop.
+    private static string PoliceLine(TripManager trip)
+    {
+        if (!trip.PoliceAhead)
+            return "";
+        float along = trip.PoliceDistance;
+        string where = Mathf.Abs(along) <= 8f ? "<b>polisin yanında dur</b>" : along > 0f ? $"<b>{Distance(along)}</b> - sağa yanaş" : "geçtin!";
+        return $"   <size=24><color=#7FB2FF>Polis çevirmesi: {where}</color></size>";
     }
 
     // Head count (who's in their seat) and ticket checks.

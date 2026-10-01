@@ -86,6 +86,12 @@ public static class PlayerSceneSetup
         TripManager tripManager = trip.AddComponent<TripManager>();
         typeof(TripManager).GetField("stopModel", PrivateInstance)?.SetValue(tripManager, BuildBusStopPrefab());
         typeof(TripManager).GetField("restStopModel", PrivateInstance)?.SetValue(tripManager, BuildRestStopPrefab());
+        // The police checkpoint model when there is one (placeholder shapes otherwise).
+        typeof(TripManager).GetField("policeModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>(PoliceCheckpointModelPath));
+        // The rest stop's market counter when there is a model for it.
+        typeof(TripManager).GetField("marketModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>(MarketStandModelPath));
 
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
@@ -214,6 +220,11 @@ public static class PlayerSceneSetup
 
     private static GameObject BuildHumanoid(Transform parent, Transform movementRoot, float placeholderWidthScale = 1f)
     {
+        // The rigged, animated figure when there is one.
+        GameObject rigged = AssetDatabase.LoadAssetAtPath<GameObject>(RiggedHumanModelPath);
+        if (rigged != null)
+            return BuildRiggedHuman(parent, movementRoot, rigged);
+
         Transform leftShoulder, rightShoulder, leftHip, rightHip, leftKnee = null, rightKnee = null;
         GameObject root;
         GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(HumanModelPath);
@@ -236,6 +247,70 @@ public static class PlayerSceneSetup
         animatorType.GetField("rightHip", PrivateInstance)?.SetValue(limbAnimator, rightHip);
         animatorType.GetField("leftKnee", PrivateInstance)?.SetValue(limbAnimator, leftKnee);
         animatorType.GetField("rightKnee", PrivateInstance)?.SetValue(limbAnimator, rightKnee);
+        return root;
+    }
+
+    // HumanRigged.glb: one skinned figure on an armature, with its animation clips (Idle, Walk,
+    // Run, TurnLeft, TurnRight, Jump, Fall, CrouchIdle, CrouchWalk, Sit, Carry). Same height,
+    // hip height, variant parts and material names as Human.glb, so HumanAppearance dresses it
+    // the same way; HumanAnimator plays the clips on its Animator from how it moves.
+    private const string RiggedHumanModelPath = "Assets/Models/people/HumanRigged.glb";
+
+    private static GameObject BuildRiggedHuman(Transform parent, Transform movementRoot, GameObject model)
+    {
+        GameObject root = new GameObject("HumanoidRoot");
+        root.transform.SetParent(parent, false);
+
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model);
+        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
+        instance.name = "Figure";
+        instance.transform.SetParent(root.transform, false);
+        instance.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+        ApplyModelMaterials(instance.transform, PeopleMaterialFolder);
+        foreach (SkinnedMeshRenderer skinned in instance.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            skinned.updateWhenOffscreen = true; // bounds follow the pose (sitting, crouching)
+
+        // The clips' paths start at the glTF scene root, where the importer puts the Animator.
+        Animator animator = instance.GetComponentInChildren<Animator>(true);
+        if (animator == null)
+            animator = instance.AddComponent<Animator>();
+        animator.runtimeAnimatorController = null;
+        animator.applyRootMotion = false;
+        animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+
+        var clips = new AnimationClip[System.Enum.GetValues(typeof(HumanAnimator.Clip)).Length];
+        AnimationClip carry = null;
+        var found = new List<string>();
+        foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(RiggedHumanModelPath))
+        {
+            if (!(asset is AnimationClip clip) || clip.name.StartsWith("__preview__"))
+                continue;
+            string name = clip.name.Contains("|") ? clip.name.Substring(clip.name.LastIndexOf('|') + 1) : clip.name;
+            found.Add(name);
+            if (string.Equals(name, "Carry", System.StringComparison.OrdinalIgnoreCase))
+                carry = clip;
+            else if (System.Enum.TryParse(name, true, out HumanAnimator.Clip slot))
+                clips[(int)slot] = clip;
+        }
+
+        HumanAnimator humanAnimator = root.AddComponent<HumanAnimator>();
+        var type = typeof(HumanAnimator);
+        type.GetField("animator", PrivateInstance)?.SetValue(humanAnimator, animator);
+        type.GetField("movementRoot", PrivateInstance)?.SetValue(humanAnimator, movementRoot);
+        type.GetField("clips", PrivateInstance)?.SetValue(humanAnimator, clips);
+        type.GetField("carryClip", PrivateInstance)?.SetValue(humanAnimator, carry);
+        root.AddComponent<HumanAppearance>();
+
+        var missing = new List<string>();
+        foreach (HumanAnimator.Clip slot in System.Enum.GetValues(typeof(HumanAnimator.Clip)))
+        {
+            if (clips[(int)slot] == null)
+                missing.Add(slot.ToString());
+        }
+        if (carry == null)
+            missing.Add("Carry");
+        if (missing.Count > 0)
+            Debug.LogWarning($"[Human] HumanRigged.glb clips: {string.Join(", ", found)} - missing: {string.Join(", ", missing)}.");
         return root;
     }
 
@@ -482,6 +557,7 @@ public static class PlayerSceneSetup
     private static readonly string[] LuggageBayNames = { "BayVolume_A", "BayVolume_B" };
     private const string BayDoorPrefix = "BayDoor_";
     private const float BayCellSize = 0.14f;
+    private const string SteeringWheelName = "Steering_Wheel";
     // Solid inside the cabin: as one box each, or one box per separate piece of the mesh
     // (their combined bounds would fill the cabin).
     private static readonly string[] SolidParts = { "Seat_Driver", "Seat_Muavin" };
@@ -681,6 +757,9 @@ public static class PlayerSceneSetup
     // on the right shoulder where the rail runs. The bus's carriageway center line is read
     // from Road_Asphalt (a strip: left and right edge per cross-section), handed to the bus's
     // RoadGenerator, and the bus is parked on it at the start, in the right lane.
+    public const string PoliceCheckpointModelPath = "Assets/Models/environment/PoliceCheckpoint.glb";
+    public const string MarketStandModelPath = "Assets/Models/stops/MarketStand.glb";
+    public const string SupplyCrateModelPath = "Assets/Models/equipments/SupplyCrate.glb";
     public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road.glb";
     private const string RouteRootName = "Route_AnkaraKirikkale";
     private const float RouteStartDistance = 40f;
@@ -792,6 +871,187 @@ public static class PlayerSceneSetup
         if (depart != null && Vector3.Distance(depart.position, center[center.Length - 1]) < Vector3.Distance(depart.position, center[0]))
             System.Array.Reverse(center);
         return center;
+    }
+
+    // The tachograph: the driving-time recorder on the bus, and its unit on the dashboard just
+    // right of the steering wheel, screen turned to the driver (the Tachograph.glb model, or a
+    // small black box). The bus is unrotated here: front -X, right (door side) +Z.
+    public const string TachographModelPath = "Assets/Models/equipments/Tachograph.glb";
+
+    // The refreshment depot: a small compartment by the middle door - on the left climbing the
+    // steps in, set into the stairwell's rear wall under the galley - with the main box the
+    // crates for the counter come from (RefreshmentDepot). The model, or a placeholder cabinet.
+    // Depot space: +Z out of the opening (toward the stairs, the bus's front), +X toward the
+    // door side, origin at the bottom-center of the opening.
+    public const string RefreshmentDepotModelPath = "Assets/Models/equipments/RefreshmentDepot.glb";
+    public const string DepotCrateModelPath = "Assets/Models/equipments/DepotCrate.glb";
+    private static readonly Vector3 DepotOpeningLocal = new Vector3(1.13f, 0.7f, 0.65f); // bus space
+    private static readonly Vector3 DepotSize = new Vector3(0.6f, 0.8f, 0.64f); // top just under the galley floor (1.53)
+
+    private static void SetupRefreshmentDepot(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        GameObject depot = new GameObject("RefreshmentDepot");
+        depot.transform.SetParent(busTransform, false);
+        depot.transform.SetPositionAndRotation(busTransform.TransformPoint(DepotOpeningLocal),
+            Quaternion.LookRotation(busTransform.TransformDirection(Vector3.left), busTransform.up));
+        Vector3 lossy = busTransform.lossyScale;
+        depot.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        Vector3? label = new Vector3(0f, DepotSize.y - 0.07f, 0.005f);
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(RefreshmentDepotModelPath);
+        if (model != null)
+        {
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, depot.transform);
+            instance.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(collider);
+            Transform point = FindDeep(instance.transform, "Point_SignText");
+            label = point != null ? depot.transform.InverseTransformPoint(point.position) : (Vector3?)null;
+        }
+        else
+        {
+            // An open-fronted cabinet with a shelf, the main box on its floor, goods above.
+            Color panel = new Color(0.78f, 0.78f, 0.8f);
+            float w = DepotSize.x, h = DepotSize.y, d = DepotSize.z;
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(w, h, 0.02f), panel), new Vector3(0f, h * 0.5f, -d + 0.01f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(0.02f, h, d), panel), new Vector3(-w * 0.5f + 0.01f, h * 0.5f, -d * 0.5f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(0.02f, h, d), panel), new Vector3(w * 0.5f - 0.01f, h * 0.5f, -d * 0.5f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(w, 0.02f, d), panel), new Vector3(0f, h - 0.01f, -d * 0.5f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(w, 0.02f, d), panel), new Vector3(0f, 0.01f, -d * 0.5f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(w - 0.04f, 0.015f, d - 0.04f), panel * 0.9f), new Vector3(0f, 0.47f, -d * 0.5f));
+            PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(0.42f, 0.3f, 0.4f), DrinkTypes.DisplayColor(DrinkType.Supplies)), new Vector3(0f, 0.17f, -0.3f));
+            Color[] goods = { DrinkTypes.DisplayColor(DrinkType.Water), DrinkTypes.DisplayColor(DrinkType.Juice), DrinkTypes.DisplayColor(DrinkType.Cake), DrinkTypes.DisplayColor(DrinkType.Soda) };
+            for (int i = 0; i < goods.Length; i++)
+                PlaceProp(Primitive(PrimitiveType.Cube, depot.transform, new Vector3(0.11f, 0.14f, 0.2f), goods[i]), new Vector3(-0.2f + i * 0.13f, 0.55f, -0.35f));
+        }
+
+        if (label.HasValue)
+        {
+            // Reads from the stairs (a TextMesh reads from its -Z side, so it's turned round).
+            GameObject textObj = new GameObject("DepotLabel");
+            textObj.transform.SetParent(depot.transform, false);
+            textObj.transform.SetLocalPositionAndRotation(label.Value + new Vector3(0f, 0f, 0.005f), Quaternion.Euler(0f, 180f, 0f));
+            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            TextMesh text = textObj.AddComponent<TextMesh>();
+            text.font = font;
+            text.text = "İKRAM DEPOSU";
+            text.fontSize = 60;
+            text.characterSize = 0.006f;
+            text.anchor = TextAnchor.MiddleCenter;
+            text.color = new Color(0.1f, 0.1f, 0.12f);
+            textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        }
+
+        // Aimed at to use it: the compartment's inside.
+        BoxCollider volume = depot.AddComponent<BoxCollider>();
+        volume.center = new Vector3(0f, DepotSize.y * 0.5f, -DepotSize.z * 0.5f);
+        volume.size = DepotSize;
+        RefreshmentDepot interactable = depot.AddComponent<RefreshmentDepot>();
+        SetPrompt(interactable, "İkram deposu");
+    }
+
+    private static void SetupTachograph(GameObject bus, Transform steeringWheel)
+    {
+        Tachograph tachograph = bus.GetComponent<Tachograph>() ?? bus.AddComponent<Tachograph>();
+        // The refreshments on board, restocked from the rest stop's market.
+        if (bus.GetComponent<RefreshmentStock>() == null)
+            bus.AddComponent<RefreshmentStock>();
+        if (steeringWheel == null)
+            return;
+
+        // On top of the dashboard piece nearest a spot 0.7 m right of the wheel (the center
+        // console, clear of the wheel's rim), worked out from the dashboard's collider boxes.
+        Transform busTransform = bus.transform;
+        Vector3 wheelLocal = busTransform.InverseTransformPoint(steeringWheel.position);
+        Vector3 target = wheelLocal + new Vector3(0f, 0f, 0.7f);
+        Vector3 spotLocal = target;
+        float best = float.MaxValue;
+        var dashboard = new List<Bounds>();
+        foreach (BoxCollider box in busTransform.GetComponentsInChildren<BoxCollider>(true))
+        {
+            if (box.name != "Int_Dashboard")
+                continue;
+            Bounds local = new Bounds(busTransform.InverseTransformPoint(box.transform.TransformPoint(box.center)), Vector3.zero);
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = box.center + Vector3.Scale(box.size * 0.5f, new Vector3((i & 1) == 0 ? -1 : 1, (i & 2) == 0 ? -1 : 1, (i & 4) == 0 ? -1 : 1));
+                local.Encapsulate(busTransform.InverseTransformPoint(box.transform.TransformPoint(corner)));
+            }
+            dashboard.Add(local);
+        }
+        foreach (Bounds local in dashboard)
+        {
+            if (local.max.y < wheelLocal.y - 0.45f || local.max.y > wheelLocal.y + 0.1f)
+                continue; // under the floor line of sight, or above the wheel
+            Vector3 onTop = new Vector3(
+                Mathf.Clamp(target.x, local.min.x + 0.12f, local.max.x - 0.12f),
+                local.max.y,
+                Mathf.Clamp(target.z, local.min.z + 0.12f, local.max.z - 0.12f));
+            float distance = new Vector2(onTop.x - target.x, onTop.z - target.z).magnitude;
+            if (distance < best)
+            {
+                best = distance;
+                spotLocal = onTop;
+            }
+        }
+        // Pieces overlap: it sits on the highest one under it.
+        foreach (Bounds local in dashboard)
+        {
+            if (spotLocal.x >= local.min.x && spotLocal.x <= local.max.x && spotLocal.z >= local.min.z && spotLocal.z <= local.max.z
+                && local.max.y <= wheelLocal.y + 0.1f)
+                spotLocal.y = Mathf.Max(spotLocal.y, local.max.y);
+        }
+        Vector3 spot = busTransform.TransformPoint(spotLocal);
+        Transform eye = busTransform.Find("Point_DriverEye");
+        Vector3 toDriver = (eye != null ? eye.position : steeringWheel.position + busTransform.right) - spot;
+        toDriver.y = 0f;
+
+        GameObject unit = new GameObject("Tachograph");
+        unit.transform.SetParent(busTransform, false);
+        unit.transform.SetPositionAndRotation(spot, Quaternion.LookRotation(toDriver, Vector3.up)); // +Z at the driver
+        Vector3 lossy = busTransform.lossyScale;
+        unit.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        // The screen text: at the model's Point_Display, or on the box's face. A TextMesh reads
+        // from its -Z side, so it's turned round to face the driver.
+        Vector3 screen = new Vector3(0f, 0.035f, 0.071f);
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(TachographModelPath);
+        if (model != null)
+        {
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, unit.transform);
+            instance.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(collider);
+            Transform point = FindDeep(instance.transform, "Point_Display");
+            if (point != null)
+                screen = unit.transform.InverseTransformPoint(point.position);
+        }
+        else
+        {
+            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(box.GetComponent<Collider>());
+            box.name = "Unit";
+            box.transform.SetParent(unit.transform, false);
+            box.transform.localPosition = new Vector3(0f, 0.035f, 0f);
+            box.transform.localScale = new Vector3(0.2f, 0.07f, 0.14f);
+            box.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Tachograph_Body", new Color(0.05f, 0.05f, 0.06f));
+        }
+
+        GameObject textObj = new GameObject("Display");
+        textObj.transform.SetParent(unit.transform, false);
+        textObj.transform.SetLocalPositionAndRotation(screen + new Vector3(0f, 0f, 0.002f), Quaternion.Euler(0f, 180f, 0f));
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.fontSize = 60;
+        text.characterSize = 0.0014f;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.color = new Color(0.55f, 1f, 0.55f);
+        text.text = "TAKOGRAF";
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        typeof(Tachograph).GetField("display", PrivateInstance)?.SetValue(tachograph, text);
     }
 
     private static Transform FindDeep(Transform root, string name)
@@ -944,6 +1204,23 @@ public static class PlayerSceneSetup
         for (int i = 0; i < bays.Count; i++)
             CreateLuggageBay(busTransform, i, bays[i]);
         typeof(Vehicle).GetField("driverSeatCollider", PrivateInstance)?.SetValue(bus.GetComponent<Vehicle>(), driverSeatCollider);
+
+        // The steering wheel: turned with the front wheels, and aimed at (like the driver
+        // seat) to take the wheel from inside the bus.
+        Transform steeringWheel = busTransform.Find(SteeringWheelName);
+        if (steeringWheel != null)
+        {
+            typeof(Vehicle).GetField("steeringWheel", PrivateInstance)?.SetValue(bus.GetComponent<Vehicle>(), steeringWheel);
+            if (driverSeatCollider != null)
+            {
+                Bounds wheelBounds = CombinedRendererBounds(steeringWheel.gameObject, null);
+                Vector3 pad = Vector3.one * 0.03f;
+                BoxCollider wheelBox = AddWorldBox(driverSeatCollider.transform.parent, SteeringWheelName, wheelBounds.min - pad, wheelBounds.max + pad);
+                typeof(Vehicle).GetField("steeringWheelCollider", PrivateInstance)?.SetValue(bus.GetComponent<Vehicle>(), wheelBox);
+            }
+        }
+        SetupTachograph(bus, steeringWheel);
+        SetupRefreshmentDepot(bus);
 
         Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
             new Vector3(hullBounds.center.x, floorY, aisleZ));
@@ -1472,6 +1749,8 @@ public static class PlayerSceneSetup
             new DrinkProps.HeldModel { drink = DrinkType.Cake, model = LoadModel(CakeModelPath), height = 0.03f },
             new DrinkProps.HeldModel { drink = DrinkType.Juice, model = LoadModel(JuiceBoxModelPath), height = 0.101f },
             new DrinkProps.HeldModel { drink = DrinkType.Soda, model = LoadModel(SodaBottleModelPath), height = 0.13f },
+            new DrinkProps.HeldModel { drink = DrinkType.Supplies, model = LoadModel(SupplyCrateModelPath), height = 0.22f },
+            new DrinkProps.HeldModel { drink = DrinkType.CounterRefill, model = LoadModel(DepotCrateModelPath), height = 0.164f },
         };
         EditorUtility.SetDirty(props);
     }
@@ -1584,6 +1863,13 @@ public static class PlayerSceneSetup
         Transform top = new GameObject("OnTop").transform;
         top.SetParent(root.transform, false);
         top.position = propsWorld;
+        // What's handed out stands here, one child per item; CounterShelf shows as many as the
+        // counter has (RefreshmentStock). The kettle, water dispenser and tray stay on 'top'.
+        Transform items = new GameObject("Items").transform;
+        items.SetParent(top, false);
+        CounterShelf shelf = root.AddComponent<CounterShelf>();
+        typeof(CounterShelf).GetField("drink", PrivateInstance)?.SetValue(shelf, drink);
+        typeof(CounterShelf).GetField("items", PrivateInstance)?.SetValue(shelf, items);
 
         // Laid out front to back across the counter (the galley sections are narrow).
         GameObject cupModel = LoadModel(CupModelPath);
@@ -1598,9 +1884,9 @@ public static class PlayerSceneSetup
                     PlaceProp(Primitive(PrimitiveType.Cylinder, top, new Vector3(0.16f, 0.13f, 0.16f), Color.gray), new Vector3(0f, 0.13f, -0.1f));
                 GameObject teaGlass = LoadModel(TeaGlassModelPath);
                 if (teaGlass != null)
-                    AddModels(top, teaGlass, TeaGlassHeight, null, "TeaGlass", new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.175f));
+                    AddModels(items, teaGlass, TeaGlassHeight, null, "TeaGlass", new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.175f), new Vector3(0f, 0f, 0.29f));
                 else
-                    AddCups(top, cupModel, cupMaterial, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.15f));
+                    AddCups(items, cupModel, cupMaterial, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.15f), new Vector3(0f, 0f, 0.24f));
                 break;
             case DrinkType.Water:
                 GameObject waterDispenser = LoadModel(WaterDispenserModelPath);
@@ -1608,13 +1894,13 @@ public static class PlayerSceneSetup
                     PlaceProp(ModelFit.Instantiate(waterDispenser, top, 0.28f, null, "WaterDispenser"), new Vector3(0f, 0f, -0.08f));
                 else
                     PlaceProp(Primitive(PrimitiveType.Cylinder, top, new Vector3(0.16f, 0.18f, 0.16f), new Color(0.55f, 0.8f, 1f)), new Vector3(0f, 0.18f, -0.08f));
-                AddItems(top, drink, WaterBottleModelPath, 0.17f, null, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.13f));
+                AddItems(items, drink, WaterBottleModelPath, 0.17f, null, new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.13f), new Vector3(0f, 0f, 0.2f));
                 break;
             case DrinkType.Cologne:
-                AddItems(top, drink, CologneModelPath, CologneHeight, CologneMaterial(), new Vector3(0f, 0f, -0.05f), new Vector3(0f, 0f, 0.07f));
+                AddItems(items, drink, CologneModelPath, CologneHeight, CologneMaterial(), new Vector3(0f, 0f, -0.1f), Vector3.zero, new Vector3(0f, 0f, 0.1f));
                 break;
             case DrinkType.Cake:
-                AddItems(top, drink, CakeModelPath, 0.03f, null, new Vector3(0f, 0f, -0.07f), Vector3.zero, new Vector3(0f, 0f, 0.07f));
+                AddItems(items, drink, CakeModelPath, 0.03f, null, new Vector3(0f, 0f, -0.07f), Vector3.zero, new Vector3(0f, 0f, 0.07f));
                 break;
             case DrinkType.Juice:
                 // Juice boxes on the serving tray, turned lengthwise across the counter.
@@ -1626,11 +1912,11 @@ public static class PlayerSceneSetup
                     placed.transform.localRotation = Quaternion.Euler(0f, 90f, 0f);
                     trayFloor = 0.004f;
                 }
-                AddItems(top, drink, JuiceBoxModelPath, 0.101f, null,
+                AddItems(items, drink, JuiceBoxModelPath, 0.101f, null,
                     new Vector3(0f, trayFloor, -0.08f), new Vector3(0f, trayFloor, 0f), new Vector3(0f, trayFloor, 0.08f));
                 break;
             default:
-                AddItems(top, drink, SodaBottleModelPath, 0.13f, null, new Vector3(0f, 0f, -0.06f), Vector3.zero, new Vector3(0f, 0f, 0.06f));
+                AddItems(items, drink, SodaBottleModelPath, 0.13f, null, new Vector3(0f, 0f, -0.06f), Vector3.zero, new Vector3(0f, 0f, 0.06f));
                 break;
         }
     }
