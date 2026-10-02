@@ -94,6 +94,7 @@ public class Vehicle : Interactable
     [Header("Seating")]
     [SerializeField] private Transform driverSeat;
     [SerializeField] private Transform exitPoint;
+    [SerializeField] private Transform driverEye; // the cockpit camera, looking out over the gauges
     // From inside the bus, only aiming at these colliders offers driving (walls/seats don't).
     [SerializeField] private Collider driverSeatCollider;
     [SerializeField] private Collider steeringWheelCollider;
@@ -430,8 +431,64 @@ public class Vehicle : Interactable
             // player back their normal movement at the exit point.
             currentDriverController = null;
             DisableLocalDrivingInput();
-            localPlayer.ExitVehicle(exitPoint != null ? exitPoint.position : transform.position);
+            if (TryCabinStandPoint(localPlayer, out Vector3 standPoint))
+                localPlayer.ExitVehicle(standPoint, Quaternion.LookRotation(-transform.right, transform.up));
+            else
+                localPlayer.ExitVehicle(exitPoint != null ? exitPoint.position : transform.position);
         }
+    }
+
+    // Getting up from the wheel leaves the driver standing in the cab right beside the seat
+    // (not outside the bus): the first clear spot on the floor around it, inside the cabin.
+    // The bus's front is local -X, the door side +Z.
+    private bool TryCabinStandPoint(PlayerController player, out Vector3 point)
+    {
+        point = default;
+        BusInterior interior = GetComponentInChildren<BusInterior>();
+        if (interior == null || driverSeat == null)
+            return false;
+
+        CharacterController character = player.GetComponent<CharacterController>();
+        float radius = character != null ? character.radius : 0.3f;
+        float height = character != null ? character.height : 1.8f;
+        Vector3 back = transform.right;
+        Vector3 side = transform.forward;
+        Vector3 up = transform.up;
+        Vector3[] offsets =
+        {
+            side * 0.75f, side * 0.75f + back * 0.4f, side * 1.0f, back * 0.8f + side * 0.3f,
+            back * 0.8f, side * 0.6f - back * 0.4f, side * 1.3f, back * 1.1f, -side * 0.75f,
+        };
+        foreach (Vector3 offset in offsets)
+        {
+            RaycastHit[] hits = Physics.RaycastAll(driverSeat.position + offset + up * 1.2f, -up, 3f, ~0, QueryTriggerInteraction.Ignore);
+            System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
+            foreach (RaycastHit hit in hits)
+            {
+                if (hit.collider.transform.IsChildOf(player.transform))
+                    continue;
+                Vector3 floor = hit.point;
+                if (interior.Contains(floor + up * 0.1f) && Clear(floor, up, radius, height, player.transform))
+                {
+                    point = floor + up * 0.03f;
+                    return true;
+                }
+                break; // the first floor below this spot isn't usable
+            }
+        }
+        return false;
+    }
+
+    private static bool Clear(Vector3 floor, Vector3 up, float radius, float height, Transform player)
+    {
+        Collider[] overlaps = Physics.OverlapCapsule(floor + up * (radius + 0.08f), floor + up * (height - radius),
+                                                     radius * 0.9f, ~0, QueryTriggerInteraction.Ignore);
+        foreach (Collider overlap in overlaps)
+        {
+            if (!overlap.transform.IsChildOf(player))
+                return false;
+        }
+        return true;
     }
 
     private void EnableLocalDrivingInput()
@@ -813,6 +870,11 @@ public class Vehicle : Interactable
     // it: the bus is scaled 0.5 and Rigidbody.centerOfMass doesn't take that scale the way
     // Transform local space does - a local-space value landed twice as far from the model's
     // off-center pivot, out past the left wheels, and the bus sat tipped onto them.
+    public Vector3 DriverEyePosition => driverEye != null ? driverEye.position
+        : driverSeat != null ? driverSeat.position + transform.up * 0.75f : transform.position;
+    // The way the bus faces (its model's front is local -X).
+    public Quaternion FrontRotation => Quaternion.LookRotation(-transform.right, transform.up);
+
     public bool IsDriverSeatCollider(Collider candidate) =>
         candidate != null && (candidate == driverSeatCollider || candidate == steeringWheelCollider);
 

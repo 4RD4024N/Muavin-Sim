@@ -487,3 +487,35 @@ Kullanıcının son isteği: "kalanları da yap".
 - Ses analizi için Python venv (soundfile kurulu): `C:/Users/arda0/AppData/Local/Temp/claude/c--Users-arda0-OneDrive-Masa-st--Muavin-Sim/ec9eb539-baca-41c2-9b32-2ff39dc9e435/scratchpad/venv`.
   - Oturuma özel bir klasör, silinmiş olabilir.
 - Önceki konuşmanın tam dökümü: `C:\Users\arda0\.claude\projects\c--Users-arda0-OneDrive-Masa-st--Muavin-Sim\ec9eb539-baca-41c2-9b32-2ff39dc9e435.jsonl`
+
+## Kokpit kamerası ve analog göstergeler
+- Sürüş sırasında V tuşu takip kamerası ile kokpit (sürücü gözü, `Point_DriverEye`) arasında geçiş yapar. Yürürken FPS moddaysan sürüşe kokpitte başlarsın. Kokpitte bakış otobüsle birlikte döner (yaw ±160°) ve kendi gövden gizlenir (`PlayerController.ApplyDriveCamera`, LateUpdate).
+- `DashboardGauges` (Bus): devir 0-3000, hız 0-160 km/h, turbo 0-3 bar.
+  - İbreler 12 yönünde dinlenir (orta değer) ve saat yönünde ±135° tarar.
+  - Turbo basıncı devir ve gazdan gecikmeli hesaplanır (spool up 0,9 sn, down 0,35 sn; en fazla 2,4 bar).
+  - Motor açılınca ibreler bir kez tam tur atar (self-test).
+- Kurulum (`SetupGauges`): modelde `Gauge_Needle_Rpm/Speed/Boost` varsa onları kullanır. Dönüş ekseni, ibrenin en ince ekseni olur (sürücüye bakan yön). Yoksa direksiyonun üstünden görünen yere geçici bir `GaugeCluster` kurar.
+- Model geldi: `Gauge_Cluster` ve `Gauge_Needle_*` (`Bus_Big.glb`, `Bus_Coach_HD` altında). Kokpit ekran görüntüsüyle doğrulandı. Model malzemelerinin `emissiveFactor` değeri artık URP `_EmissionColor`'a aktarılıyor (yalnızca yeni oluşturulan .mat dosyalarına).
+
+## Kapak detayları, kapılar, camlar
+- `MountHatchDetails` (kurulum): gövde mesh'lerinde olup bir kapağın dış yüzünde duran üçgenleri kapağa taşır. Bunlar bagaj kapaklarındaki turuncu yan lambalar (`Lights_SideMarkers`) ile motor kapağındaki plaka ve stop lambası parçalarıdır. Gövdenin kalan kısmı ve taşınan parçalar `Assets/Models/busses/Generated/BusHatchDetails.asset`'e yazılır ve her kurulumda yeniden üretilir. Detayları zaten kapağın çocuğu olan bir modelde taşınacak bir şey kalmaz.
+- Kapı kanatları: genişlik artık otobüsün kendi ekseninde, kanadın tüm parçalarından ölçülüyor. Eski dünya-eksenli ölçüm, otobüs döndürülmüşken ~0,47 m çıkıyordu (gerçek 0,84 m), bu yüzden kapılar yarım açılıyordu. Ön kapı 1,0 kanat genişliği kayar (`frontDoorSlide`), orta kapı 0,95 kayar (`doorSlide`).
+- Cam: `Bus_Glass.mat` ilk modelden kalma buzlu beyazdı (%80 opak, pürüzlü, premultiplied, specular iş akışı). `MakeWindowGlass` her kurulumda şu ayarları uygular: (0,13, 0,16, 0,16) renk, alfa 0,25, smoothness 0,95, metallic iş akışı, premultiply kapalı.
+
+## Saat ve hava durumu
+- `WorldEnvironment` ("Environment", sahneye yerleştirilmiş NetworkObject) saati ve havayı yönetir.
+  - Saat sunucuda ilerler: 80 sn = 1 oyun saati (takografla aynı), başlangıç 09:00. Sunucu her saniye `netHour` yazar; istemciler arada saati kendileri yürütür ve kayarsa düzeltir.
+  - `netTimeScale` (x1/x10/x60/dur) ve `netWeather` (Güneşli/Bulutlu/Yağmurlu) senkronize edilir.
+- Görüntü her eşte hesaplanır. Hava geçişi 10 sn'de karışır.
+  - Güneş: 06:00-20:00 arası yükselip alçalır, alçakken turuncudur; gece yerini mavi ay ışığı alır.
+  - Gökyüzü: prosedürel kopya (`Assets/Materials/Environment/Sky.mat`).
+  - Ortam ışığı (Trilight) ve doğrusal sis.
+  - Kapalı gök: kameraya bağlı, sis renginde, yarı saydam bir kubbe. Prosedürel gökyüzü kalınlaşınca turuncuya döndüğü için bu yol seçildi.
+  - Bulutlar: model yoksa küre kümeleri (yer tutucu).
+  - Yağmur: dünya uzayında parçacıklar, çarptığı yüzeyde kaybolur (otobüs çatısı kabini kuru tutar). Gece parlaklığı düşer.
+  - Yağmur sesi: otobüs içinde boğuk duyulur.
+  - Islak yol: Asphalt/Road malzemelerinin kopyalarında smoothness artar, sonra yavaşça kurur.
+- `BusExteriorLights`: Lights_Head'deki iki spot far. Motor çalışırken karanlıkta veya yağmurda yanar; lensler de parlar.
+- `BusWipers`: yağmurda ve sürücü varken silecekler süpürür. Modelde `Wiper_L`/`Wiper_R` varsa onlar kullanılır; yoksa tek parça `Wipers` mesh'i ikiye bölünür (`Generated/BusWipers.asset`, pivot dış uçta).
+- Dev tools (P): hava butonları, saat slider'ı, zaman hızı. Sürüş HUD'unda saat ve hava görünür.
+- Modeller geldi ve batch probe ile doğrulandı: `Clouds.glb` (`Cloud_01..06`, model ölçeği 0,7–1,4×) ve `Bus_Big.glb`'de `Wiper_L`/`Wiper_R` (tek parça `Wipers` kaldırıldı, bölme yolu artık kullanılmıyor).

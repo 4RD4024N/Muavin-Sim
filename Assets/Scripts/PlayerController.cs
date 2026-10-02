@@ -58,6 +58,14 @@ public class PlayerController : NetworkBehaviour
     [Header("Vehicle Driving Camera (locked TPS view, scaled for vehicle size)")]
     [SerializeField] private Vector3 vehicleCameraLocalPosition = new Vector3(0f, 4f, -12f);
     [SerializeField] private Vector3 vehicleCameraLocalEuler = new Vector3(18f, 0f, 0f);
+    // V while driving: the chase view above, or the cockpit - from the driver's eyes, over the
+    // wheel at the gauges (entered with it when walking in first person).
+    [SerializeField] private float cockpitMaxYaw = 160f;
+    [SerializeField] private Vector2 cockpitPitchRange = new Vector2(-50f, 65f);
+    private bool cockpitView;
+    private float cockpitYaw;
+    private float cockpitPitch;
+    private Vector3 cameraRigRestLocal;
 
     private readonly NetworkVariable<bool> netIsCrouching = new NetworkVariable<bool>(
         false,
@@ -156,7 +164,10 @@ public class PlayerController : NetworkBehaviour
         standingHeight = controller.height;
         standingCenter = controller.center;
         if (cameraRigRoot != null)
+        {
             standingCameraRigLocalY = cameraRigRoot.transform.localPosition.y;
+            cameraRigRestLocal = cameraRigRoot.transform.localPosition;
+        }
         if (visualBody != null)
         {
             visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
@@ -555,19 +566,71 @@ public class PlayerController : NetworkBehaviour
         UpdateCupVisual();
     }
 
-    private void LateUpdate() => UpdateFigurePose();
+    private void LateUpdate()
+    {
+        UpdateFigurePose();
+        if (IsOwner && drivingVehicle != null && cockpitView && cameraRigRoot != null)
+            cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition,
+                drivingVehicle.FrontRotation * Quaternion.Euler(cockpitPitch, cockpitYaw, 0f));
+    }
+
+    // The driving camera: the cockpit (at the driver's eyes, own body hidden) or the chase
+    // view - the player's own FPS/TPS offsets are tuned for walking and would sit the camera
+    // almost inside the hull, so it gets its own locked, pulled-back offset (restored on exit).
+    private void ApplyDriveCamera()
+    {
+        if (drivingVehicle == null)
+            return;
+        if (cockpitView)
+        {
+            cockpitYaw = 0f;
+            cockpitPitch = 8f;
+            if (cameraTransform != null)
+                cameraTransform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+        }
+        else
+        {
+            yaw = drivingVehicle.FrontRotation.eulerAngles.y;
+            pitch = 15f;
+            if (cameraRigRoot != null)
+            {
+                cameraRigRoot.transform.localPosition = cameraRigRestLocal;
+                cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+            }
+            if (cameraTransform != null)
+                cameraTransform.SetLocalPositionAndRotation(vehicleCameraLocalPosition, Quaternion.Euler(vehicleCameraLocalEuler));
+        }
+        if (visualBodyRenderers != null)
+        {
+            foreach (Renderer renderer in visualBodyRenderers)
+            {
+                if (renderer != null)
+                    renderer.enabled = !cockpitView;
+            }
+        }
+    }
 
     // The figure's pose on every peer: sitting at the wheel (not standing on the seat, legs
     // swinging as the bus moves - the player's own transform stays on the seat point for the
     // camera, so only the figure goes down), and carrying (a drink, the supply box or a bag).
     private void UpdateFigurePose()
     {
-        bool driving = false;
+        Vehicle driven = null;
         foreach (Vehicle vehicle in Vehicle.All)
-            driving |= vehicle != null && vehicle.IsSpawned && vehicle.IsOccupied && vehicle.DriverClientId == OwnerClientId;
+        {
+            if (vehicle != null && vehicle.IsSpawned && vehicle.IsOccupied && vehicle.DriverClientId == OwnerClientId)
+                driven = vehicle;
+        }
+        bool driving = driven != null;
 
         if (visualBody != null)
+        {
             visualBody.localPosition = driving ? Vector3.down * SeatedHipHeight : Vector3.zero;
+            // Facing the windscreen: the seat point faces the bus's side, its front is local -X.
+            visualBody.localRotation = driving
+                ? Quaternion.Inverse(transform.rotation) * Quaternion.LookRotation(-driven.transform.right, driven.transform.up)
+                : Quaternion.identity;
+        }
         if (limbAnimator != null)
             limbAnimator.SetSeated(driving);
         if (humanAnimator != null)
@@ -823,33 +886,26 @@ public class PlayerController : NetworkBehaviour
 
         inputActions.Player.Interact.Disable();
 
-        // The player's own FPS/TPS/LockedTps offsets are tuned for a walking human and
-        // would sit the camera almost inside the bus's hull at the driver seat, so driving
-        // gets its own locked, pulled-back base offset instead (restored on exit). Free-look
-        // still rotates cameraRigRoot on top of this base position every frame in Update().
-        yaw = transform.eulerAngles.y;
-        pitch = 15f;
-        if (cameraRigRoot != null)
-            cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
-        if (cameraTransform != null)
-        {
-            cameraTransform.localPosition = vehicleCameraLocalPosition;
-            cameraTransform.localRotation = Quaternion.Euler(vehicleCameraLocalEuler);
-        }
+        cockpitView = cameraMode == CameraMode.Fps;
+        ApplyDriveCamera();
 
         if (interactionPromptRoot != null)
             interactionPromptRoot.SetActive(false);
     }
 
-    public void ExitVehicle(Vector3 exitWorldPosition)
+    public void ExitVehicle(Vector3 exitWorldPosition, Quaternion? facing = null)
     {
         if (!IsOwner || drivingVehicle == null)
             return;
 
         drivingVehicle = null;
+        if (cameraRigRoot != null)
+            cameraRigRoot.transform.localPosition = cameraRigRestLocal;
 
         transform.SetParent(null, true);
         transform.position = exitWorldPosition;
+        if (facing.HasValue)
+            transform.rotation = Quaternion.Euler(0f, facing.Value.eulerAngles.y, 0f);
         controller.enabled = true;
 
         inputActions.Player.Enable();
@@ -859,6 +915,8 @@ public class PlayerController : NetworkBehaviour
         // camera mode was active before driving, so there's no snap on the first frame out.
         yaw = transform.eulerAngles.y;
         pitch = 15f;
+        // Standing in the cab: riding with the bus from this very frame, not a frame later.
+        UpdateBusInterior();
         ApplyCameraMode();
 
         if (interactionPromptRoot != null)
@@ -929,6 +987,13 @@ public class PlayerController : NetworkBehaviour
 
     private void OnChangeCameraView(InputAction.CallbackContext context)
     {
+        if (drivingVehicle != null)
+        {
+            cockpitView = !cockpitView;
+            ApplyDriveCamera();
+            return;
+        }
+
         CameraMode previousMode = cameraMode;
         cameraMode = cameraMode switch
         {
@@ -1006,6 +1071,13 @@ public class PlayerController : NetworkBehaviour
         if (drivingVehicle != null)
         {
             jumpQueued = false; // Space is the handbrake while driving - no jump on getting out
+            if (cockpitView)
+            {
+                // Placed with the bus in LateUpdate.
+                cockpitYaw = Mathf.Clamp(cockpitYaw + lookInput.x * mouseSensitivity, -cockpitMaxYaw, cockpitMaxYaw);
+                cockpitPitch = Mathf.Clamp(cockpitPitch - lookInput.y * mouseSensitivity, cockpitPitchRange.x, cockpitPitchRange.y);
+                return;
+            }
             yaw += lookInput.x * mouseSensitivity;
             pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
 

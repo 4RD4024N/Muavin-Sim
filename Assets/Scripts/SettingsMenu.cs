@@ -17,6 +17,12 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Text positionText;
     [SerializeField] private Button resetPositionButton;
     [SerializeField] private Button closeButton;
+    // The world (WorldEnvironment): sunny / cloudy / rainy, the hour, how fast time runs.
+    [SerializeField] private Text environmentText;
+    [SerializeField] private Button[] weatherButtons = new Button[0];
+    [SerializeField] private Slider hourSlider;
+    [SerializeField] private Button[] speedButtons = new Button[0];
+    private static readonly float[] TimeSpeeds = { 1f, 10f, 60f, 0f };
 
     private float fpsTimer;
     private int fpsFrames;
@@ -52,6 +58,23 @@ public class SettingsMenu : MonoBehaviour
 
         if (closeButton != null)
             closeButton.onClick.AddListener(CloseMenu);
+
+        for (int i = 0; i < weatherButtons.Length; i++)
+        {
+            byte weather = (byte)i;
+            weatherButtons[i]?.onClick.AddListener(() => WorldEnvironment.Instance?.SetWeatherServerRpc(weather));
+        }
+        for (int i = 0; i < speedButtons.Length && i < TimeSpeeds.Length; i++)
+        {
+            float speed = TimeSpeeds[i];
+            speedButtons[i]?.onClick.AddListener(() => WorldEnvironment.Instance?.SetTimeScaleServerRpc(speed));
+        }
+        if (hourSlider != null)
+        {
+            hourSlider.minValue = 0f;
+            hourSlider.maxValue = 24f;
+            hourSlider.onValueChanged.AddListener(value => WorldEnvironment.Instance?.SetHourServerRpc(value));
+        }
 
         UpdateSensitivityLabel(savedSensitivity);
         UpdateVolumeLabel(savedVolume);
@@ -129,6 +152,18 @@ public class SettingsMenu : MonoBehaviour
     {
         if (fpsText != null)
             fpsText.text = $"FPS: {fps:0}";
+
+        WorldEnvironment world = WorldEnvironment.Instance;
+        if (world != null && world.IsSpawned)
+        {
+            if (environmentText != null)
+            {
+                string speed = world.TimeScale <= 0f ? "durdu" : $"x{world.TimeScale:0}";
+                environmentText.text = $"Saat {world.ClockText} ({speed}) - Hava: {WorldEnvironment.WeatherName(world.CurrentWeather)}";
+            }
+            if (hourSlider != null)
+                hourSlider.SetValueWithoutNotify(world.Hour);
+        }
 
         if (positionText == null)
             return;

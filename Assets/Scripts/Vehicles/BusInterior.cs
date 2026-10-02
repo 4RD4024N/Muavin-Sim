@@ -34,6 +34,10 @@ public class BusInterior : MonoBehaviour
     // hiss of air; Vehicle drives this from its replicated door state.
     [SerializeField] private GameObject[] doorPanels;
     [SerializeField] private float doorSeconds = 0.9f;
+    // How far each door leaf slides back, in leaf widths: the front door clears its opening
+    // fully (wider for the driver and the first passengers), the middle one most of it.
+    [SerializeField] private float frontDoorSlide = 1.0f;
+    [SerializeField] private float doorSlide = 0.95f;
     // Luggage bay doors: hinged at the top, they swing out and up with the passenger doors so
     // bags can go in and out.
     [SerializeField] private GameObject[] bayDoors;
@@ -124,16 +128,33 @@ public class BusInterior : MonoBehaviour
             Transform leaf = panel.transform;
             doorClosedLocal[i] = leaf.localPosition;
 
-            // Width along the bus, in this (bus) space.
-            Renderer renderer = panel.GetComponentInChildren<Renderer>();
-            Collider collider = panel.GetComponentInChildren<Collider>();
-            Bounds world = renderer != null ? renderer.bounds : collider != null ? collider.bounds : new Bounds(leaf.position, Vector3.one);
-            Vector3 localSize = transform.InverseTransformVector(world.size);
-            float width = Mathf.Abs(localSize.x);
+            // Width along the bus, measured in this (bus) space from every part of the leaf - a
+            // world-space box would be skewed whenever the bus isn't lined up with the world axes.
+            Bounds world = new Bounds(leaf.position, Vector3.zero);
+            Bounds local = new Bounds(transform.InverseTransformPoint(leaf.position), Vector3.zero);
+            bool any = false;
+            foreach (Renderer part in panel.GetComponentsInChildren<Renderer>())
+            {
+                Bounds own = part.localBounds;
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 corner = part.transform.TransformPoint(own.center + Vector3.Scale(own.extents,
+                        new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1)));
+                    if (!any)
+                    {
+                        world = new Bounds(corner, Vector3.zero);
+                        local = new Bounds(transform.InverseTransformPoint(corner), Vector3.zero);
+                        any = true;
+                    }
+                    world.Encapsulate(corner);
+                    local.Encapsulate(transform.InverseTransformPoint(corner));
+                }
+            }
+            float width = local.size.x;
 
             float outward = Mathf.Sign(transform.InverseTransformPoint(world.center).z - cabinVolume.center.z);
             doorOutLocal[i] = new Vector3(0f, 0f, outward * 0.12f / scale);
-            doorSlideLocal[i] = new Vector3(width * 0.95f, 0f, 0f);
+            doorSlideLocal[i] = new Vector3(width * (panel.name == "Door_Front" ? frontDoorSlide : doorSlide), 0f, 0f);
 
             AudioSource sound = ProceduralAudio.AddLoopSource(panel, hiss, 2f, 40f);
             sound.loop = false;

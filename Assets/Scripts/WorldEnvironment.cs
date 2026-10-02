@@ -1,0 +1,449 @@
+using System.Collections.Generic;
+using Unity.Netcode;
+using UnityEngine;
+using UnityEngine.Rendering;
+
+// The time of day and the weather, run by the server and shown the same on every peer.
+// The clock runs at secondsPerHour (80 s - the tachograph's game hour, a whole day in 32 min);
+// the server writes it out every second and each peer runs it on between, snapping back if it
+// drifts. The weather (sunny / cloudy / rainy, changed from the dev tools, P) blends in over
+// blendSeconds: the sun (warm low, white high; the moon at night), the sky, the ambient light
+// and fog, the clouds overhead, rain falling around the camera with its sound (muffled inside
+// the bus), the road turning wet and glossy and drying off after.
+public class WorldEnvironment : NetworkBehaviour
+{
+    public enum Weather : byte { Sunny, Cloudy, Rainy }
+
+    public static WorldEnvironment Instance { get; private set; }
+
+    [Header("Clock")]
+    [SerializeField] private float secondsPerHour = 80f;
+    [SerializeField] private float startHour = 9f;
+    [SerializeField] private float sunriseHour = 6f;
+    [SerializeField] private float sunsetHour = 20f;
+
+    [Header("Scene")]
+    [SerializeField] private Light sun;
+    [SerializeField] private Material skyTemplate;      // Skybox/Procedural, copied at runtime
+    [SerializeField] private GameObject[] cloudModels;  // Cloud_* meshes; placeholder puffs without
+    [SerializeField] private int cloudCount = 46;
+    [SerializeField] private float cloudRadius = 850f;
+    [SerializeField] private float cloudAltitude = 380f;
+
+    [Header("Weather")]
+    [SerializeField] private float blendSeconds = 10f;
+    [SerializeField] private float rainPerSecond = 5000f;
+    [SerializeField] private float wetSeconds = 25f;
+    [SerializeField] private float drySeconds = 120f;
+
+    private readonly NetworkVariable<float> netHour = new NetworkVariable<float>(9f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<float> netTimeScale = new NetworkVariable<float>(1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> netWeather = new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    private float hour;
+    private float writeTimer;
+    private float cloudiness = 0.15f; // 0 clear .. 1 overcast
+    private float rain;               // 0 .. 1
+    private float wetness;            // the road, 0 .. 1
+    private Material sky;
+    private Transform cloudRoot;
+    private readonly List<Renderer> clouds = new List<Renderer>();
+    private Material cloudMaterial;
+    // Overcast: a fog-coloured shell inside the far clip, drawn over the sky (the procedural sky
+    // alone only turns sunset-orange when thickened).
+    private Transform overcastDome;
+    private Material overcastMaterial;
+    private ParticleSystem rainParticles;
+    private Material rainMaterial;
+    private AudioSource rainSound;
+    private AudioLowPassFilter rainMuffle;
+    private readonly List<(Material material, float dry)> roads = new List<(Material, float)>();
+
+    public float Hour => hour;
+    public float TimeScale => netTimeScale.Value;
+    public Weather CurrentWeather => (Weather)netWeather.Value;
+    // 0 in daylight, 1 at night - for headlights and such.
+    public float Darkness { get; private set; }
+    public float Rain => rain;
+    public string ClockText => $"{Mathf.FloorToInt(hour):00}:{Mathf.FloorToInt(hour % 1f * 60f):00}";
+
+    public static string WeatherName(Weather weather) => weather switch
+    {
+        Weather.Cloudy => "Bulutlu",
+        Weather.Rainy => "Yağmurlu",
+        _ => "Güneşli",
+    };
+
+    private void Awake()
+    {
+        Instance = this;
+        hour = startHour;
+    }
+
+    public override void OnNetworkSpawn()
+    {
+        if (IsServer)
+            netHour.Value = startHour;
+        hour = netHour.Value;
+        cloudiness = TargetCloudiness(CurrentWeather);
+        rain = CurrentWeather == Weather.Rainy ? 1f : 0f;
+        wetness = rain;
+    }
+
+    private void Start()
+    {
+        if (skyTemplate != null)
+        {
+            sky = new Material(skyTemplate);
+            RenderSettings.skybox = sky;
+        }
+        if (sun != null)
+            RenderSettings.sun = sun;
+        RenderSettings.ambientMode = AmbientMode.Trilight;
+        RenderSettings.fog = true;
+        RenderSettings.fogMode = FogMode.Linear;
+        BuildClouds();
+        BuildRain();
+        FindRoads();
+        Apply();
+    }
+
+    // Dev tools (P).
+    [Rpc(SendTo.Server)]
+    public void SetWeatherServerRpc(byte weather) => netWeather.Value = (byte)Mathf.Clamp(weather, 0, 2);
+
+    [Rpc(SendTo.Server)]
+    public void SetHourServerRpc(float value)
+    {
+        hour = Mathf.Repeat(value, 24f);
+        netHour.Value = hour;
+    }
+
+    [Rpc(SendTo.Server)]
+    public void SetTimeScaleServerRpc(float scale) => netTimeScale.Value = Mathf.Clamp(scale, 0f, 600f);
+
+    private void Update()
+    {
+        float dt = Time.deltaTime;
+        float scale = IsSpawned ? netTimeScale.Value : 1f;
+        hour = Mathf.Repeat(hour + dt * scale / Mathf.Max(1f, secondsPerHour), 24f);
+        if (IsSpawned && IsServer)
+        {
+            writeTimer -= dt;
+            if (writeTimer <= 0f)
+            {
+                writeTimer = 1f;
+                netHour.Value = hour;
+            }
+        }
+        else if (IsSpawned && Mathf.Abs(Mathf.DeltaAngle(hour * 15f, netHour.Value * 15f)) > 0.02f * 15f)
+        {
+            hour = netHour.Value; // drifted (or the time was set) - catch up
+        }
+
+        Weather weather = IsSpawned ? CurrentWeather : Weather.Sunny;
+        float step = dt / Mathf.Max(0.1f, blendSeconds);
+        cloudiness = Mathf.MoveTowards(cloudiness, TargetCloudiness(weather), step);
+        rain = Mathf.MoveTowards(rain, weather == Weather.Rainy ? 1f : 0f, step);
+        wetness = rain > 0.3f
+            ? Mathf.MoveTowards(wetness, 1f, dt / wetSeconds)
+            : Mathf.MoveTowards(wetness, 0f, dt / drySeconds);
+        Apply();
+    }
+
+    private static float TargetCloudiness(Weather weather) => weather switch
+    {
+        Weather.Cloudy => 0.7f,
+        Weather.Rainy => 1f,
+        _ => 0.15f,
+    };
+
+    private void Apply()
+    {
+        // The sun's height: up at sunrise, highest midway, down at sunset (degrees).
+        float day = Mathf.InverseLerp(sunriseHour, sunsetHour, hour);
+        bool up = hour > sunriseHour && hour < sunsetHour;
+        float elevation = up ? Mathf.Sin(day * Mathf.PI) * 62f : -Mathf.Sin(Mathf.Repeat((hour - sunsetHour) / (24f - sunsetHour + sunriseHour), 1f) * Mathf.PI) * 30f;
+        float daylight = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-6f, 12f, elevation));
+        Darkness = 1f - Mathf.InverseLerp(0.15f, 0.6f, daylight);
+        float overcast = cloudiness;
+
+        if (sun != null)
+        {
+            float lowSun = 1f - Mathf.InverseLerp(4f, 30f, elevation);
+            Color sunColor = Color.Lerp(new Color(1f, 0.96f, 0.9f), new Color(1f, 0.58f, 0.32f), lowSun);
+            Color moonColor = new Color(0.55f, 0.65f, 1f);
+            float sunIntensity = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-1f, 10f, elevation)) * (1f - 0.75f * overcast);
+            float moonIntensity = 0.12f * Mathf.InverseLerp(-1f, -8f, elevation) * (1f - 0.7f * overcast);
+            // Light travels west in the morning, north at noon, east in the evening.
+            float travel = 270f + day * 180f;
+            if (sunIntensity >= moonIntensity)
+            {
+                sun.transform.rotation = Quaternion.Euler(Mathf.Max(elevation, 2f), travel, 0f);
+                sun.color = sunColor;
+                sun.intensity = sunIntensity;
+            }
+            else
+            {
+                sun.transform.rotation = Quaternion.Euler(40f, 200f, 0f);
+                sun.color = moonColor;
+                sun.intensity = moonIntensity;
+            }
+            sun.shadowStrength = Mathf.Lerp(0.95f, 0.25f, overcast);
+        }
+
+        // Ambient and fog: blue-white by day, grey under clouds, dark blue at night.
+        Color skyDay = Color.Lerp(new Color(0.55f, 0.65f, 0.8f), new Color(0.55f, 0.57f, 0.6f), overcast);
+        Color night = new Color(0.04f, 0.05f, 0.09f);
+        float dim = Mathf.Lerp(1f, 0.7f, overcast * rain + overcast * 0.2f);
+        RenderSettings.ambientSkyColor = Color.Lerp(night, skyDay * dim, daylight);
+        RenderSettings.ambientEquatorColor = Color.Lerp(night * 0.8f, skyDay * 0.75f * dim, daylight);
+        RenderSettings.ambientGroundColor = Color.Lerp(night * 0.5f, new Color(0.3f, 0.28f, 0.25f) * dim, daylight);
+        RenderSettings.reflectionIntensity = Mathf.Lerp(0.15f, 1f, daylight);
+        Color haze = Color.Lerp(new Color(0.72f, 0.8f, 0.9f), new Color(0.6f, 0.62f, 0.65f), overcast);
+        RenderSettings.fogColor = Color.Lerp(new Color(0.03f, 0.035f, 0.06f), haze * dim, daylight);
+        RenderSettings.fogStartDistance = Mathf.Lerp(Mathf.Lerp(300f, 120f, overcast), 30f, rain);
+        RenderSettings.fogEndDistance = Mathf.Lerp(Mathf.Lerp(1100f, 850f, overcast), 520f, rain);
+
+        if (sky != null)
+        {
+            sky.SetFloat("_Exposure", Mathf.Lerp(0.06f, Mathf.Lerp(1.3f, 0.75f, overcast), daylight));
+            sky.SetColor("_SkyTint", Color.Lerp(new Color(0.5f, 0.5f, 0.5f), new Color(0.42f, 0.43f, 0.45f), overcast));
+            sky.SetFloat("_SunSize", Mathf.Lerp(0.04f, 0f, overcast));
+            sky.SetColor("_GroundColor", Color.Lerp(night, haze * 0.8f, daylight));
+        }
+
+        if (overcastMaterial != null)
+        {
+            Color shell = RenderSettings.fogColor;
+            shell.a = Mathf.Lerp(0f, 0.93f, Mathf.InverseLerp(0.25f, 1f, overcast));
+            overcastMaterial.SetColor("_BaseColor", shell);
+            overcastDome.gameObject.SetActive(shell.a > 0.01f);
+        }
+        UpdateClouds(daylight);
+        UpdateRain();
+        // Unlit streaks: only as bright as the light around (lit by the headlights' glare at night).
+        if (rainMaterial != null)
+            rainMaterial.SetColor("_BaseColor", Color.white * Mathf.Lerp(0.18f, 1f, daylight));
+        foreach (var road in roads)
+            road.material.SetFloat("_Smoothness", Mathf.Lerp(road.dry, 0.82f, wetness));
+    }
+
+    // A ring of clouds over the camera, the more of them shown the cloudier, darker with rain.
+    private void BuildClouds()
+    {
+        cloudRoot = new GameObject("Clouds").transform;
+
+        GameObject dome = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        Destroy(dome.GetComponent<Collider>());
+        dome.name = "OvercastDome";
+        dome.transform.SetParent(cloudRoot, false);
+        dome.transform.localScale = Vector3.one * 1800f; // radius 900, inside the 1000 m far clip
+        Renderer domeRenderer = dome.GetComponent<Renderer>();
+        domeRenderer.shadowCastingMode = ShadowCastingMode.Off;
+        domeRenderer.receiveShadows = false;
+        Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
+        if (unlit != null)
+        {
+            overcastMaterial = new Material(unlit);
+            overcastMaterial.SetFloat("_Surface", 1f);
+            overcastMaterial.SetFloat("_Blend", 0f);
+            overcastMaterial.SetFloat("_Cull", (float)CullMode.Front); // seen from inside
+            overcastMaterial.SetOverrideTag("RenderType", "Transparent");
+            overcastMaterial.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            overcastMaterial.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            overcastMaterial.SetFloat("_ZWrite", 0f);
+            overcastMaterial.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            overcastMaterial.renderQueue = 2501; // first after the sky, under every other transparent
+            domeRenderer.sharedMaterial = overcastMaterial;
+        }
+        overcastDome = dome.transform;
+        Shader lit = Shader.Find("Universal Render Pipeline/Lit");
+        cloudMaterial = new Material(lit);
+        cloudMaterial.SetFloat("_Smoothness", 0f);
+        var random = new System.Random(7);
+        for (int i = 0; i < cloudCount; i++)
+        {
+            GameObject cloud;
+            bool model = cloudModels != null && cloudModels.Length > 0;
+            if (model)
+            {
+                cloud = Instantiate(cloudModels[i % cloudModels.Length], cloudRoot);
+            }
+            else
+            {
+                cloud = new GameObject("Cloud");
+                cloud.transform.SetParent(cloudRoot, false);
+                int puffs = 4 + random.Next(4);
+                for (int p = 0; p < puffs; p++)
+                {
+                    GameObject puff = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    Destroy(puff.GetComponent<Collider>());
+                    puff.transform.SetParent(cloud.transform, false);
+                    puff.transform.localPosition = new Vector3((float)(random.NextDouble() - 0.5) * 2.4f, (float)random.NextDouble() * 0.35f, (float)(random.NextDouble() - 0.5) * 1.2f);
+                    float size = 0.8f + (float)random.NextDouble() * 0.8f;
+                    puff.transform.localScale = new Vector3(size * 1.3f, size * 0.6f, size);
+                }
+            }
+            float angle = (float)random.NextDouble() * Mathf.PI * 2f;
+            float distance = Mathf.Sqrt((float)random.NextDouble()) * cloudRadius;
+            cloud.transform.localPosition = new Vector3(Mathf.Cos(angle) * distance, cloudAltitude + (float)random.NextDouble() * 120f, Mathf.Sin(angle) * distance);
+            cloud.transform.localRotation = Quaternion.Euler(0f, (float)random.NextDouble() * 360f, 0f);
+            float scale = model ? 0.7f + (float)random.NextDouble() * 0.7f : 70f + (float)random.NextDouble() * 70f;
+            cloud.transform.localScale = Vector3.one * scale;
+            foreach (Renderer renderer in cloud.GetComponentsInChildren<Renderer>())
+            {
+                renderer.sharedMaterial = cloudMaterial;
+                renderer.shadowCastingMode = ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                clouds.Add(renderer);
+            }
+        }
+    }
+
+    private void UpdateClouds(float daylight)
+    {
+        Camera camera = Camera.main;
+        if (cloudRoot == null)
+            return;
+        if (camera != null)
+        {
+            Vector3 position = camera.transform.position;
+            cloudRoot.position = new Vector3(position.x, 0f, position.z);
+            if (overcastDome != null)
+                overcastDome.position = position;
+        }
+        int shown = Mathf.RoundToInt(clouds.Count * Mathf.Lerp(0.15f, 1f, cloudiness));
+        for (int i = 0; i < clouds.Count; i++)
+            clouds[i].enabled = i < shown;
+        Color white = Color.Lerp(new Color(1f, 1f, 1f), new Color(0.5f, 0.52f, 0.55f), rain * 0.8f + cloudiness * 0.2f);
+        cloudMaterial.SetColor("_BaseColor", white);
+        cloudMaterial.EnableKeyword("_EMISSION");
+        cloudMaterial.SetColor("_EmissionColor", white * Mathf.Lerp(0.02f, 0.45f, daylight) * (1f - rain * 0.5f));
+    }
+
+    // Streaks in a box over the camera (world space, so the bus drives through them), stopped by
+    // whatever they hit - the bus's roof keeps the cabin dry.
+    private void BuildRain()
+    {
+        GameObject rainObject = new GameObject("Rain");
+        rainObject.transform.SetParent(transform, false);
+        rainParticles = rainObject.AddComponent<ParticleSystem>();
+        rainParticles.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        var main = rainParticles.main;
+        main.loop = true;
+        main.startLifetime = 1.4f;
+        main.startSpeed = 0f;
+        main.startSize = 0.025f;
+        main.startColor = new Color(0.75f, 0.8f, 0.88f, 0.4f);
+        main.gravityModifier = 0f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.maxParticles = 12000;
+        var velocity = rainParticles.velocityOverLifetime;
+        velocity.enabled = true;
+        velocity.space = ParticleSystemSimulationSpace.World;
+        velocity.x = new ParticleSystem.MinMaxCurve(-0.6f, 0.6f);
+        velocity.y = new ParticleSystem.MinMaxCurve(-17f, -14f);
+        velocity.z = new ParticleSystem.MinMaxCurve(-0.6f, 0.6f);
+        var shape = rainParticles.shape;
+        shape.shapeType = ParticleSystemShapeType.Box;
+        shape.scale = new Vector3(44f, 1f, 44f);
+        var emission = rainParticles.emission;
+        emission.rateOverTime = 0f;
+        var collision = rainParticles.collision;
+        collision.enabled = true;
+        collision.type = ParticleSystemCollisionType.World;
+        collision.mode = ParticleSystemCollisionMode.Collision3D;
+        collision.quality = ParticleSystemCollisionQuality.Low;
+        collision.lifetimeLoss = 1f;
+        collision.radiusScale = 0.5f;
+        collision.enableDynamicColliders = true;
+        var renderer = rainObject.GetComponent<ParticleSystemRenderer>();
+        renderer.renderMode = ParticleSystemRenderMode.Stretch;
+        renderer.velocityScale = 0.035f;
+        renderer.lengthScale = 1f;
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        Shader particle = Shader.Find("Universal Render Pipeline/Particles/Unlit");
+        if (particle != null)
+        {
+            var material = new Material(particle);
+            material.SetFloat("_Surface", 1f);
+            material.SetFloat("_Blend", 0f);
+            material.SetOverrideTag("RenderType", "Transparent");
+            material.SetFloat("_SrcBlend", (float)BlendMode.SrcAlpha);
+            material.SetFloat("_DstBlend", (float)BlendMode.OneMinusSrcAlpha);
+            material.SetFloat("_ZWrite", 0f);
+            material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
+            material.renderQueue = (int)RenderQueue.Transparent;
+            material.SetColor("_BaseColor", Color.white);
+            renderer.sharedMaterial = material;
+            rainMaterial = material;
+        }
+        rainParticles.Play();
+
+        // Rainfall: broadband hiss with a soft low patter, as a 2D loop.
+        int length = ProceduralAudio.SampleRate * 4;
+        var random = new System.Random(4242);
+        float[] hiss = ProceduralAudio.BandNoise(length, 500f, 7000f, random);
+        float[] patter = ProceduralAudio.BandNoise(length, 80f, 600f, random);
+        for (int i = 0; i < length; i++)
+            hiss[i] = hiss[i] * 0.7f + patter[i] * 0.5f;
+        rainSound = rainObject.AddComponent<AudioSource>();
+        rainSound.clip = ProceduralAudio.ToClip("Rain", hiss, 0.8f);
+        rainSound.loop = true;
+        rainSound.spatialBlend = 0f;
+        rainSound.volume = 0f;
+        rainSound.Play();
+        rainMuffle = rainObject.AddComponent<AudioLowPassFilter>();
+        rainMuffle.cutoffFrequency = 22000f;
+    }
+
+    private void UpdateRain()
+    {
+        if (rainParticles == null)
+            return;
+        Camera camera = Camera.main;
+        if (camera != null)
+        {
+            Vector3 position = camera.transform.position;
+            Vector3 ahead = Vector3.ProjectOnPlane(camera.transform.forward, Vector3.up) * 8f;
+            rainParticles.transform.position = position + ahead + Vector3.up * 14f;
+        }
+        var emission = rainParticles.emission;
+        emission.rateOverTime = rainPerSecond * rain;
+
+        bool sheltered = camera != null && BusInterior.FindContaining(camera.transform.position) != null;
+        rainSound.volume = rain * (sheltered ? 0.5f : 0.38f);
+        rainMuffle.cutoffFrequency = Mathf.Lerp(rainMuffle.cutoffFrequency, sheltered ? 1400f : 22000f, 0.1f);
+    }
+
+    // The road's own materials (copies), to make glossy while wet.
+    private void FindRoads()
+    {
+        var copies = new Dictionary<Material, Material>();
+        foreach (Renderer renderer in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
+        {
+            Material[] materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                Material source = materials[i];
+                if (source == null || !source.HasProperty("_Smoothness"))
+                    continue;
+                string name = source.name;
+                if (!name.Contains("Asphalt") && !name.Contains("Road"))
+                    continue;
+                if (!copies.TryGetValue(source, out Material copy))
+                {
+                    copy = new Material(source) { name = source.name + " (wet)" };
+                    copies[source] = copy;
+                    roads.Add((copy, source.GetFloat("_Smoothness")));
+                }
+                materials[i] = copy;
+                changed = true;
+            }
+            if (changed)
+                renderer.sharedMaterials = materials;
+        }
+    }
+}

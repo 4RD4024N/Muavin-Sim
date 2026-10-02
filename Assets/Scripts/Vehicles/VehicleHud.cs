@@ -78,6 +78,15 @@ public class VehicleHud : MonoBehaviour
         panel.SetActive(false);
     }
 
+    // The time of day and the weather (WorldEnvironment).
+    private static string ClockStatus()
+    {
+        WorldEnvironment world = WorldEnvironment.Instance;
+        if (world == null || !world.IsSpawned)
+            return "";
+        return $"<b>{world.ClockText}</b> {WorldEnvironment.WeatherName(world.CurrentWeather)}   ";
+    }
+
     // The check-engine light: red stopped, amber weak, otherwise how worn it is.
     private static string EngineStatus(BusEngine engine)
     {
@@ -180,7 +189,7 @@ public class VehicleHud : MonoBehaviour
             limitLine = $"<color=#7CC8FF>Sabit {vehicle.CruiseSpeed * 3.6f:0}</color>   " + limitLine;
         detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>\n<size=20>{limitLine}</size>";
 
-        tachographText.text = TachographLine(vehicle.GetComponent<Tachograph>()) + TireStatus(vehicle.GetComponent<TireSystem>())
+        tachographText.text = ClockStatus() + TachographLine(vehicle.GetComponent<Tachograph>()) + TireStatus(vehicle.GetComponent<TireSystem>())
                               + EngineStatus(vehicle.GetComponent<BusEngine>());
 
         float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));

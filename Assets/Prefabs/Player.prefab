@@ -493,7 +493,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 4132940660
+  GlobalObjectIdHash: 2146337132
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0
@@ -601,6 +601,8 @@ MonoBehaviour:
   lockedTpsCameraLocalEuler: {x: 15, y: 0, z: 0}
   vehicleCameraLocalPosition: {x: 0, y: 4, z: -12}
   vehicleCameraLocalEuler: {x: 18, y: 0, z: 0}
+  cockpitMaxYaw: 160
+  cockpitPitchRange: {x: -50, y: 65}
   placementRange: 4
   rideSpillThreshold: 1.8
   rideSpillRate: 0.1

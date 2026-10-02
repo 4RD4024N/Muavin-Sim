@@ -97,6 +97,8 @@ public static class PlayerSceneSetup
         typeof(TripManager).GetField("marketModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(MarketStandModelPath));
 
+        SetupEnvironment();
+
         // Traffic on the route around the bus (server-driven, a pre-placed NetworkObject).
         DestroyIfExists("Traffic");
         GameObject traffic = new GameObject("Traffic");
@@ -1329,7 +1331,128 @@ public static class PlayerSceneSetup
         type.GetField("engineAccess", PrivateInstance)?.SetValue(hatchesComponent, accessBox);
         if (bus.GetComponent<BusEngine>() == null)
             bus.AddComponent<BusEngine>();
+        MountHatchDetails(busTransform, hatches);
         Debug.Log($"[Hatches] {hatches.Count} hatches: {string.Join(", ", hatches.ConvertAll(h => h.name))}; bays {string.Join(",", bayOf)}; engine {(hasEngine ? "model" : "placeholder space")}.");
+    }
+
+    // Details modeled on a hatch but in the body's own meshes - the amber side markers on the bay
+    // doors, the plate and tail-lamp pieces on the engine cover - would hang in the air with the
+    // hatch up. Their triangles lying on a hatch's outer face are cut out of the body mesh into a
+    // piece riding on the hatch. The meshes go to HatchDetailsAssetPath (rebuilt every setup).
+    // A model whose details are already children of their hatch has nothing to move.
+    private const string HatchDetailsAssetPath = "Assets/Models/busses/Generated/BusHatchDetails.asset";
+    private static readonly string[] BodyFixedPrefixes =
+    {
+        "Bus_Body", "Bus_Glass", "Int_", "Engine_", "WheelWells", "Door_", "Seat", "Steering", "Gauge", "BayDoor", EngineHatchName,
+    };
+
+    private static void MountHatchDetails(Transform busTransform, List<Transform> hatches)
+    {
+        // Each hatch's outer face (world = bus axes here): its outline, from just inside its
+        // inner face to 10 cm out from it, on its thinnest axis.
+        var regions = new List<(Transform hatch, Bounds slab)>();
+        Bounds body = CombinedRendererBounds(busTransform.gameObject, null);
+        foreach (Transform hatch in hatches)
+        {
+            Bounds b = CombinedRendererBounds(hatch.gameObject, null);
+            int axis = b.size.x <= b.size.y && b.size.x <= b.size.z ? 0 : b.size.y <= b.size.z ? 1 : 2;
+            float sign = Mathf.Sign(b.center[axis] - body.center[axis]);
+            Vector3 min = b.min + Vector3.one * 0.005f, max = b.max - Vector3.one * 0.005f;
+            float inner = sign > 0f ? b.min[axis] : b.max[axis];
+            min[axis] = sign > 0f ? inner - 0.01f : inner - 0.10f;
+            max[axis] = sign > 0f ? inner + 0.10f : inner + 0.01f;
+            var slab = new Bounds();
+            slab.SetMinMax(min, max);
+            regions.Add((hatch, slab));
+        }
+
+        var meshes = new List<Mesh>();
+        int moved = 0;
+        foreach (MeshFilter filter in busTransform.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null || AssetDatabase.GetAssetPath(mesh) != BusModelPath)
+                continue;
+            if (hatches.Exists(h => filter.transform.IsChildOf(h)) || System.Array.Exists(BodyFixedPrefixes, p => filter.name.StartsWith(p)))
+                continue;
+            Renderer renderer = filter.GetComponent<Renderer>();
+            if (renderer == null)
+                continue;
+
+            Vector3[] vertices = mesh.vertices;
+            Mesh remainder = null;
+            for (int sub = 0; sub < mesh.subMeshCount; sub++)
+            {
+                int[] triangles = mesh.GetTriangles(sub);
+                var keep = new List<int>(triangles.Length);
+                var pieces = new Dictionary<int, List<int>>();
+                for (int t = 0; t < triangles.Length; t += 3)
+                {
+                    int region = -1;
+                    for (int r = 0; r < regions.Count && region < 0; r++)
+                    {
+                        bool inside = true;
+                        for (int k = 0; k < 3 && inside; k++)
+                            inside = regions[r].slab.Contains(filter.transform.TransformPoint(vertices[triangles[t + k]]));
+                        if (inside)
+                            region = r;
+                    }
+                    List<int> target = keep;
+                    if (region >= 0 && !pieces.TryGetValue(region, out target))
+                        pieces[region] = target = new List<int>();
+                    target.Add(triangles[t]);
+                    target.Add(triangles[t + 1]);
+                    target.Add(triangles[t + 2]);
+                }
+                if (pieces.Count == 0)
+                    continue;
+
+                if (remainder == null)
+                {
+                    remainder = Object.Instantiate(mesh);
+                    remainder.name = $"{filter.name}_Body";
+                    meshes.Add(remainder);
+                }
+                remainder.SetTriangles(keep, sub);
+                Material material = sub < renderer.sharedMaterials.Length ? renderer.sharedMaterials[sub] : renderer.sharedMaterial;
+                foreach (var piece in pieces)
+                {
+                    Transform hatch = regions[piece.Key].hatch;
+                    Mesh pieceMesh = Object.Instantiate(mesh);
+                    pieceMesh.name = $"{filter.name}_{sub}_On{hatch.name}";
+                    pieceMesh.subMeshCount = 1;
+                    pieceMesh.SetTriangles(piece.Value, 0);
+                    pieceMesh.RecalculateBounds();
+                    meshes.Add(pieceMesh);
+
+                    GameObject pieceObject = new GameObject(pieceMesh.name);
+                    pieceObject.transform.SetParent(hatch, false);
+                    pieceObject.transform.SetPositionAndRotation(filter.transform.position, filter.transform.rotation);
+                    Vector3 hatchScale = hatch.lossyScale;
+                    Vector3 filterScale = filter.transform.lossyScale;
+                    pieceObject.transform.localScale = new Vector3(filterScale.x / hatchScale.x, filterScale.y / hatchScale.y, filterScale.z / hatchScale.z);
+                    pieceObject.AddComponent<MeshFilter>().sharedMesh = pieceMesh;
+                    pieceObject.AddComponent<MeshRenderer>().sharedMaterial = material;
+                    moved += piece.Value.Count / 3;
+                }
+            }
+            if (remainder != null)
+            {
+                remainder.RecalculateBounds();
+                filter.sharedMesh = remainder;
+            }
+        }
+
+        AssetDatabase.DeleteAsset(HatchDetailsAssetPath);
+        if (meshes.Count > 0)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(HatchDetailsAssetPath));
+            AssetDatabase.CreateAsset(meshes[0], HatchDetailsAssetPath);
+            for (int i = 1; i < meshes.Count; i++)
+                AssetDatabase.AddObjectToAsset(meshes[i], HatchDetailsAssetPath);
+            AssetDatabase.SaveAssets();
+        }
+        Debug.Log($"[Hatches] {moved} detail triangles mounted on their hatches ({meshes.Count} meshes).");
     }
 
     // The refreshment depot: a small compartment by the middle door - on the left climbing the
@@ -1512,6 +1635,405 @@ public static class PlayerSceneSetup
         typeof(Tachograph).GetField("display", PrivateInstance)?.SetValue(tachograph, text);
     }
 
+    // The analog instruments behind the wheel (DashboardGauges): the model's needles
+    // (Gauge_Needle_Speed / _Rpm / _Boost, each pivoting at its dial's center, resting straight
+    // up), or a placeholder cluster set where the driver sees it over the wheel. Each needle
+    // turns about its thinnest axis, the one facing the driver. Also the cockpit camera's eye.
+    private static readonly (string needle, float min, float max, float[] labels, float labelScale, string unit)[] GaugeDials =
+    {
+        ("Gauge_Needle_Rpm", 0f, 3000f, new[] { 0f, 5f, 10f, 15f, 20f, 25f, 30f }, 100f, "x100 1/min"),
+        ("Gauge_Needle_Speed", 0f, 160f, new[] { 0f, 20f, 40f, 60f, 80f, 100f, 120f, 140f, 160f }, 1f, "km/h"),
+        ("Gauge_Needle_Boost", 0f, 3f, new[] { 0f, 1f, 2f, 3f }, 1f, "bar"),
+    };
+
+    private static void SetupGauges(GameObject bus, Transform steeringWheel)
+    {
+        Transform busTransform = bus.transform;
+        Vehicle vehicle = bus.GetComponent<Vehicle>();
+        Transform eye = FindDeep(busTransform, "Point_DriverEye");
+        if (vehicle != null && eye != null)
+            typeof(Vehicle).GetField("driverEye", PrivateInstance)?.SetValue(vehicle, eye);
+        Vector3 eyePosition = eye != null ? eye.position
+            : steeringWheel != null ? steeringWheel.position + busTransform.right * 0.45f + Vector3.up * 0.4f : busTransform.position;
+
+        DashboardGauges gauges = bus.GetComponent<DashboardGauges>() ?? bus.AddComponent<DashboardGauges>();
+        var needles = new Transform[GaugeDials.Length];
+        bool fromModel = true;
+        for (int i = 0; i < GaugeDials.Length; i++)
+        {
+            needles[i] = FindDeep(busTransform, GaugeDials[i].needle);
+            fromModel &= needles[i] != null;
+        }
+        if (!fromModel && steeringWheel != null)
+            needles = BuildPlaceholderCluster(busTransform, steeringWheel, eyePosition);
+
+        string[] fields = { "rpm", "speed", "boost" };
+        for (int i = 0; i < GaugeDials.Length; i++)
+        {
+            if (needles[i] == null)
+                continue;
+            var gauge = new DashboardGauges.Gauge
+            {
+                needle = needles[i],
+                axis = NeedleAxis(needles[i], eyePosition),
+                min = GaugeDials[i].min,
+                max = GaugeDials[i].max,
+            };
+            typeof(DashboardGauges).GetField(fields[i], PrivateInstance)?.SetValue(gauges, gauge);
+        }
+        Debug.Log($"[Gauges] {(fromModel ? "model needles" : "placeholder cluster")}, eye {(eye != null ? "Point_DriverEye" : "estimated")}.");
+    }
+
+    // The needle's thinnest local axis (the dial's normal), pointing at the driver.
+    private static Vector3 NeedleAxis(Transform needle, Vector3 eyePosition)
+    {
+        Bounds local = new Bounds(Vector3.zero, Vector3.zero);
+        bool any = false;
+        foreach (MeshFilter filter in needle.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter.sharedMesh == null)
+                continue;
+            Bounds mesh = filter.sharedMesh.bounds;
+            for (int c = 0; c < 8; c++)
+            {
+                Vector3 corner = mesh.center + Vector3.Scale(mesh.extents, new Vector3((c & 1) == 0 ? -1 : 1, (c & 2) == 0 ? -1 : 1, (c & 4) == 0 ? -1 : 1));
+                Vector3 point = needle.InverseTransformPoint(filter.transform.TransformPoint(corner));
+                if (any)
+                    local.Encapsulate(point);
+                else
+                    local = new Bounds(point, Vector3.zero);
+                any = true;
+            }
+        }
+        Vector3 size = Vector3.Scale(local.size, needle.lossyScale);
+        Vector3 axis = size.x <= size.y && size.x <= size.z ? Vector3.right : size.y <= size.z ? Vector3.up : Vector3.forward;
+        Vector3 toEye = needle.InverseTransformDirection(eyePosition - needle.position);
+        return Vector3.Dot(axis, toEye) >= 0f ? axis : -axis;
+    }
+
+    // Three dials in a dark housing - tachometer, speedometer, the small boost gauge between
+    // them - on the dashboard where the driver's line of sight over the wheel's hub meets it.
+    // Cluster space: +Z away from the driver, +X to the driver's right, dial faces on -Z.
+    private static Transform[] BuildPlaceholderCluster(Transform busTransform, Transform steeringWheel, Vector3 eyePosition)
+    {
+        Vector3 wheel = steeringWheel.position;
+        Vector3 aim = wheel + busTransform.up * 0.25f;
+        Vector3 direction = (aim - eyePosition).normalized;
+        float reach = Vector3.Distance(eyePosition, aim) + 0.2f;
+
+        // Where that line meets the dashboard (its collider boxes), a little in front of it.
+        foreach (BoxCollider box in busTransform.GetComponentsInChildren<BoxCollider>(true))
+        {
+            if (box.name != "Int_Dashboard")
+                continue;
+            Vector3 localOrigin = box.transform.InverseTransformPoint(eyePosition);
+            Vector3 localDirection = box.transform.InverseTransformDirection(direction).normalized;
+            if (new Bounds(box.center, box.size).IntersectRay(new Ray(localOrigin, localDirection), out float hit))
+            {
+                float distance = Vector3.Distance(eyePosition, box.transform.TransformPoint(localOrigin + localDirection * hit));
+                if (distance > Vector3.Distance(eyePosition, wheel) - 0.05f)
+                    reach = Mathf.Min(reach, distance - 0.01f);
+            }
+        }
+        Vector3 center = eyePosition + direction * reach;
+
+        GameObject cluster = new GameObject("GaugeCluster");
+        cluster.transform.SetParent(busTransform, false);
+        Vector3 up = Vector3.ProjectOnPlane(busTransform.up, direction).normalized;
+        cluster.transform.SetPositionAndRotation(center, Quaternion.LookRotation(direction, up));
+        Vector3 lossy = busTransform.lossyScale;
+        cluster.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        Material housing = GetOrCreateLitMaterial("Gauge_Housing", new Color(0.04f, 0.04f, 0.045f));
+        Material face = GetOrCreateLitMaterial("Gauge_Face", new Color(0.02f, 0.02f, 0.025f));
+        Material marks = GetOrCreateLitMaterial("Gauge_Marks", new Color(0.92f, 0.92f, 0.88f));
+        Material red = GetOrCreateLitMaterial("Gauge_Red", new Color(0.85f, 0.08f, 0.05f));
+        Material needleMat = GetOrCreateLitMaterial("Gauge_Needle", new Color(1f, 0.35f, 0.05f));
+
+        GameObject back = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.DestroyImmediate(back.GetComponent<Collider>());
+        back.name = "Housing";
+        back.transform.SetParent(cluster.transform, false);
+        back.transform.localPosition = new Vector3(0f, 0f, 0.02f);
+        back.transform.localScale = new Vector3(0.5f, 0.2f, 0.03f);
+        back.GetComponent<Renderer>().sharedMaterial = housing;
+
+        Vector3[] dialCenters = { new Vector3(-0.13f, 0f, 0f), new Vector3(0.13f, 0f, 0f), new Vector3(0f, -0.035f, 0f) };
+        float[] radii = { 0.085f, 0.085f, 0.042f };
+        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        var needles = new Transform[GaugeDials.Length];
+        for (int i = 0; i < GaugeDials.Length; i++)
+        {
+            float r = radii[i];
+            Transform dial = new GameObject(GaugeDials[i].needle.Replace("Needle", "Dial")).transform;
+            dial.SetParent(cluster.transform, false);
+            dial.localPosition = dialCenters[i];
+
+            GameObject disc = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.DestroyImmediate(disc.GetComponent<Collider>());
+            disc.name = "Face";
+            disc.transform.SetParent(dial, false);
+            disc.transform.SetLocalPositionAndRotation(new Vector3(0f, 0f, 0.002f), Quaternion.Euler(90f, 0f, 0f));
+            disc.transform.localScale = new Vector3(r * 2f, 0.002f, r * 2f);
+            disc.GetComponent<Renderer>().sharedMaterial = face;
+
+            // Ticks every half label step, the labels on the big ones; the tach's red zone.
+            float[] labels = GaugeDials[i].labels;
+            float labelStep = labels[1] - labels[0];
+            int tickCount = Mathf.RoundToInt((labels[labels.Length - 1] - labels[0]) / (labelStep * 0.5f));
+            for (int k = 0; k <= tickCount; k++)
+            {
+                float v = labels[0] + k * labelStep * 0.5f;
+                float value = v * GaugeDials[i].labelScale;
+                bool major = k % 2 == 0;
+                float angle = Mathf.Lerp(-135f, 135f, Mathf.InverseLerp(GaugeDials[i].min, GaugeDials[i].max, value));
+                Quaternion turn = Quaternion.AngleAxis(angle, Vector3.back); // clockwise from straight up, seen from the driver
+                Vector3 radial = turn * Vector3.up;
+                float length = major ? r * 0.18f : r * 0.1f;
+                bool redZone = i == 0 && value >= 2100f;
+                GameObject tick = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Object.DestroyImmediate(tick.GetComponent<Collider>());
+                tick.name = "Tick";
+                tick.transform.SetParent(dial, false);
+                tick.transform.SetLocalPositionAndRotation(radial * (r * 0.9f - length * 0.5f) + new Vector3(0f, 0f, -0.001f), turn);
+                tick.transform.localScale = new Vector3(major ? 0.003f : 0.0018f, length, 0.001f);
+                tick.GetComponent<Renderer>().sharedMaterial = redZone ? red : marks;
+                if (!major)
+                    continue;
+                GameObject labelObj = new GameObject("Label");
+                labelObj.transform.SetParent(dial, false);
+                labelObj.transform.localPosition = radial * (r * 0.58f) + new Vector3(0f, 0f, -0.002f);
+                TextMesh text = labelObj.AddComponent<TextMesh>();
+                text.font = font;
+                text.fontSize = 48;
+                text.characterSize = r * 0.016f;
+                text.anchor = TextAnchor.MiddleCenter;
+                text.alignment = TextAlignment.Center;
+                text.color = redZone ? new Color(1f, 0.3f, 0.25f) : new Color(0.92f, 0.92f, 0.88f);
+                text.text = v.ToString("0");
+                labelObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            }
+
+            GameObject unitObj = new GameObject("Unit");
+            unitObj.transform.SetParent(dial, false);
+            unitObj.transform.localPosition = new Vector3(0f, -r * 0.45f, -0.002f);
+            TextMesh unit = unitObj.AddComponent<TextMesh>();
+            unit.font = font;
+            unit.fontSize = 48;
+            unit.characterSize = r * 0.009f;
+            unit.anchor = TextAnchor.MiddleCenter;
+            unit.color = new Color(0.7f, 0.7f, 0.66f);
+            unit.text = GaugeDials[i].unit;
+            unitObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+
+            // The needle: pivot at the center, pointing straight up at rest.
+            Transform pivot = new GameObject(GaugeDials[i].needle).transform;
+            pivot.SetParent(dial, false);
+            pivot.localPosition = new Vector3(0f, 0f, -0.004f);
+            GameObject blade = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(blade.GetComponent<Collider>());
+            blade.name = "Blade";
+            blade.transform.SetParent(pivot, false);
+            blade.transform.localPosition = new Vector3(0f, r * 0.33f, 0f);
+            blade.transform.localScale = new Vector3(r * 0.06f, r * 0.95f, 0.002f);
+            blade.GetComponent<Renderer>().sharedMaterial = needleMat;
+            GameObject hub = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.DestroyImmediate(hub.GetComponent<Collider>());
+            hub.name = "Hub";
+            hub.transform.SetParent(pivot, false);
+            hub.transform.SetLocalPositionAndRotation(new Vector3(0f, 0f, -0.001f), Quaternion.Euler(90f, 0f, 0f));
+            hub.transform.localScale = new Vector3(r * 0.16f, 0.002f, r * 0.16f);
+            hub.GetComponent<Renderer>().sharedMaterial = housing;
+            needles[i] = pivot;
+        }
+        return needles;
+    }
+
+    // The clock and the weather (WorldEnvironment): a pre-placed NetworkObject with the scene's
+    // sun, a procedural sky of its own and the cloud models when there are some.
+    private const string SkyMaterialPath = "Assets/Materials/Environment/Sky.mat";
+    public const string CloudsModelPath = "Assets/Models/environment/Clouds.glb";
+
+    private static void SetupEnvironment()
+    {
+        DestroyIfExists("Environment");
+        GameObject environment = new GameObject("Environment");
+        environment.AddComponent<NetworkObject>();
+        WorldEnvironment world = environment.AddComponent<WorldEnvironment>();
+
+        Light sun = null;
+        foreach (Light light in Object.FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        {
+            if (light.type == LightType.Directional)
+            {
+                sun = light;
+                break;
+            }
+        }
+
+        Material sky = AssetDatabase.LoadAssetAtPath<Material>(SkyMaterialPath);
+        if (sky == null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(SkyMaterialPath));
+            sky = new Material(Shader.Find("Skybox/Procedural")) { name = "Sky" };
+            sky.SetFloat("_SunDisk", 2f);
+            sky.SetFloat("_SunSize", 0.04f);
+            sky.SetFloat("_AtmosphereThickness", 1f);
+            sky.SetFloat("_Exposure", 1.3f);
+            AssetDatabase.CreateAsset(sky, SkyMaterialPath);
+        }
+        RenderSettings.skybox = sky;
+        if (sun != null)
+            RenderSettings.sun = sun;
+
+        var clouds = new List<GameObject>();
+        GameObject cloudModel = AssetDatabase.LoadAssetAtPath<GameObject>(CloudsModelPath);
+        if (cloudModel != null)
+        {
+            foreach (Transform child in cloudModel.transform)
+            {
+                if (child.name.StartsWith("Cloud_"))
+                    clouds.Add(child.gameObject);
+            }
+        }
+
+        var type = typeof(WorldEnvironment);
+        type.GetField("sun", PrivateInstance)?.SetValue(world, sun);
+        type.GetField("skyTemplate", PrivateInstance)?.SetValue(world, sky);
+        type.GetField("cloudModels", PrivateInstance)?.SetValue(world, clouds.ToArray());
+        Debug.Log($"[Environment] sun {(sun != null ? sun.name : "missing")}, {(clouds.Count > 0 ? clouds.Count + " cloud models" : "placeholder clouds")}.");
+    }
+
+    // Headlights at the model's lamps (Lights_Head), and the wipers: the model's Wiper_L /
+    // Wiper_R arms (origin at the pivot), or the one-piece "Wipers" mesh cut in two, each half
+    // pivoting at its outer end. The bus is unrotated here: front -X, width along Z.
+    private const string WipersAssetPath = "Assets/Models/busses/Generated/BusWipers.asset";
+
+    private static void SetupBusWeatherGear(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        Vector3 forward = -busTransform.right;
+
+        BusExteriorLights lights = bus.GetComponent<BusExteriorLights>() ?? bus.AddComponent<BusExteriorLights>();
+        Transform lamps = FindDeep(busTransform, "Lights_Head");
+        Bounds hull = CombinedRendererBounds(bus, null);
+        Bounds lampBounds = lamps != null ? CombinedRendererBounds(lamps.gameObject, null)
+            : new Bounds(new Vector3(hull.min.x, hull.min.y + 0.8f, hull.center.z), new Vector3(0.1f, 0.3f, hull.size.z * 0.85f));
+        var headlights = new List<Light>();
+        foreach (float side in new[] { -1f, 1f })
+        {
+            GameObject lamp = new GameObject(side < 0f ? "Headlight_L" : "Headlight_R");
+            lamp.transform.SetParent(busTransform, false);
+            Vector3 position = new Vector3(lampBounds.min.x - 0.05f, lampBounds.center.y,
+                lampBounds.center.z + side * lampBounds.extents.z * 0.8f);
+            lamp.transform.SetPositionAndRotation(position, Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(4f, 0f, 0f)); // dipped
+            Light light = lamp.AddComponent<Light>();
+            light.type = LightType.Spot;
+            light.range = 75f;
+            light.spotAngle = 60f;
+            light.innerSpotAngle = 25f;
+            light.color = new Color(1f, 0.96f, 0.88f);
+            light.shadows = LightShadows.None;
+            light.enabled = false;
+            headlights.Add(light);
+        }
+        typeof(BusExteriorLights).GetField("headlights", PrivateInstance)?.SetValue(lights, headlights.ToArray());
+        typeof(BusExteriorLights).GetField("lensRenderer", PrivateInstance)?.SetValue(lights,
+            lamps != null ? lamps.GetComponentInChildren<Renderer>() : null);
+
+        BusWipers wipers = bus.GetComponent<BusWipers>() ?? bus.AddComponent<BusWipers>();
+        var arms = new List<Transform>();
+        foreach (string name in new[] { "Wiper_L", "Wiper_R" })
+        {
+            Transform arm = FindDeep(busTransform, name);
+            if (arm != null)
+                arms.Add(arm);
+        }
+        string source = arms.Count == 2 ? "model arms" : "none";
+        if (arms.Count < 2)
+        {
+            arms.Clear();
+            Transform oneMesh = FindDeep(busTransform, "Wipers");
+            MeshFilter filter = oneMesh != null ? oneMesh.GetComponentInChildren<MeshFilter>() : null;
+            if (filter != null && filter.sharedMesh != null)
+            {
+                arms.AddRange(SplitWipers(filter, hull));
+                source = "split one-piece mesh";
+            }
+        }
+
+        var armData = new List<BusWipers.Arm>();
+        foreach (Transform arm in arms)
+        {
+            // Turning about the windscreen's normal, the way that lifts the arm off its park.
+            Bounds b = CombinedRendererBounds(arm.gameObject, null);
+            Vector3 rest = b.center - arm.position;
+            Vector3 axis = (Quaternion.AngleAxis(20f, forward) * rest).y > rest.y ? forward : -forward;
+            armData.Add(new BusWipers.Arm { arm = arm, axis = arm.InverseTransformDirection(axis) });
+        }
+        typeof(BusWipers).GetField("arms", PrivateInstance)?.SetValue(wipers, armData.ToArray());
+        Debug.Log($"[Weather gear] {headlights.Count} headlights ({(lamps != null ? "Lights_Head" : "estimated")}), wipers: {source} ({armData.Count} arms).");
+    }
+
+    private static List<Transform> SplitWipers(MeshFilter filter, Bounds hull)
+    {
+        var arms = new List<Transform>();
+        Mesh mesh = filter.sharedMesh;
+        Vector3[] vertices = mesh.vertices;
+        int[] triangles = mesh.triangles;
+        var halves = new[] { new List<int>(), new List<int>() };
+        Transform node = filter.transform;
+        for (int t = 0; t < triangles.Length; t += 3)
+        {
+            Vector3 centroid = node.TransformPoint((vertices[triangles[t]] + vertices[triangles[t + 1]] + vertices[triangles[t + 2]]) / 3f);
+            halves[centroid.z < hull.center.z ? 0 : 1].AddRange(new[] { triangles[t], triangles[t + 1], triangles[t + 2] });
+        }
+
+        var meshes = new List<Mesh>();
+        for (int h = 0; h < 2; h++)
+        {
+            if (halves[h].Count == 0)
+                continue;
+            // The pivot: the half's outer end, at its bottom.
+            Bounds world = new Bounds(node.TransformPoint(vertices[halves[h][0]]), Vector3.zero);
+            foreach (int index in halves[h])
+                world.Encapsulate(node.TransformPoint(vertices[index]));
+            float outer = h == 0 ? world.min.z : world.max.z;
+            Vector3 pivotWorld = new Vector3(world.center.x, world.min.y, outer + (h == 0 ? 0.04f : -0.04f));
+            Vector3 pivotLocal = node.InverseTransformPoint(pivotWorld);
+
+            Mesh half = Object.Instantiate(mesh);
+            half.name = h == 0 ? "Wiper_A" : "Wiper_B";
+            Vector3[] shifted = new Vector3[vertices.Length];
+            for (int i = 0; i < vertices.Length; i++)
+                shifted[i] = vertices[i] - pivotLocal;
+            half.vertices = shifted;
+            half.subMeshCount = 1;
+            half.SetTriangles(halves[h], 0);
+            half.RecalculateBounds();
+            meshes.Add(half);
+
+            GameObject arm = new GameObject(half.name);
+            arm.transform.SetParent(node, false);
+            arm.transform.localPosition = pivotLocal;
+            arm.AddComponent<MeshFilter>().sharedMesh = half;
+            arm.AddComponent<MeshRenderer>().sharedMaterials = filter.GetComponent<MeshRenderer>().sharedMaterials;
+            arms.Add(arm.transform);
+        }
+        filter.GetComponent<MeshRenderer>().enabled = false;
+
+        AssetDatabase.DeleteAsset(WipersAssetPath);
+        if (meshes.Count > 0)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(WipersAssetPath));
+            AssetDatabase.CreateAsset(meshes[0], WipersAssetPath);
+            for (int i = 1; i < meshes.Count; i++)
+                AssetDatabase.AddObjectToAsset(meshes[i], WipersAssetPath);
+            AssetDatabase.SaveAssets();
+        }
+        return arms;
+    }
+
     private static Transform FindDeep(Transform root, string name)
     {
         if (root.name == name)
@@ -1678,6 +2200,8 @@ public static class PlayerSceneSetup
             }
         }
         SetupTachograph(bus, steeringWheel);
+        SetupGauges(bus, steeringWheel);
+        SetupBusWeatherGear(bus);
         SetupRefreshmentDepot(bus);
 
         Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
@@ -2448,6 +2972,8 @@ public static class PlayerSceneSetup
                 if (!copies.TryGetValue(source, out Material copy))
                 {
                     copy = GetOrCreateModelMaterial(source, folder);
+                    if (copy.name.StartsWith("Bus_Glass"))
+                        MakeWindowGlass(copy);
                     copies[source] = copy;
                 }
                 materials[i] = copy;
@@ -2472,6 +2998,14 @@ public static class PlayerSceneSetup
         material.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
         if (color.a < 0.99f)
             MakeTransparent(material);
+        // Glowing parts (the gauges' marks and needles): glTFast's emissiveFactor.
+        Color emission = source.HasProperty("emissiveFactor") ? source.GetColor("emissiveFactor") : Color.black;
+        if (emission.maxColorComponent > 0.001f)
+        {
+            material.EnableKeyword("_EMISSION");
+            material.SetColor("_EmissionColor", emission);
+            material.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        }
         EditorUtility.SetDirty(material);
         return material;
     }
@@ -2484,6 +3018,26 @@ public static class PlayerSceneSetup
                 return material.GetFloat(name);
         }
         return fallback;
+    }
+
+    // Real window glass: see-through with a slight grey-green tint, smooth and reflective -
+    // not the frosted white the first model's material came in as.
+    private static void MakeWindowGlass(Material material)
+    {
+        MakeTransparent(material);
+        material.SetColor("_BaseColor", new Color(0.13f, 0.16f, 0.16f, 0.25f));
+        material.SetFloat("_Metallic", 0f);
+        material.SetFloat("_Smoothness", 0.95f);
+        material.SetFloat("_SpecularHighlights", 1f);
+        material.SetFloat("_EnvironmentReflections", 1f);
+        material.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
+        // Metallic workflow, reflections faded with the alpha like the rest: premultiplied
+        // (preserve-specular) glass reflects the sky at full strength off both faces - a white haze.
+        material.SetFloat("_WorkflowMode", 1f);
+        material.DisableKeyword("_SPECULAR_SETUP");
+        material.SetFloat("_BlendModePreserveSpecular", 0f);
+        material.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+        EditorUtility.SetDirty(material);
     }
 
     // URP Lit switched to alpha-blended (the window glass).
@@ -2790,7 +3344,7 @@ public static class PlayerSceneSetup
         RectTransform panelRect = panel.GetComponent<RectTransform>();
         panelRect.anchorMin = new Vector2(0.5f, 0.5f);
         panelRect.anchorMax = new Vector2(0.5f, 0.5f);
-        panelRect.sizeDelta = new Vector2(420f, 460f);
+        panelRect.sizeDelta = new Vector2(460f, 700f);
         panel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
 
         VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
@@ -2812,6 +3366,11 @@ public static class PlayerSceneSetup
         Text fpsText = CreateLabel(panel.transform, "FPS: --", 16, FontStyle.Normal);
         Text positionText = CreateLabel(panel.transform, "Position: (-, -, -)", 16, FontStyle.Normal);
         Button resetPositionButton = CreateButton(panel.transform, "Reset Position");
+
+        Text environmentText = CreateLabel(panel.transform, "Saat --:-- - Hava -", 16, FontStyle.Normal);
+        Button[] weatherButtons = CreateButtonRow(panel.transform, "WeatherRow", "Güneşli", "Bulutlu", "Yağmurlu");
+        Slider hourSlider = CreateSlider(panel.transform, "HourSlider", 0f, 24f, 9f);
+        Button[] speedButtons = CreateButtonRow(panel.transform, "TimeSpeedRow", "Zaman x1", "x10", "x60", "Durdur");
         Button closeButton = CreateButton(panel.transform, "Close (P)");
 
         canvasObj.SetActive(true);
@@ -2827,6 +3386,10 @@ public static class PlayerSceneSetup
         menuType.GetField("positionText", PrivateInstance)?.SetValue(menu, positionText);
         menuType.GetField("resetPositionButton", PrivateInstance)?.SetValue(menu, resetPositionButton);
         menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
+        menuType.GetField("environmentText", PrivateInstance)?.SetValue(menu, environmentText);
+        menuType.GetField("weatherButtons", PrivateInstance)?.SetValue(menu, weatherButtons);
+        menuType.GetField("hourSlider", PrivateInstance)?.SetValue(menu, hourSlider);
+        menuType.GetField("speedButtons", PrivateInstance)?.SetValue(menu, speedButtons);
     }
 
     // Ticket overlay: opened by PassengerTicketHolder.Interact() (E on an NPC), not a
@@ -3381,6 +3944,23 @@ public static class PlayerSceneSetup
         slider.value = value;
 
         return slider;
+    }
+
+    // Buttons side by side in one row of the panel.
+    private static Button[] CreateButtonRow(Transform parent, string name, params string[] labels)
+    {
+        GameObject row = new GameObject(name, typeof(RectTransform));
+        row.transform.SetParent(parent, false);
+        row.AddComponent<LayoutElement>().preferredHeight = 40f;
+        HorizontalLayoutGroup layout = row.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 8f;
+        layout.childForceExpandWidth = true;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+        var buttons = new Button[labels.Length];
+        for (int i = 0; i < labels.Length; i++)
+            buttons[i] = CreateButton(row.transform, labels[i]);
+        return buttons;
     }
 
     private static Button CreateButton(Transform parent, string label)
