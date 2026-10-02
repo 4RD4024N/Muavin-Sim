@@ -71,6 +71,20 @@ public class BusEngine : NetworkBehaviour
             Break(Random.value < 0.55f ? Fault.LowPower : Fault.Stalled);
     }
 
+    // Dev tools (P): straight to a fault, or fixed and freshly serviced.
+    public void ServerDevSetFault(Fault kind)
+    {
+        workUntil.Value = 0;
+        if (kind == Fault.None)
+        {
+            health = 1f;
+            healthPercent.Value = 100;
+            fault.Value = (byte)Fault.None;
+            return;
+        }
+        Break(kind);
+    }
+
     private void Break(Fault kind)
     {
         fault.Value = (byte)kind;

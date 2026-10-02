@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using UnityEngine;
 
 // The windscreen wipers: each arm swings up off its park position and back, about its pivot
@@ -54,4 +55,13 @@ public class BusWipers : MonoBehaviour
     }
 
     public bool Running => running;
+
+    public IEnumerable<Transform> Arms
+    {
+        get
+        {
+            foreach (Arm arm in arms)
+                yield return arm.arm;
+        }
+    }
 }

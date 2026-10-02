@@ -34,7 +34,7 @@ public class SatisfactionHud : MonoBehaviour
         rect.sizeDelta = new Vector2(700f, 160f);
 
         text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 28;
         text.supportRichText = true;
         text.raycastTarget = false;

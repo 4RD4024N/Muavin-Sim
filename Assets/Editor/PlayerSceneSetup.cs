@@ -96,8 +96,12 @@ public static class PlayerSceneSetup
         // The rest stop's market counter when there is a model for it.
         typeof(TripManager).GetField("marketModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(MarketStandModelPath));
+        // The terminals' and rest stops' diesel pump when there is a model for it.
+        typeof(TripManager).GetField("fuelStationModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>(FuelStationModelPath));
 
         SetupEnvironment();
+        SetupPostProcessing();
 
         // Traffic on the route around the bus (server-driven, a pre-placed NetworkObject).
         DestroyIfExists("Traffic");
@@ -175,6 +179,10 @@ public static class PlayerSceneSetup
         camObj.tag = "MainCamera";
         Camera cam = camObj.AddComponent<Camera>();
         cam.nearClipPlane = 0.05f; // close to the bus walls without seeing through them
+        // The scene volume's post-processing (bloom, grading, vignette) and smoothed edges.
+        var cameraData = UnityEngine.Rendering.Universal.CameraExtensions.GetUniversalAdditionalCameraData(cam);
+        cameraData.renderPostProcessing = true;
+        cameraData.antialiasing = UnityEngine.Rendering.Universal.AntialiasingMode.SubpixelMorphologicalAntiAliasing;
         camObj.AddComponent<AudioListener>();
         camObj.transform.SetParent(cameraRig.transform, false);
         camObj.transform.localPosition = new Vector3(0f, 2f, -6f);
@@ -423,7 +431,7 @@ public static class PlayerSceneSetup
     // of them on every trip with a fresh name and ticket; the rest stay hidden. Each reuses
     // BuildHumanoidVisual/HumanoidLimbAnimator for the same low-poly look as the player, and
     // NpcFollower walks them through the trip (server-authoritative).
-    private const int PassengerPoolSize = 12;
+    private const int PassengerPoolSize = 32; // a full coach: as many people as seats
     private static readonly Vector3 PassengerPoolPosition = new Vector3(-100f, 0f, -80f);
 
     private static void SetupNpcFollowers(Transform busBoardingPoint)
@@ -495,7 +503,7 @@ public static class PlayerSceneSetup
         rect.sizeDelta = new Vector2(400f, 40f);
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 24;
         text.alignment = TextAnchor.MiddleCenter;
         text.color = Color.white;
@@ -570,7 +578,7 @@ public static class PlayerSceneSetup
     private const string FrontDoorName = "Door_Front";
     // Luggage bays under the deck: the model's BayVolume_* boxes. C is left out - the middle
     // stairwell takes up its door side. Bay doors: the BayDoor_* parts.
-    private static readonly string[] LuggageBayNames = { "BayVolume_A", "BayVolume_B" };
+    private static readonly string[] LuggageBayNames = { "BayVolume_A", "BayVolume_B", "BayVolume_C" };
     private const string BayDoorPrefix = "BayDoor_";
     private const float BayCellSize = 0.14f;
     private const string SteeringWheelName = "Steering_Wheel";
@@ -738,7 +746,7 @@ public static class PlayerSceneSetup
         exitPointObj.transform.position = exitPosition;
 
         Vehicle vehicle = bus.AddComponent<Vehicle>();
-        SetPrompt(vehicle, "Press E to drive");
+        SetPrompt(vehicle, "E - Direksiyona geç");
         typeof(Vehicle).GetField("driverSeat", PrivateInstance)?.SetValue(vehicle, driverSeatObj.transform);
         typeof(Vehicle).GetField("exitPoint", PrivateInstance)?.SetValue(vehicle, exitPointObj.transform);
         typeof(Vehicle).GetField("steerableWheels", PrivateInstance)?.SetValue(vehicle, steerableWheels.ToArray());
@@ -1509,7 +1517,7 @@ public static class PlayerSceneSetup
             GameObject textObj = new GameObject("DepotLabel");
             textObj.transform.SetParent(depot.transform, false);
             textObj.transform.SetLocalPositionAndRotation(label.Value + new Vector3(0f, 0f, 0.005f), Quaternion.Euler(0f, 180f, 0f));
-            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            Font font = UiTheme.Font;
             TextMesh text = textObj.AddComponent<TextMesh>();
             text.font = font;
             text.text = "İKRAM DEPOSU";
@@ -1622,7 +1630,7 @@ public static class PlayerSceneSetup
         GameObject textObj = new GameObject("Display");
         textObj.transform.SetParent(unit.transform, false);
         textObj.transform.SetLocalPositionAndRotation(screen + new Vector3(0f, 0f, 0.002f), Quaternion.Euler(0f, 180f, 0f));
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
         text.fontSize = 60;
@@ -1760,7 +1768,7 @@ public static class PlayerSceneSetup
 
         Vector3[] dialCenters = { new Vector3(-0.13f, 0f, 0f), new Vector3(0.13f, 0f, 0f), new Vector3(0f, -0.035f, 0f) };
         float[] radii = { 0.085f, 0.085f, 0.042f };
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         var needles = new Transform[GaugeDials.Length];
         for (int i = 0; i < GaugeDials.Length; i++)
         {
@@ -1853,6 +1861,7 @@ public static class PlayerSceneSetup
     // sun, a procedural sky of its own and the cloud models when there are some.
     private const string SkyMaterialPath = "Assets/Materials/Environment/Sky.mat";
     public const string CloudsModelPath = "Assets/Models/environment/Clouds.glb";
+    public const string FuelStationModelPath = "Assets/Models/stops/FuelStation.glb";
 
     private static void SetupEnvironment()
     {
@@ -1860,9 +1869,12 @@ public static class PlayerSceneSetup
         GameObject environment = new GameObject("Environment");
         environment.AddComponent<NetworkObject>();
         WorldEnvironment world = environment.AddComponent<WorldEnvironment>();
+        environment.AddComponent<DevCommands>(); // the P menu's bus and road shortcuts
+        environment.AddComponent<StreetLights>(); // the route's lamps after dark
+        environment.AddComponent<AmbientSound>(); // crowds, announcements, birds
 
         Light sun = null;
-        foreach (Light light in Object.FindObjectsByType<Light>(FindObjectsInactive.Include, FindObjectsSortMode.None))
+        foreach (Light light in Object.FindObjectsByType<Light>(FindObjectsInactive.Include))
         {
             if (light.type == LightType.Directional)
             {
@@ -2034,6 +2046,331 @@ public static class PlayerSceneSetup
         return arms;
     }
 
+    // Signals, horn, road sounds, fuel, the cabin's night lights and the windscreen's rain. The
+    // model's Blinker_* lenses and cluster Lamp_* (or placeholder lenses at the corners), the
+    // glass's forward-facing triangles for the windscreen. The bus is unrotated here: front -X,
+    // door (right) side +Z.
+    private static readonly string[] LeftBlinkers = { "Blinker_FL", "Blinker_RL", "Blinker_SL" };
+    private static readonly string[] RightBlinkers = { "Blinker_FR", "Blinker_RR", "Blinker_SR" };
+
+    private static void SetupBusDrivingGear(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        if (bus.GetComponent<BusFuel>() == null)
+            bus.AddComponent<BusFuel>();
+        if (bus.GetComponent<BusRoadAudio>() == null)
+            bus.AddComponent<BusRoadAudio>();
+
+        // Turn signals: the model's, else small amber lenses at the four corners and the sides.
+        BusSignals signals = bus.GetComponent<BusSignals>() ?? bus.AddComponent<BusSignals>();
+        var left = new List<Renderer>();
+        var right = new List<Renderer>();
+        foreach (string name in LeftBlinkers)
+            AddRenderers(FindDeep(busTransform, name), left);
+        foreach (string name in RightBlinkers)
+            AddRenderers(FindDeep(busTransform, name), right);
+        string blinkerSource = "model";
+        if (left.Count == 0 || right.Count == 0)
+        {
+            blinkerSource = "placeholder";
+            left.Clear();
+            right.Clear();
+            Bounds hull = CombinedRendererBounds(bus, null);
+            Transform heads = FindDeep(busTransform, "Lights_Head");
+            Transform tails = FindDeep(busTransform, "Lights_Tail");
+            Bounds front = heads != null ? CombinedRendererBounds(heads.gameObject, null) : new Bounds(new Vector3(hull.min.x, hull.min.y + 0.8f, hull.center.z), new Vector3(0.1f, 0.6f, hull.size.z * 0.9f));
+            Bounds rear = tails != null ? CombinedRendererBounds(tails.gameObject, null) : new Bounds(new Vector3(hull.max.x, hull.min.y + 1.2f, hull.center.z), new Vector3(0.1f, 0.6f, hull.size.z * 0.9f));
+            Material amber = GetOrCreateLitMaterial("Bus_BlinkerPlaceholder", new Color(0.9f, 0.45f, 0.05f));
+            foreach (float side in new[] { -1f, 1f })
+            {
+                List<Renderer> set = side < 0f ? left : right;
+                set.Add(PlaceholderLens(busTransform, "Blinker_Front", new Vector3(front.min.x - 0.01f, front.max.y + 0.07f, side < 0f ? front.min.z + 0.1f : front.max.z - 0.1f), new Vector3(0.03f, 0.07f, 0.18f), amber));
+                set.Add(PlaceholderLens(busTransform, "Blinker_Rear", new Vector3(rear.max.x + 0.01f, rear.min.y + 0.3f, side < 0f ? rear.min.z + 0.06f : rear.max.z - 0.06f), new Vector3(0.03f, 0.16f, 0.1f), amber));
+                set.Add(PlaceholderLens(busTransform, "Blinker_Side", new Vector3(hull.min.x + 1.7f, front.center.y + 0.2f, side < 0f ? hull.min.z - 0.01f : hull.max.z + 0.01f), new Vector3(0.14f, 0.05f, 0.02f), amber));
+            }
+        }
+        var signalType = typeof(BusSignals);
+        signalType.GetField("leftLamps", PrivateInstance)?.SetValue(signals, left.ToArray());
+        signalType.GetField("rightLamps", PrivateInstance)?.SetValue(signals, right.ToArray());
+        foreach (var (field, node) in new[] { ("dashLeft", "Lamp_Turn_L"), ("dashRight", "Lamp_Turn_R"), ("dashRetarder", "Lamp_Retarder"),
+                                               ("dashHandbrake", "Lamp_Handbrake"), ("dashLowFuel", "Lamp_LowFuel") })
+        {
+            var lamps = new List<Renderer>();
+            AddRenderers(FindDeep(busTransform, node), lamps);
+            signalType.GetField(field, PrivateInstance)?.SetValue(signals, lamps.ToArray());
+        }
+        Transform headLamps = FindDeep(busTransform, "Lights_Head");
+        if (headLamps != null)
+        {
+            GameObject hornPoint = new GameObject("HornPoint");
+            hornPoint.transform.SetParent(busTransform, false);
+            hornPoint.transform.position = CombinedRendererBounds(headLamps.gameObject, null).center;
+            signalType.GetField("hornPoint", PrivateInstance)?.SetValue(signals, hornPoint.transform);
+        }
+        signalType.GetField("tickPoint", PrivateInstance)?.SetValue(signals, FindDeep(busTransform, "Point_DriverEye"));
+
+        // The cabin at night: real lights down the ceiling's middle, its light strips' glow.
+        BusExteriorLights lights = bus.GetComponent<BusExteriorLights>();
+        Transform ceiling = FindDeep(busTransform, "Int_Ceiling");
+        if (lights != null && ceiling != null)
+        {
+            Bounds roof = CombinedRendererBounds(ceiling.gameObject, null);
+            var cabin = new List<Light>();
+            for (int i = 0; i < 4; i++)
+            {
+                GameObject lamp = new GameObject($"CabinLight_{i}");
+                lamp.transform.SetParent(busTransform, false);
+                lamp.transform.position = new Vector3(Mathf.Lerp(roof.min.x + 1.2f, roof.max.x - 1.2f, i / 3f), roof.min.y - 0.25f, roof.center.z);
+                Light light = lamp.AddComponent<Light>();
+                light.type = LightType.Point;
+                light.range = 5f;
+                light.color = new Color(1f, 0.93f, 0.82f);
+                light.shadows = LightShadows.None;
+                light.enabled = false;
+                cabin.Add(light);
+            }
+            var lightType = typeof(BusExteriorLights);
+            lightType.GetField("cabinLights", PrivateInstance)?.SetValue(lights, cabin.ToArray());
+            lightType.GetField("ceilingRenderers", PrivateInstance)?.SetValue(lights, ceiling.GetComponentsInChildren<Renderer>(true));
+            Transform cluster = FindDeep(busTransform, "Gauge_Cluster") ?? FindDeep(busTransform, "GaugeCluster");
+            Transform eye = FindDeep(busTransform, "Point_DriverEye");
+            if (cluster != null && eye != null)
+            {
+                Vector3 clusterCenter = CombinedRendererBounds(cluster.gameObject, null).center;
+                GameObject glow = new GameObject("ClusterLight");
+                glow.transform.SetParent(busTransform, false);
+                glow.transform.position = clusterCenter + (eye.position - clusterCenter).normalized * 0.25f;
+                Light light = glow.AddComponent<Light>();
+                light.type = LightType.Point;
+                light.range = 0.9f;
+                light.color = new Color(1f, 0.85f, 0.6f);
+                light.shadows = LightShadows.None;
+                light.enabled = false;
+                lightType.GetField("clusterLight", PrivateInstance)?.SetValue(lights, light);
+            }
+        }
+
+        // The fuel gauge, when the cluster has one: half a tank straight up, E..F over 120 degrees.
+        DashboardGauges gauges = bus.GetComponent<DashboardGauges>();
+        Transform fuelNeedle = FindDeep(busTransform, "Gauge_Needle_Fuel");
+        Transform eyePoint = FindDeep(busTransform, "Point_DriverEye");
+        if (gauges != null && fuelNeedle != null && eyePoint != null)
+        {
+            var gauge = new DashboardGauges.Gauge { needle = fuelNeedle, axis = NeedleAxis(fuelNeedle, eyePoint.position), min = 0f, max = 1f, minAngle = -60f, maxAngle = 60f };
+            typeof(DashboardGauges).GetField("fuel", PrivateInstance)?.SetValue(gauges, gauge);
+        }
+
+        string windscreen = SetupWindscreen(bus);
+        Debug.Log($"[Driving gear] blinkers {blinkerSource} ({left.Count}+{right.Count}), fuel gauge {(fuelNeedle != null ? "model" : "HUD only")}, windscreen {windscreen}.");
+    }
+
+    private static void AddRenderers(Transform node, List<Renderer> into)
+    {
+        if (node != null)
+            into.AddRange(node.GetComponentsInChildren<Renderer>(true));
+    }
+
+    private static Renderer PlaceholderLens(Transform bus, string name, Vector3 position, Vector3 size, Material material)
+    {
+        GameObject lens = GameObject.CreatePrimitive(PrimitiveType.Cube);
+        Object.DestroyImmediate(lens.GetComponent<Collider>());
+        lens.name = name;
+        lens.transform.SetParent(bus, false);
+        lens.transform.position = position;
+        Vector3 lossy = bus.lossyScale;
+        lens.transform.localScale = new Vector3(size.x / lossy.x, size.y / lossy.y, size.z / lossy.z);
+        Renderer renderer = lens.GetComponent<Renderer>();
+        renderer.sharedMaterial = material;
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        return renderer;
+    }
+
+    // The windscreen as a plane in bus space: the glass's triangles facing forward, their middle,
+    // their outward normal and their extent across (bus-right) and up the glass.
+    private static string SetupWindscreen(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windows");
+        MeshFilter glass = glassNode != null ? glassNode.GetComponentInChildren<MeshFilter>() : null;
+        if (glass == null || glass.sharedMesh == null)
+            return "missing";
+        Vector3 forward = -busTransform.right;
+        Mesh mesh = glass.sharedMesh;
+        Vector3[] vertices = mesh.vertices;
+        int[] triangles = mesh.triangles;
+        var points = new List<Vector3>();
+        Vector3 normalSum = Vector3.zero;
+        for (int t = 0; t < triangles.Length; t += 3)
+        {
+            Vector3 a = glass.transform.TransformPoint(vertices[triangles[t]]);
+            Vector3 b = glass.transform.TransformPoint(vertices[triangles[t + 1]]);
+            Vector3 c = glass.transform.TransformPoint(vertices[triangles[t + 2]]);
+            Vector3 n = Vector3.Cross(b - a, c - a);
+            if (n.sqrMagnitude < 1e-10f)
+                continue;
+            n.Normalize();
+            if (Mathf.Abs(Vector3.Dot(n, forward)) < 0.75f)
+                continue;
+            Vector3 outward = Vector3.Dot(n, forward) > 0f ? n : -n;
+            // Only the frontmost glass (not some rear pane facing back).
+            if (busTransform.InverseTransformPoint(a).x > busTransform.InverseTransformPoint(CombinedRendererBounds(bus, null).center).x)
+                continue;
+            normalSum += outward;
+            points.Add(busTransform.InverseTransformPoint(a));
+            points.Add(busTransform.InverseTransformPoint(b));
+            points.Add(busTransform.InverseTransformPoint(c));
+        }
+        if (points.Count == 0)
+            return "no forward glass";
+
+        Vector3 normal = busTransform.InverseTransformDirection(normalSum.normalized);
+        Vector3 right = Vector3.ProjectOnPlane(Vector3.forward, normal).normalized;
+        Vector3 up = Vector3.Cross(normal, right);
+        Vector3 origin = Vector3.zero;
+        foreach (Vector3 p in points)
+            origin += p;
+        origin /= points.Count;
+        float uMin = float.MaxValue, uMax = float.MinValue, vMin = float.MaxValue, vMax = float.MinValue;
+        foreach (Vector3 p in points)
+        {
+            float u = Vector3.Dot(p - origin, right), v = Vector3.Dot(p - origin, up);
+            uMin = Mathf.Min(uMin, u); uMax = Mathf.Max(uMax, u);
+            vMin = Mathf.Min(vMin, v); vMax = Mathf.Max(vMax, v);
+        }
+        Vector3 center = origin + right * (uMin + uMax) * 0.5f + up * (vMin + vMax) * 0.5f;
+        Vector2 half = new Vector2((uMax - uMin) * 0.5f, (vMax - vMin) * 0.5f) * 0.96f;
+
+        WindscreenRain rain = bus.GetComponent<WindscreenRain>() ?? bus.AddComponent<WindscreenRain>();
+        var type = typeof(WindscreenRain);
+        type.GetField("center", PrivateInstance)?.SetValue(rain, center);
+        type.GetField("normal", PrivateInstance)?.SetValue(rain, normal);
+        type.GetField("right", PrivateInstance)?.SetValue(rain, right);
+        type.GetField("up", PrivateInstance)?.SetValue(rain, up);
+        type.GetField("halfSize", PrivateInstance)?.SetValue(rain, half);
+        return $"{half.x * 2f:0.00} x {half.y * 2f:0.00} m";
+    }
+
+    // The look: the scene volume's profile - bloom so lamps and headlights glow, ACES tone
+    // mapping, a touch of colour grading and a soft vignette (ambient occlusion is the
+    // renderer's SSAO feature).
+    private static void SetupPostProcessing()
+    {
+        var volume = Object.FindAnyObjectByType<UnityEngine.Rendering.Volume>();
+        UnityEngine.Rendering.VolumeProfile profile = volume != null ? volume.sharedProfile : null;
+        if (profile == null)
+        {
+            Debug.LogWarning("[Post] No global volume profile.");
+            return;
+        }
+        T Get<T>() where T : UnityEngine.Rendering.VolumeComponent
+        {
+            if (!profile.TryGet(out T component))
+            {
+                component = profile.Add<T>(true);
+                AssetDatabase.AddObjectToAsset(component, profile);
+            }
+            component.active = true;
+            return component;
+        }
+        var bloom = Get<UnityEngine.Rendering.Universal.Bloom>();
+        bloom.threshold.Override(0.95f);
+        bloom.intensity.Override(0.55f);
+        bloom.scatter.Override(0.65f);
+        var tone = Get<UnityEngine.Rendering.Universal.Tonemapping>();
+        tone.mode.Override(UnityEngine.Rendering.Universal.TonemappingMode.ACES);
+        var color = Get<UnityEngine.Rendering.Universal.ColorAdjustments>();
+        color.postExposure.Override(0.2f);
+        color.contrast.Override(10f);
+        color.saturation.Override(8f);
+        var vignette = Get<UnityEngine.Rendering.Universal.Vignette>();
+        vignette.intensity.Override(0.24f);
+        vignette.smoothness.Override(0.4f);
+        EditorUtility.SetDirty(profile);
+        AssetDatabase.SaveAssets();
+        Debug.Log("[Post] bloom, ACES, colour adjustments, vignette set.");
+    }
+
+    // The radio in the dashboard beside the tachograph (BusRadio, RadioUnit: E / R at the
+    // wheel), and the company's name on the bus (BusLivery): along both sides on the lower
+    // band of the windows, and across the back. The bus is unrotated here: front -X, door +Z.
+    private static void SetupBusRadioAndLivery(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        Vector3 lossy = busTransform.lossyScale;
+        Vector3 unscale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        BusRadio radio = bus.GetComponent<BusRadio>() ?? bus.AddComponent<BusRadio>();
+        Transform tachograph = FindDeep(busTransform, "Tachograph");
+        if (tachograph != null)
+        {
+            GameObject unit = new GameObject("RadioUnit");
+            unit.transform.SetParent(busTransform, false);
+            unit.transform.SetPositionAndRotation(tachograph.position + busTransform.forward * 0.26f, tachograph.rotation);
+            unit.transform.localScale = unscale;
+            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(box.GetComponent<Collider>());
+            box.name = "Body";
+            box.transform.SetParent(unit.transform, false);
+            box.transform.localPosition = new Vector3(0f, 0.03f, 0f);
+            box.transform.localScale = new Vector3(0.19f, 0.06f, 0.12f);
+            box.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Radio_Body", new Color(0.05f, 0.05f, 0.06f));
+            GameObject textObj = new GameObject("Display");
+            textObj.transform.SetParent(unit.transform, false);
+            textObj.transform.SetLocalPositionAndRotation(new Vector3(0f, 0.035f, 0.062f), Quaternion.Euler(0f, 180f, 0f));
+            TextMesh text = textObj.AddComponent<TextMesh>();
+            text.font = UiTheme.Font;
+            text.fontSize = 60;
+            text.characterSize = 0.0011f;
+            text.anchor = TextAnchor.MiddleCenter;
+            text.color = new Color(0.45f, 0.8f, 1f);
+            textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Font.material;
+            BoxCollider aim = unit.AddComponent<BoxCollider>();
+            aim.isTrigger = true;
+            aim.center = new Vector3(0f, 0.04f, 0f);
+            aim.size = new Vector3(0.26f, 0.12f, 0.2f);
+            RadioUnit radioUnit = unit.AddComponent<RadioUnit>();
+            SetPrompt(radioUnit, "E - Radyo: kanal değiştir");
+            typeof(BusRadio).GetField("speakerPoint", PrivateInstance)?.SetValue(radio, unit.transform);
+            typeof(BusRadio).GetField("display", PrivateInstance)?.SetValue(radio, text);
+        }
+
+        BusLivery livery = bus.GetComponent<BusLivery>() ?? bus.AddComponent<BusLivery>();
+        Bounds hull = CombinedRendererBounds(bus, null);
+        Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windows");
+        float windowBottom = glassNode != null ? CombinedRendererBounds(glassNode.gameObject, null).min.y : hull.min.y + 1.6f;
+        var letters = new List<TextMesh>();
+        // Sides: just above the window line's bottom edge, the middle of the bus; read from
+        // outside (a TextMesh reads from its -Z side).
+        foreach (float side in new[] { -1f, 1f })
+        {
+            Vector3 at = new Vector3(hull.center.x + 0.8f, windowBottom + 0.22f, side < 0f ? hull.min.z - 0.015f : hull.max.z + 0.015f);
+            letters.Add(LiveryText(busTransform, at, Quaternion.LookRotation(new Vector3(0f, 0f, -side)), 0.024f, unscale));
+        }
+        Vector3 back = new Vector3(hull.max.x + 0.015f, windowBottom + 0.05f, hull.center.z);
+        letters.Add(LiveryText(busTransform, back, Quaternion.LookRotation(Vector3.left), 0.016f, unscale));
+        typeof(BusLivery).GetField("letters", PrivateInstance)?.SetValue(livery, letters.ToArray());
+        Debug.Log($"[Livery] radio {(tachograph != null ? "beside the tachograph" : "missing")}, {letters.Count} company signs.");
+    }
+
+    private static TextMesh LiveryText(Transform bus, Vector3 position, Quaternion rotation, float size, Vector3 unscale)
+    {
+        GameObject textObj = new GameObject("CompanyName");
+        textObj.transform.SetParent(bus, false);
+        textObj.transform.SetPositionAndRotation(position, rotation);
+        textObj.transform.localScale = unscale;
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = UiTheme.Font;
+        text.fontSize = 100;
+        text.fontStyle = FontStyle.Bold;
+        text.characterSize = size;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.color = new Color(0.95f, 0.96f, 0.98f);
+        text.text = "ANADOLU TURİZM";
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Font.material;
+        return text;
+    }
+
     private static Transform FindDeep(Transform root, string name)
     {
         if (root.name == name)
@@ -2202,6 +2539,8 @@ public static class PlayerSceneSetup
         SetupTachograph(bus, steeringWheel);
         SetupGauges(bus, steeringWheel);
         SetupBusWeatherGear(bus);
+        SetupBusDrivingGear(bus);
+        SetupBusRadioAndLivery(bus);
         SetupRefreshmentDepot(bus);
 
         Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
@@ -2576,9 +2915,14 @@ public static class PlayerSceneSetup
             if (!Mathf.Approximately(innerZ, outerZ))
                 stairwells.Add(Rect.MinMaxRect(door.min.x, Mathf.Min(innerZ, outerZ), door.max.x, Mathf.Max(innerZ, outerZ)));
         }
+        // Under the luggage bays' floors, not through them: a plate above a bay's floor hid low
+        // bags (a small one is 14 cm) and blocked aiming at them to take them out.
+        float plateTop = wallBottom + 0.1f;
+        foreach (Bounds bay in bays)
+            plateTop = Mathf.Min(plateTop, bay.min.y);
         Rect footprint = Rect.MinMaxRect(hull.min.x, hull.min.z, hull.max.x, hull.max.z);
         foreach (Rect piece in SubtractRects(footprint, stairwells))
-            AddWorldBox(parent, "BottomPlate", new Vector3(piece.xMin, wallBottom, piece.yMin), new Vector3(piece.xMax, wallBottom + 0.1f, piece.yMax));
+            AddWorldBox(parent, "BottomPlate", new Vector3(piece.xMin, plateTop - 0.1f, piece.yMin), new Vector3(piece.xMax, plateTop, piece.yMax));
 
         foreach (Bounds block in seatBlocks)
             AddWorldBox(parent, "Seats", block.min, block.max);
@@ -3322,74 +3666,136 @@ public static class PlayerSceneSetup
         GameObject canvasObj = new GameObject("SettingsCanvas");
         Canvas canvas = canvasObj.AddComponent<Canvas>();
         canvas.renderMode = RenderMode.ScreenSpaceOverlay;
-        // Gameplay overlays (Settings/SkillTree) must render above the lobby screen
-        // (MultiplayerCanvas, sortingOrder 0) - otherwise, with every overlay canvas tied
-        // at the default sortingOrder, stacking falls back to creation order and whichever
-        // canvas was built last (MultiplayerCanvas) draws on top, hiding these even once
-        // their panel is toggled active.
+        // Over the title screen (MainMenu, 5) and the lobby (0), under the HUDs' notices.
         canvas.sortingOrder = 10;
-        canvasObj.AddComponent<CanvasScaler>();
+        CanvasScaler settingsScaler = canvasObj.AddComponent<CanvasScaler>();
+        settingsScaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+        settingsScaler.referenceResolution = new Vector2(1600f, 900f);
+        settingsScaler.matchWidthOrHeight = 1f;
         canvasObj.AddComponent<GraphicRaycaster>();
 
-        GameObject backdrop = new GameObject("Backdrop", typeof(RectTransform), typeof(Image));
-        backdrop.transform.SetParent(canvasObj.transform, false);
-        RectTransform backdropRect = backdrop.GetComponent<RectTransform>();
-        backdropRect.anchorMin = Vector2.zero;
-        backdropRect.anchorMax = Vector2.one;
-        backdropRect.sizeDelta = Vector2.zero;
-        backdrop.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0.75f);
+        // ESC: the settings.
+        GameObject settingsRoot = CreateMenuBackdrop(canvasObj.transform, "SettingsBackdrop");
+        Transform settings = CreateMenuCard(settingsRoot.transform, "SettingsCard", new Vector2(560f, 820f));
+        CreateLabel(settings, "Ayarlar", 30, FontStyle.Bold);
+        Text sensitivityLabel = CreateLabel(settings, "Fare hassasiyeti", 16, FontStyle.Normal);
+        Slider sensitivitySlider = CreateSlider(settings, "SensitivitySlider", 0.5f, 10f, 3f);
+        Text volumeLabel = CreateLabel(settings, "Ana ses", 16, FontStyle.Normal);
+        Slider volumeSlider = CreateSlider(settings, "VolumeSlider", 0f, 1f, 1f);
+        Text musicLabel = CreateLabel(settings, "Müzik ve radyo", 16, FontStyle.Normal);
+        Slider musicSlider = CreateSlider(settings, "MusicSlider", 0f, 1f, 0.6f);
+        Text effectsLabel = CreateLabel(settings, "Arayüz efektleri", 16, FontStyle.Normal);
+        Slider effectsSlider = CreateSlider(settings, "EffectsSlider", 0f, 1f, 0.8f);
+        Text fovLabel = CreateLabel(settings, "Görüş açısı (FPS)", 16, FontStyle.Normal);
+        Slider fovSlider = CreateSlider(settings, "FovSlider", 50f, 100f, 60f);
+        Text distanceLabel = CreateLabel(settings, "Kamera uzaklığı (TPS)", 16, FontStyle.Normal);
+        Slider distanceSlider = CreateSlider(settings, "DistanceSlider", 0.6f, 2f, 1f);
+        CreateMenuSpacer(settings, 10f);
+        Button resumeButton = CreateButton(settings, "Devam");
+        Button controlsButton = CreateButton(settings, "Kontroller");
+        Button mainMenuButton = CreateButton(settings, "Ana menü");
+        Button quitButton = CreateButton(settings, "Oyundan çık");
 
-        GameObject panel = new GameObject("Panel", typeof(RectTransform), typeof(Image));
-        panel.transform.SetParent(backdrop.transform, false);
-        RectTransform panelRect = panel.GetComponent<RectTransform>();
-        panelRect.anchorMin = new Vector2(0.5f, 0.5f);
-        panelRect.anchorMax = new Vector2(0.5f, 0.5f);
-        panelRect.sizeDelta = new Vector2(460f, 700f);
-        panel.GetComponent<Image>().color = new Color(0.12f, 0.12f, 0.14f, 0.95f);
-
-        VerticalLayoutGroup layout = panel.AddComponent<VerticalLayoutGroup>();
-        layout.padding = new RectOffset(20, 20, 20, 20);
-        layout.spacing = 10f;
-        layout.childAlignment = TextAnchor.UpperCenter;
-        layout.childForceExpandHeight = false;
-        layout.childForceExpandWidth = true;
-        layout.childControlHeight = false;
-        layout.childControlWidth = true;
-
-        CreateLabel(panel.transform, "Settings", 28, FontStyle.Bold);
-        Text sensitivityLabel = CreateLabel(panel.transform, "Mouse Sensitivity", 16, FontStyle.Normal);
-        Slider sensitivitySlider = CreateSlider(panel.transform, "SensitivitySlider", 0.5f, 10f, 3f);
-        Text volumeLabel = CreateLabel(panel.transform, "Volume", 16, FontStyle.Normal);
-        Slider volumeSlider = CreateSlider(panel.transform, "VolumeSlider", 0f, 1f, 1f);
-
-        CreateLabel(panel.transform, "Dev Tools", 20, FontStyle.Bold);
-        Text fpsText = CreateLabel(panel.transform, "FPS: --", 16, FontStyle.Normal);
-        Text positionText = CreateLabel(panel.transform, "Position: (-, -, -)", 16, FontStyle.Normal);
-        Button resetPositionButton = CreateButton(panel.transform, "Reset Position");
-
-        Text environmentText = CreateLabel(panel.transform, "Saat --:-- - Hava -", 16, FontStyle.Normal);
-        Button[] weatherButtons = CreateButtonRow(panel.transform, "WeatherRow", "Güneşli", "Bulutlu", "Yağmurlu");
-        Slider hourSlider = CreateSlider(panel.transform, "HourSlider", 0f, 24f, 9f);
-        Button[] speedButtons = CreateButtonRow(panel.transform, "TimeSpeedRow", "Zaman x1", "x10", "x60", "Durdur");
-        Button closeButton = CreateButton(panel.transform, "Close (P)");
+        // P: the developer tools.
+        GameObject devRoot = CreateMenuBackdrop(canvasObj.transform, "DevBackdrop");
+        Transform right = CreateMenuCard(devRoot.transform, "DevCard", new Vector2(640f, 860f));
+        CreateLabel(right, "Geliştirici araçları", 28, FontStyle.Bold);
+        Text fpsText = CreateLabel(right, "FPS: --", 16, FontStyle.Normal);
+        Text positionText = CreateLabel(right, "Konum: -", 16, FontStyle.Normal);
+        Button resetPositionButton = CreateButton(right, "Konumu sıfırla");
+        CreateLabel(right, "Dünya", 18, FontStyle.Bold);
+        Text environmentText = CreateLabel(right, "Saat --:-- - Hava -", 16, FontStyle.Normal);
+        Button[] weatherButtons = CreateButtonRow(right, "WeatherRow", "Güneşli", "Bulutlu", "Yağmurlu");
+        Slider hourSlider = CreateSlider(right, "HourSlider", 0f, 24f, 9f);
+        Button[] speedButtons = CreateButtonRow(right, "TimeSpeedRow", "Zaman x1", "x10", "x60", "Durdur");
+        CreateLabel(right, "Kariyer", 18, FontStyle.Bold);
+        Text careerText = CreateLabel(right, "Seviye - Kasa -", 16, FontStyle.Normal);
+        Button[] moneyButtons = CreateButtonRow(right, "MoneyRow", "+1.000 TL", "+10.000 TL", "-1.000 TL");
+        Button[] levelButtons = CreateButtonRow(right, "LevelRow", "Seviye +1", "Seviye -1", "Kariyeri sıfırla");
+        CreateLabel(right, "Otobüs ve yol", 18, FontStyle.Bold);
+        var commandButtons = new List<Button>(); // in DevCommands.Command order
+        commandButtons.AddRange(CreateButtonRow(right, "EngineRow", "Motoru onar", "Motoru boz"));
+        commandButtons.AddRange(CreateButtonRow(right, "TireRow", "Lastikleri yenile", "Lastik patlat"));
+        commandButtons.AddRange(CreateButtonRow(right, "StockRow", "İkramları doldur", "Başlangıca al"));
+        commandButtons.AddRange(CreateButtonRow(right, "RoadRow", "Takografı sıfırla", "Polis çevirmesi"));
+        commandButtons.AddRange(CreateButtonRow(right, "FuelRow", "Depoyu doldur", "Yakıtı bitir"));
+        Button devCloseButton = CreateButton(right, "Kapat (P)");
 
         canvasObj.SetActive(true);
 
         SettingsMenu menu = canvasObj.AddComponent<SettingsMenu>();
         var menuType = typeof(SettingsMenu);
-        menuType.GetField("panelRoot", PrivateInstance)?.SetValue(menu, backdrop);
-        menuType.GetField("sensitivitySlider", PrivateInstance)?.SetValue(menu, sensitivitySlider);
-        menuType.GetField("sensitivityValueText", PrivateInstance)?.SetValue(menu, sensitivityLabel);
-        menuType.GetField("volumeSlider", PrivateInstance)?.SetValue(menu, volumeSlider);
-        menuType.GetField("volumeValueText", PrivateInstance)?.SetValue(menu, volumeLabel);
-        menuType.GetField("fpsText", PrivateInstance)?.SetValue(menu, fpsText);
-        menuType.GetField("positionText", PrivateInstance)?.SetValue(menu, positionText);
-        menuType.GetField("resetPositionButton", PrivateInstance)?.SetValue(menu, resetPositionButton);
-        menuType.GetField("closeButton", PrivateInstance)?.SetValue(menu, closeButton);
-        menuType.GetField("environmentText", PrivateInstance)?.SetValue(menu, environmentText);
-        menuType.GetField("weatherButtons", PrivateInstance)?.SetValue(menu, weatherButtons);
-        menuType.GetField("hourSlider", PrivateInstance)?.SetValue(menu, hourSlider);
-        menuType.GetField("speedButtons", PrivateInstance)?.SetValue(menu, speedButtons);
+        void Set(string field, object value) => menuType.GetField(field, PrivateInstance)?.SetValue(menu, value);
+        Set("settingsRoot", settingsRoot);
+        Set("sensitivitySlider", sensitivitySlider);
+        Set("sensitivityValueText", sensitivityLabel);
+        Set("volumeSlider", volumeSlider);
+        Set("volumeValueText", volumeLabel);
+        Set("musicSlider", musicSlider);
+        Set("musicValueText", musicLabel);
+        Set("effectsSlider", effectsSlider);
+        Set("effectsValueText", effectsLabel);
+        Set("fovSlider", fovSlider);
+        Set("fovValueText", fovLabel);
+        Set("distanceSlider", distanceSlider);
+        Set("distanceValueText", distanceLabel);
+        Set("resumeButton", resumeButton);
+        Set("controlsButton", controlsButton);
+        Set("mainMenuButton", mainMenuButton);
+        Set("quitButton", quitButton);
+        Set("devRoot", devRoot);
+        Set("fpsText", fpsText);
+        Set("positionText", positionText);
+        Set("resetPositionButton", resetPositionButton);
+        Set("devCloseButton", devCloseButton);
+        Set("environmentText", environmentText);
+        Set("weatherButtons", weatherButtons);
+        Set("hourSlider", hourSlider);
+        Set("speedButtons", speedButtons);
+        Set("careerText", careerText);
+        Set("moneyButtons", moneyButtons);
+        Set("levelButtons", levelButtons);
+        Set("commandButtons", commandButtons.ToArray());
+    }
+
+    // A full-screen dimmer holding a menu card.
+    private static GameObject CreateMenuBackdrop(Transform canvas, string name)
+    {
+        GameObject backdrop = new GameObject(name, typeof(RectTransform), typeof(Image));
+        backdrop.transform.SetParent(canvas, false);
+        RectTransform rect = backdrop.GetComponent<RectTransform>();
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.sizeDelta = Vector2.zero;
+        backdrop.GetComponent<Image>().color = new Color(0.01f, 0.02f, 0.04f, 0.62f);
+        return backdrop;
+    }
+
+    // A rounded card in the middle, its rows stacked at their own heights.
+    private static Transform CreateMenuCard(Transform backdrop, string name, Vector2 size)
+    {
+        GameObject card = new GameObject(name, typeof(RectTransform), typeof(Image));
+        card.transform.SetParent(backdrop, false);
+        RectTransform rect = card.GetComponent<RectTransform>();
+        rect.anchorMin = rect.anchorMax = new Vector2(0.5f, 0.5f);
+        rect.sizeDelta = size;
+        UiTheme.ApplyPanelStyle(card.GetComponent<Image>(), new Color(0.07f, 0.08f, 0.11f, 0.96f));
+        VerticalLayoutGroup layout = card.AddComponent<VerticalLayoutGroup>();
+        layout.padding = new RectOffset(32, 32, 26, 26);
+        layout.spacing = 8f;
+        layout.childAlignment = TextAnchor.UpperCenter;
+        layout.childForceExpandHeight = false;
+        layout.childForceExpandWidth = true;
+        layout.childControlHeight = true; // each row at its LayoutElement height
+        layout.childControlWidth = true;
+        return card.transform;
+    }
+
+    private static void CreateMenuSpacer(Transform parent, float height)
+    {
+        GameObject spacer = new GameObject("Spacer", typeof(RectTransform));
+        spacer.transform.SetParent(parent, false);
+        spacer.AddComponent<LayoutElement>().preferredHeight = height;
     }
 
     // Ticket overlay: opened by PassengerTicketHolder.Interact() (E on an NPC), not a
@@ -3450,7 +3856,7 @@ public static class PlayerSceneSetup
         LayoutElement bodyLayout = bodyObj.AddComponent<LayoutElement>();
         bodyLayout.preferredHeight = 280f;
         Text bodyText = bodyObj.AddComponent<Text>();
-        bodyText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        bodyText.font = UiTheme.Font;
         bodyText.fontSize = 18;
         bodyText.alignment = TextAnchor.UpperLeft;
         bodyText.color = UiTheme.TextPrimary;
@@ -3642,7 +4048,7 @@ public static class PlayerSceneSetup
         browseLayout.childControlHeight = false;
         browseLayout.childControlWidth = true;
 
-        CreateLabel(browsePanel.transform, "Multiplayer", 28, FontStyle.Bold);
+        CreateLabel(browsePanel.transform, "Çok oyunculu", 28, FontStyle.Bold);
         Text statusText = CreateLabel(browsePanel.transform, string.Empty, 14, FontStyle.Italic);
 
         GameObject scrollViewObj = new GameObject("RoomScrollView", typeof(RectTransform), typeof(Image), typeof(ScrollRect));
@@ -3695,7 +4101,7 @@ public static class PlayerSceneSetup
         browseButtonLayout.childForceExpandWidth = true;
         browseButtonLayout.childControlWidth = true;
 
-        Button createRoomButton = CreateButton(browseButtonRow.transform, "Create Room");
+        Button createRoomButton = CreateButton(browseButtonRow.transform, "Oda kur");
 
         GameObject createPanel = new GameObject("CreatePanel", typeof(RectTransform), typeof(Image));
         createPanel.transform.SetParent(backdrop.transform, false);
@@ -3714,15 +4120,15 @@ public static class PlayerSceneSetup
         createLayout.childControlHeight = false;
         createLayout.childControlWidth = true;
 
-        CreateLabel(createPanel.transform, "Create Room", 24, FontStyle.Bold);
-        CreateLabel(createPanel.transform, "Room Name", 14, FontStyle.Normal);
-        InputField roomNameInput = CreateInputField(createPanel.transform, "Player's Room", false);
-        Toggle passwordToggle = CreateToggle(createPanel.transform, "Password Protected");
-        CreateLabel(createPanel.transform, "Password", 14, FontStyle.Normal);
-        InputField roomPasswordInput = CreateInputField(createPanel.transform, "Password", true);
+        CreateLabel(createPanel.transform, "Oda kur", 24, FontStyle.Bold);
+        CreateLabel(createPanel.transform, "Oda adı", 14, FontStyle.Normal);
+        InputField roomNameInput = CreateInputField(createPanel.transform, "Muavin odası", false);
+        Toggle passwordToggle = CreateToggle(createPanel.transform, "Şifreli oda");
+        CreateLabel(createPanel.transform, "Şifre", 14, FontStyle.Normal);
+        InputField roomPasswordInput = CreateInputField(createPanel.transform, "Şifre", true);
         roomPasswordInput.interactable = false;
-        Button startHostingButton = CreateButton(createPanel.transform, "Start Hosting");
-        Button backFromCreateButton = CreateButton(createPanel.transform, "Back");
+        Button startHostingButton = CreateButton(createPanel.transform, "Odayı aç");
+        Button backFromCreateButton = CreateButton(createPanel.transform, "Geri");
 
         GameObject passwordPromptPanel = new GameObject("PasswordPromptPanel", typeof(RectTransform), typeof(Image));
         passwordPromptPanel.transform.SetParent(backdrop.transform, false);
@@ -3741,10 +4147,10 @@ public static class PlayerSceneSetup
         promptLayout.childControlHeight = false;
         promptLayout.childControlWidth = true;
 
-        CreateLabel(passwordPromptPanel.transform, "Enter Password", 22, FontStyle.Bold);
-        InputField joinPasswordInput = CreateInputField(passwordPromptPanel.transform, "Password", true);
-        Button confirmJoinPasswordButton = CreateButton(passwordPromptPanel.transform, "Join");
-        Button cancelJoinPasswordButton = CreateButton(passwordPromptPanel.transform, "Cancel");
+        CreateLabel(passwordPromptPanel.transform, "Şifreyi gir", 22, FontStyle.Bold);
+        InputField joinPasswordInput = CreateInputField(passwordPromptPanel.transform, "Şifre", true);
+        Button confirmJoinPasswordButton = CreateButton(passwordPromptPanel.transform, "Katıl");
+        Button cancelJoinPasswordButton = CreateButton(passwordPromptPanel.transform, "Vazgeç");
 
         canvasObj.SetActive(true);
 
@@ -3786,7 +4192,7 @@ public static class PlayerSceneSetup
         textRect.offsetMax = new Vector2(-8f, -4f);
 
         Text text = textArea.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 16;
         text.alignment = TextAnchor.MiddleLeft;
         text.color = UiTheme.TextPrimary;
@@ -3800,7 +4206,7 @@ public static class PlayerSceneSetup
         placeholderRect.offsetMax = new Vector2(-8f, -4f);
 
         Text placeholderText = placeholderObj.AddComponent<Text>();
-        placeholderText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        placeholderText.font = UiTheme.Font;
         placeholderText.fontSize = 16;
         placeholderText.fontStyle = FontStyle.Italic;
         placeholderText.alignment = TextAnchor.MiddleLeft;
@@ -3852,7 +4258,7 @@ public static class PlayerSceneSetup
         labelRect.offsetMax = Vector2.zero;
 
         Text labelText = labelObj.AddComponent<Text>();
-        labelText.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        labelText.font = UiTheme.Font;
         labelText.fontSize = 16;
         labelText.alignment = TextAnchor.MiddleLeft;
         labelText.color = UiTheme.TextPrimary;
@@ -3875,7 +4281,7 @@ public static class PlayerSceneSetup
         layoutElement.preferredHeight = fontSize + 12f;
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = fontSize;
         text.fontStyle = style;
         text.alignment = TextAnchor.MiddleCenter;
@@ -3983,7 +4389,7 @@ public static class PlayerSceneSetup
         textRect.sizeDelta = Vector2.zero;
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 16;
         text.fontStyle = FontStyle.Bold;
         text.alignment = TextAnchor.MiddleCenter;

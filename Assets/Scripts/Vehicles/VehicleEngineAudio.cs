@@ -9,6 +9,9 @@ using UnityEngine;
 // throttle blips at 16-21 s) moved to a steady 2.8 kHz with its wobble and 2nd harmonic kept.
 // Without them the engine and whistle are fully synthesized.
 //
+// A growl layer underneath (a low, uneven burble of the firings) and a diesel clatter layer
+// on top (the direct-injection knock), both their own loops firing in step with the engine's.
+//
 // The synthesized loop is a V8 four-stroke like the recording, "recorded" at recordedRpm:
 // firing pulses (a low thump plus a short diesel clatter), a heavy rumble at the crank and
 // firing orders, and exhaust noise pulsing with the firings. Every component repeats exactly
@@ -58,6 +61,24 @@ public class VehicleEngineAudio : MonoBehaviour
     // Muffled: a soft high cut, opening up a little with the throttle.
     [SerializeField] private Vector2 exhaustCutoffHz = new Vector2(380f, 700f);
 
+    [Header("Growl")]
+    // The big diesel's grumble: a low, uneven burble of every firing (the V8's lopsided beat,
+    // some cylinders pushing harder than others) under the engine, loudest at low revs and
+    // under load. Firing for firing with the engine loop; its own deep high cut.
+    [SerializeField] private float growlVolume = 0.45f;
+    [SerializeField] private Vector2 growlCutoffHz = new Vector2(260f, 480f);
+    [SerializeField] private Vector2 growlLoad = new Vector2(0.75f, 1.2f);
+
+    [Header("Diesel clatter")]
+    // The direct-injection diesel's knock: a sharp metallic tick on every firing (combustion
+    // knock ringing through the block) with the injector's faint click just before it. Its own
+    // source, so the engine's high cut doesn't swallow it; loudest at idle and low revs, where a
+    // real diesel rattles most, and drowned out higher up.
+    [SerializeField] private float clatterVolume = 0.15f;
+    [SerializeField] private Vector2 clatterRpmFade = new Vector2(900f, 1900f);
+    [SerializeField, Range(0f, 1f)] private float clatterHighRpmLevel = 0.35f;
+    [SerializeField] private float clatterCutoffHz = 7000f;
+
     [Header("Gear shift hiss")]
     // The short air hiss of the automated gearbox's pneumatic shifter on every gear change.
     [SerializeField] private float shiftHissVolume = 0.22f;
@@ -76,6 +97,9 @@ public class VehicleEngineAudio : MonoBehaviour
     private AudioSource turboSource;
     private AudioPulseModulator turboPulse;
     private AudioSource exhaustSource;
+    private AudioSource clatterSource;
+    private AudioSource growlSource;
+    private AudioLowPassFilter growlLowPass;
     private AudioLowPassFilter exhaustLowPass;
     private AudioSource shiftSource;
     private AudioClip shiftHiss;
@@ -120,6 +144,19 @@ public class VehicleEngineAudio : MonoBehaviour
         exhaustLowPass = exhaust.AddComponent<AudioLowPassFilter>();
         exhaustLowPass.lowpassResonanceQ = cutoffResonanceQ;
 
+        GameObject growl = new GameObject("EngineGrowlSound");
+        growl.transform.SetParent(transform, false);
+        growlSource = ProceduralAudio.AddLoopSource(growl, BuildGrowlLoop(), 6f, 150f);
+        growlLowPass = growl.AddComponent<AudioLowPassFilter>();
+        growlLowPass.lowpassResonanceQ = 1.1f; // a little body at the cutoff
+
+        GameObject clatter = new GameObject("DieselClatterSound");
+        clatter.transform.SetParent(transform, false);
+        clatterSource = ProceduralAudio.AddLoopSource(clatter, BuildClatterLoop(), 3f, 60f);
+        AudioLowPassFilter clatterLowPass = clatter.AddComponent<AudioLowPassFilter>();
+        clatterLowPass.cutoffFrequency = clatterCutoffHz;
+        clatterLowPass.lowpassResonanceQ = cutoffResonanceQ;
+
         GameObject shift = new GameObject("ShiftHissSound");
         shift.transform.SetParent(transform, false);
         shiftSource = ProceduralAudio.AddLoopSource(shift, null, 3f, 50f);
@@ -142,10 +179,12 @@ public class VehicleEngineAudio : MonoBehaviour
         // Fades out as the engine spins down below idle (start/stop).
         float running = Mathf.Clamp01(smoothedRpm / Mathf.Max(1f, vehicle.IdleRpm));
 
-        // Turbo speed follows rpm and load with lag (quicker to wind down than up).
+        // The turbo's whistle follows the drivetrain's boost (already lagging like a turbo),
+        // plus a little of the rpm (the shaft spins with exhaust flow even unloaded).
         float spoolTarget = running < 0.01f ? 0f
-            : Mathf.InverseLerp(900f, vehicle.RedlineRpm, smoothedRpm) * Mathf.Lerp(0.25f, 1f, smoothedLoad);
-        float spoolTime = spoolTarget > turboSpool ? turboSpoolUpSeconds : turboSpoolDownSeconds;
+            : Mathf.Clamp01(0.75f * vehicle.TurboBoostBar / Mathf.Max(0.1f, vehicle.MaxBoostBar)
+                            + 0.25f * Mathf.InverseLerp(900f, vehicle.RedlineRpm, smoothedRpm));
+        float spoolTime = spoolTarget > turboSpool ? turboSpoolUpSeconds * 0.3f : turboSpoolDownSeconds;
         turboSpool = Mathf.Lerp(turboSpool, spoolTarget, 1f - Mathf.Exp(-Time.deltaTime / Mathf.Max(0.01f, spoolTime)));
 
         int gear = vehicle.Gear;
@@ -167,6 +206,10 @@ public class VehicleEngineAudio : MonoBehaviour
                 turboSource.Stop();
             if (exhaustSource.isPlaying)
                 exhaustSource.Stop();
+            if (clatterSource.isPlaying)
+                clatterSource.Stop();
+            if (growlSource.isPlaying)
+                growlSource.Stop();
             if (recordedSource != null && recordedSource.isPlaying)
                 recordedSource.Stop();
             return;
@@ -176,6 +219,8 @@ public class VehicleEngineAudio : MonoBehaviour
             // Started together so the engine and exhaust firings stay in step.
             source.Play();
             exhaustSource.Play();
+            clatterSource.Play();
+            growlSource.Play();
             if (recordedSource != null)
                 recordedSource.Play();
         }
@@ -202,6 +247,15 @@ public class VehicleEngineAudio : MonoBehaviour
         exhaustSource.pitch = source.pitch;
         exhaustSource.volume = exhaustVolume * running * Mathf.Lerp(exhaustLoad.x, exhaustLoad.y, smoothedLoad);
         exhaustLowPass.cutoffFrequency = Mathf.Lerp(exhaustCutoffHz.x, exhaustCutoffHz.y, smoothedLoad);
+
+        growlSource.pitch = source.pitch;
+        float lowRevs = 1f - 0.35f * Mathf.InverseLerp(1300f, 2000f, smoothedRpm);
+        growlSource.volume = growlVolume * running * lowRevs * Mathf.Lerp(growlLoad.x, growlLoad.y, smoothedLoad);
+        growlLowPass.cutoffFrequency = Mathf.Lerp(growlCutoffHz.x, growlCutoffHz.y, smoothedLoad);
+
+        clatterSource.pitch = source.pitch;
+        float clatterRpm = Mathf.Lerp(1f, clatterHighRpmLevel, Mathf.InverseLerp(clatterRpmFade.x, clatterRpmFade.y, smoothedRpm));
+        clatterSource.volume = clatterVolume * running * clatterRpm * Mathf.Lerp(0.85f, 1.15f, smoothedLoad);
 
         turboSource.pitch = Mathf.Lerp(turboPitch.x, turboPitch.y, turboSpool);
         turboSource.volume = turboVolume * running * Mathf.Lerp(turboIdleLevel, 1f, turboSpool);
@@ -249,6 +303,102 @@ public class VehicleEngineAudio : MonoBehaviour
         ProceduralAudio.CircularHighPass(samples, 45f);
         ProceduralAudio.CircularHighPass(samples, 45f);
         return ProceduralAudio.ToClip("ExhaustLoop", samples, 0.9f);
+    }
+
+    // The growl loop at recordedRpm, firing for firing with the engine loop: each firing a
+    // deep push of low noise and a thump (~45-70 Hz at recordedRpm), strengths uneven from
+    // cylinder to cylinder with a lope every other pair - the grumble - over a steady rumble
+    // at the crank and half-firing orders.
+    private AudioClip BuildGrowlLoop()
+    {
+        int length = Mathf.RoundToInt(loopSeconds * SampleRate);
+        float[] samples = new float[length];
+        var random = new System.Random(2468);
+
+        float crankHz = recordedRpm / 60f;
+        float firingHz = crankHz * Cylinders / 2f;
+        int firings = Mathf.RoundToInt(firingHz * loopSeconds);
+        float firingInterval = (float)length / firings;
+        float[] low = ProceduralAudio.BandNoise(length, 35f, 320f, random);
+
+        int pulseLength = Mathf.RoundToInt(0.06f * SampleRate);
+        for (int f = 0; f < firings; f++)
+        {
+            float lope = (f / 2) % 2 == 0 ? 1.2f : 0.8f; // pairs of firings a bit heavier, then lighter
+            float strength = CylinderStrength[f % Cylinders] * lope * (0.75f + 0.5f * (float)random.NextDouble());
+            int start = Mathf.RoundToInt((f + 0.5f) * firingInterval);
+            float thumpHz = 45f + 25f * (float)random.NextDouble();
+            for (int i = 0; i < pulseLength; i++)
+            {
+                float t = (float)i / SampleRate;
+                float attack = Mathf.Clamp01(t / 0.004f);
+                int index = (start + i) % length;
+                samples[index] += strength * attack * (low[index] * 2.2f * Mathf.Exp(-t / 0.022f)
+                                                       + 0.7f * Mathf.Sin(2f * Mathf.PI * thumpHz * t) * Mathf.Exp(-t / 0.03f));
+            }
+        }
+
+        // The steady rumble under it: crank, 2nd and half-firing orders (whole loop multiples).
+        float[] orders = { 1f, 2f, 3f };
+        float[] gains = { 0.18f, 0.22f, 0.12f };
+        for (int o = 0; o < orders.Length; o++)
+        {
+            float hz = Mathf.Round(crankHz * orders[o] * loopSeconds) / loopSeconds;
+            float phase = (float)random.NextDouble() * Mathf.PI * 2f;
+            for (int i = 0; i < length; i++)
+                samples[i] += gains[o] * Mathf.Sin(2f * Mathf.PI * hz * i / SampleRate + phase);
+        }
+
+        ProceduralAudio.CircularHighPass(samples, 25f);
+        return ProceduralAudio.ToClip("EngineGrowlLoop", samples, 0.9f);
+    }
+
+    // The clatter loop at recordedRpm, firing for firing with the engine loop: per firing an
+    // injector click ~3 ms early (a tiny high tick) and the knock - a crack of bright noise and a
+    // few inharmonic block resonances ringing for a few milliseconds - varying a little from
+    // cylinder to cylinder like a real engine's uneven rattle.
+    private AudioClip BuildClatterLoop()
+    {
+        int length = Mathf.RoundToInt(loopSeconds * SampleRate);
+        float[] samples = new float[length];
+        var random = new System.Random(9012);
+
+        float firingHz = recordedRpm / 60f * Cylinders / 2f;
+        int firings = Mathf.RoundToInt(firingHz * loopSeconds);
+        float firingInterval = (float)length / firings;
+        float[] crack = ProceduralAudio.BandNoise(length, 1800f, 7500f, random);
+        float[] tick = ProceduralAudio.BandNoise(length, 5000f, 9000f, random);
+        float[] ring = { 2350f, 3720f, 5180f, 6600f };
+        float[] ringGain = { 0.5f, 0.35f, 0.25f, 0.12f };
+
+        int knockLength = Mathf.RoundToInt(0.014f * SampleRate);
+        int tickLength = Mathf.RoundToInt(0.0015f * SampleRate);
+        int tickLead = Mathf.RoundToInt(0.003f * SampleRate);
+        for (int f = 0; f < firings; f++)
+        {
+            float strength = CylinderStrength[f % Cylinders] * (0.75f + 0.5f * (float)random.NextDouble());
+            int start = Mathf.RoundToInt((f + 0.5f) * firingInterval);
+            float detune = 0.94f + 0.12f * (float)random.NextDouble();
+            for (int i = 0; i < knockLength; i++)
+            {
+                float t = (float)i / SampleRate;
+                float attack = Mathf.Clamp01(t / 0.0003f);
+                float value = crack[(start + i) % length] * Mathf.Exp(-t / 0.0012f) * 1.2f;
+                for (int r = 0; r < ring.Length; r++)
+                    value += ringGain[r] * Mathf.Sin(2f * Mathf.PI * ring[r] * detune * t) * Mathf.Exp(-t / (0.004f - r * 0.0006f));
+                samples[(start + i) % length] += strength * attack * value;
+            }
+            float tickStrength = 0.25f * (0.8f + 0.4f * (float)random.NextDouble());
+            int tickStart = (start - tickLead + length) % length;
+            for (int i = 0; i < tickLength; i++)
+            {
+                float t = (float)i / SampleRate;
+                samples[(tickStart + i) % length] += tickStrength * tick[(tickStart + i) % length] * Mathf.Exp(-t / 0.0004f);
+            }
+        }
+
+        ProceduralAudio.CircularHighPass(samples, 900f); // no low end: that's the engine's
+        return ProceduralAudio.ToClip("DieselClatterLoop", samples, 0.85f);
     }
 
     // A short burst of compressed air with a ~0.3 s tail, kept below the sharpest hiss.

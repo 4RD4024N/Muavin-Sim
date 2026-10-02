@@ -70,6 +70,7 @@ public class NpcFollower : MonoBehaviour
     {
         parkPosition = transform.position;
         controller = GetComponent<CharacterController>();
+        CharacterContacts.Register(controller);
         ticketHolder = GetComponent<PassengerTicketHolder>();
         passenger = GetComponent<Passenger>();
         if (boardingPoint != null)
@@ -182,6 +183,7 @@ public class NpcFollower : MonoBehaviour
 
     private void FixedUpdate()
     {
+        CharacterContacts.Keep(controller);
         NetworkManager networkManager = NetworkManager.Singleton;
         if (networkManager == null || !networkManager.IsServer)
             return;

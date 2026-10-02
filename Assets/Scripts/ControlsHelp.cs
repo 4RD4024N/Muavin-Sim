@@ -28,13 +28,24 @@ public class ControlsHelp : MonoBehaviour
         "W - gaz   S - fren, durunca geri   A / D - direksiyon\n" +
         "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
-        "Space - el freni   F - kapılar   Q - yol   E - direksiyondan kalk";
+        "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   B - dörtlü   K - korna\n" +
+        "Fare tekerleği - retarder kademesi (aşağı: artır)   J - retarder kapat\n" +
+        "Space - el freni   F - kapılar   V - kokpit / dış kamera   E - direksiyondan kalk\n" +
+        "Yakıt: otogarda ve molada pompaya E (otobüs yanındayken); yolda biterse L: yakıt yardımı";
 
     private const string Menus =
         "<b>Menüler</b>\n" +
         "P - ayarlar   T - yetenek ağacı   H - bu yardım";
 
     private GameObject card;
+    private static ControlsHelp instance;
+
+    // From the ESC menu's "Kontroller".
+    public static void Show()
+    {
+        if (instance != null)
+            instance.card.SetActive(true);
+    }
     private Text reminder;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -42,7 +53,7 @@ public class ControlsHelp : MonoBehaviour
     {
         GameObject root = new GameObject("ControlsHelp");
         DontDestroyOnLoad(root);
-        root.AddComponent<ControlsHelp>();
+        instance = root.AddComponent<ControlsHelp>();
     }
 
     private void Awake()
@@ -53,18 +64,18 @@ public class ControlsHelp : MonoBehaviour
         CanvasScaler scaler = gameObject.AddComponent<CanvasScaler>();
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920f, 1080f);
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
 
         card = new GameObject("Card", typeof(RectTransform), typeof(Image));
         card.transform.SetParent(transform, false);
         RectTransform cardRect = (RectTransform)card.transform;
         cardRect.anchorMin = cardRect.anchorMax = cardRect.pivot = new Vector2(0.5f, 0.5f);
-        cardRect.sizeDelta = new Vector2(1000f, 720f);
+        cardRect.sizeDelta = new Vector2(1000f, 820f);
         Image background = card.GetComponent<Image>();
         background.color = new Color(0.08f, 0.09f, 0.12f, 0.92f);
         background.raycastTarget = false;
 
-        Text body = CreateText(cardRect, font, 21, TextAnchor.UpperLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(940f, 670f));
+        Text body = CreateText(cardRect, font, 20, TextAnchor.UpperLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(940f, 780f));
         body.text = "<size=32><b>Kontroller</b></size>\n\n" + Loop + "\n\n" + OnFoot + "\n\n" + Driving + "\n\n" + Menus;
         card.SetActive(false);
 

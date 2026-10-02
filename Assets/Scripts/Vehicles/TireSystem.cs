@@ -135,6 +135,33 @@ public class TireSystem : NetworkBehaviour
         UpdateService(speed);
     }
 
+    // Dev tools (P): every tire new (and any service called off), or one burst at random.
+    public void ServerDevNewTires()
+    {
+        for (int i = 0; wearExact != null && i < wearExact.Length && i < 8; i++)
+        {
+            wearExact[i] = 0f;
+            wear[i] = 0;
+        }
+        flats.Value = 0;
+        service.Value = (byte)Service.None;
+        serviceUntil.Value = 0;
+    }
+
+    public void ServerDevBurst()
+    {
+        int wheels = wearExact != null ? Mathf.Min(8, wearExact.Length) : 0;
+        for (int tries = 0; tries < 16 && wheels > 0; tries++)
+        {
+            int wheel = Random.Range(0, wheels);
+            if (!IsFlat(wheel))
+            {
+                Burst(wheel);
+                return;
+            }
+        }
+    }
+
     private void Burst(int wheel)
     {
         flats.Value = (byte)(flats.Value | (1 << wheel));
@@ -276,7 +303,12 @@ public class TireSystem : NetworkBehaviour
         Keyboard keyboard = Keyboard.current;
         if (keyboard != null && keyboard.lKey.wasPressedThisFrame && LocalPlayerAboard())
         {
-            if (!AnyFlat)
+            BusFuel fuel = GetComponent<BusFuel>();
+            if (!AnyFlat && fuel != null && fuel.Empty)
+            {
+                // L is the fuel van's then (BusFuel).
+            }
+            else if (!AnyFlat)
                 TripHud.Toast($"Lastikler sağlam (en yıpranmış %{WorstWear * 100f:0}). Otogardaki lastikçide değiştirilebilir.");
             else if (CurrentService != Service.None)
                 TripHud.Toast(CurrentService == Service.Coming ? $"Lastikçi yolda: {ServiceSecondsLeft:0} sn." : "Lastikçi çalışıyor.");

@@ -20,7 +20,7 @@ public static class BaggageSceneSetup
     // Where the pool waits before the first trip hands bags out (on the ground, far from play;
     // BaggagePickup parks them out of sight once the network starts).
     private static readonly Vector3 PoolPosition = new Vector3(-100f, 0.3f, -100f);
-    private const int BagsPerSizeAndColor = 5;
+    private const int BagsPerSizeAndColor = 7; // 63 bags: enough for a full coach (~1.35 each)
 
     // The three size tiers, created or refreshed from the bag models.
     public static (BaggageItemData small, BaggageItemData cabin, BaggageItemData large) SetupBaggageData()

@@ -107,6 +107,15 @@ public class TripManager : NetworkBehaviour
     // it): past the platform's end ahead of the bus, back from the curb, front to the road.
     [SerializeField] private GameObject tireShopModel;
     [SerializeField] private Vector3 tireShopLocal = new Vector3(-13f, 0f, 5f);
+    // A diesel pump at the terminals and rest stops (Assets/Models/stops/FuelStation.glb, or a
+    // placeholder island): on the curb just behind the parked bus - within the departure
+    // radius, so it's reached without leaving - unless the stop model has a Point_FuelPump.
+    [SerializeField] private GameObject fuelStationModel;
+    [SerializeField] private Vector3 fuelStationLocal = new Vector3(15.5f, 0f, 1.6f); // stop +X is back along the road
+    // Turn signals at stops: right when pulling in, left when pulling out - or the passengers
+    // (and the report) notice.
+    [SerializeField] private float signalCheckDistance = 150f;
+    [SerializeField] private float unsignalledPenalty = 6f;
     // Without a road (Q): a stop ahead is this far right of the line the front door is on.
     [SerializeField] private float stopPullOver = 2.5f;
     // The stop's Point_BusDoor sits this far inside the road's right edge (the bus's side 0.2 m
@@ -117,8 +126,9 @@ public class TripManager : NetworkBehaviour
     [SerializeField] private float dockSideTolerance = 1.5f;
 
     [Header("Passengers")]
+    // Passengers per trip: 2 + the host's level, at least minPassengers - no cap but the bus's
+    // seats (and the scene's pool of people).
     [SerializeField] private int minPassengers = 3;
-    [SerializeField] private int maxPassengers = 12;
     // Chance of 0, 1, 2 or 3 bags.
     [SerializeField] private float[] bagCountWeights = { 0.15f, 0.45f, 0.3f, 0.1f };
 
@@ -230,6 +240,10 @@ public class TripManager : NetworkBehaviour
     private int tachoFines;
     private int supplyCosts;
     private int tireCosts;
+    private int fuelCosts;
+    private int unsignalled;
+    private bool signalledIn;
+    private bool signalledOut;
     private int repairCosts;
     private int bagsDelivered;
     private double arrivedAt;
@@ -246,6 +260,7 @@ public class TripManager : NetworkBehaviour
     private GameObject stopVisual;
     private GameObject marketStand;
     private GameObject tireShop;
+    private GameObject fuelStation;
     private GameObject radarVisual;
     private GameObject policeVisual;
     // Flashing light materials: which color property lights them, and its "on" color.
@@ -264,6 +279,7 @@ public class TripManager : NetworkBehaviour
         public readonly List<Vector3> waiting = new List<Vector3>();
         public readonly List<Vector3> stroll = new List<Vector3>(); // where people spend the break
         public Vector3? tireShop;
+        public Vector3? fuelPump;
     }
 
     private readonly StopLayout busStopLayout = new StopLayout();
@@ -351,6 +367,8 @@ public class TripManager : NetworkBehaviour
                 stroll[marker.name] = local;
             else if (marker.name == "Point_TireShop")
                 layout.tireShop = local;
+            else if (marker.name == "Point_FuelPump")
+                layout.fuelPump = local;
         }
         layout.waiting.AddRange(waiting.Values);
         layout.stroll.AddRange(stroll.Values);
@@ -453,6 +471,7 @@ public class TripManager : NetworkBehaviour
         switch (CurrentPhase)
         {
             case Phase.Boarding:
+                WatchPullOut(busPosition);
                 if (Flat(busPosition - departurePoint).magnitude > DepartDistance)
                     Depart(fromTerminal: true);
                 break;
@@ -468,6 +487,7 @@ public class TripManager : NetworkBehaviour
                 break;
 
             case Phase.RestStop:
+                WatchPullOut(busPosition);
                 if (Flat(busPosition - departurePoint).magnitude > DepartDistance)
                     Depart(fromTerminal: false);
                 break;
@@ -480,6 +500,13 @@ public class TripManager : NetworkBehaviour
     }
 
     private static Vector3 Flat(Vector3 v) => new Vector3(v.x, 0f, v.z);
+
+    // Pulling out of a stop: the left signal, at some point once it's rolling.
+    private void WatchPullOut(Vector3 busPosition)
+    {
+        if (bus.Speed > 0.5f && Signalling(Vehicle.Signal.Left))
+            signalledOut = true;
+    }
 
     private Vector3 BusForward => Flat(vehicle.transform.TransformDirection(Vector3.left)).normalized; // bus front is local -X
 
@@ -521,7 +548,7 @@ public class TripManager : NetworkBehaviour
         // Everything from the last trip goes back to the pools.
         foreach (BaggagePickup bag in BaggagePickup.All)
             bag.ServerPark();
-        NpcFollower[] pool = FindObjectsByType<NpcFollower>(FindObjectsSortMode.None);
+        NpcFollower[] pool = FindObjectsByType<NpcFollower>();
         foreach (NpcFollower follower in pool)
         {
             if (follower.IsActive)
@@ -542,6 +569,8 @@ public class TripManager : NetworkBehaviour
         tachoFines = 0;
         supplyCosts = 0;
         tireCosts = 0;
+        fuelCosts = 0;
+        unsignalled = 0;
         repairCosts = 0;
         ClearPolice();
         // The time between trips is the driver's daily rest.
@@ -576,7 +605,7 @@ public class TripManager : NetworkBehaviour
         Vector3 right = Vector3.Cross(Vector3.up, direction);
         Vector3 spot = center + right * (road.RoadWidth * 0.5f + 3f) + Vector3.up * 0.5f;
         int n = 0;
-        foreach (PlayerController player in FindObjectsByType<PlayerController>(FindObjectsSortMode.None))
+        foreach (PlayerController player in FindObjectsByType<PlayerController>())
         {
             if (Vector3.Distance(player.transform.position, spot) > 30f)
                 player.TeleportOwnerRpc(spot + direction * (n++ * 1.2f));
@@ -588,13 +617,14 @@ public class TripManager : NetworkBehaviour
     // (toward the curb).
     private void BeginBoarding()
     {
-        NpcFollower[] pool = FindObjectsByType<NpcFollower>(FindObjectsSortMode.None);
+        signalledOut = false;
+        NpcFollower[] pool = FindObjectsByType<NpcFollower>();
         Vector3 busPosition = vehicle.transform.position;
         Vector3 forward = BusForward;
         Vector3 side = bus.DoorSideWorld;
         PlaceStop(bus.FrontDoorWorld, forward, side, StopKind.Terminal);
         Physics.SyncTransforms(); // its platform is what they stand on
-        int count = Mathf.Min(pool.Length, Mathf.Clamp(2 + CareerProgress.Level, minPassengers, maxPassengers));
+        int count = Mathf.Min(pool.Length, Mathf.Max(minPassengers, 2 + CareerProgress.Level));
         Shuffle(pool);
 
         var seats = new List<int>();
@@ -737,6 +767,9 @@ public class TripManager : NetworkBehaviour
     // Leaving the terminal or the rest stop: whoever isn't on board stays behind.
     private void Depart(bool fromTerminal)
     {
+        if (!signalledOut)
+            Unsignalled("Duraktan sinyal vermeden çıktın (sol sinyal: Z). Yolcular rahatsız oldu.");
+        signalledOut = false;
         if (fromTerminal)
         {
             lateSeconds = Mathf.Max(0f, -SecondsLeft);
@@ -813,6 +846,10 @@ public class TripManager : NetworkBehaviour
         float sideways = (offset - stopForward * along).magnitude;
         distanceToStop.Value = along;
 
+        // Pulling in: the right signal, some time in the last stretch before it.
+        if (along > 0f && along < signalCheckDistance && bus.Speed > 1f && Signalling(Vehicle.Signal.Right))
+            signalledIn = true;
+
         // Drove past it: try again further on.
         if (along < -PassedStopDistance)
         {
@@ -854,6 +891,7 @@ public class TripManager : NetworkBehaviour
             Vector3 side = bus.DoorSideWorld;
             PlaceStop(bus.FrontDoorWorld + forward * stopShowsUpAhead + side * stopPullOver, forward, side, kind);
         }
+        signalledIn = false;
         Announce(kind == StopKind.RestStop
             ? $"Mola tesisi {stopShowsUpAhead:0} m ileride, sağda. Ön kapıyı durak işaretine hizala, kapıyı aç (F)."
             : $"{DestinationName} {stopShowsUpAhead:0} m ileride. Ön kapıyı durak işaretine hizala, kapıyı aç (F).");
@@ -861,6 +899,10 @@ public class TripManager : NetworkBehaviour
 
     private void Arrive(StopKind kind)
     {
+        if (!signalledIn)
+            Unsignalled("Durağa sinyal vermeden yanaştın (sağ sinyal: X). Yolcular rahatsız oldu.");
+        signalledIn = false;
+        signalledOut = false;
         Vector3 stop = stopPosition.Value;
         departurePoint = vehicle.transform.position;
         Vector3 awayFromBus = Flat(stop - departurePoint).normalized;
@@ -975,6 +1017,8 @@ public class TripManager : NetworkBehaviour
             tachoFines = tachoFines,
             supplyCosts = supplyCosts,
             tireCosts = tireCosts,
+            fuelCosts = fuelCosts,
+            unsignalled = unsignalled,
             repairCosts = repairCosts,
             bagsDelivered = bagsDelivered,
             bagBonus = Skills.Has(Skills.BaggageMaster) ? bagsDelivered * bagMasterBonusPerBag : 0,
@@ -996,7 +1040,7 @@ public class TripManager : NetworkBehaviour
         report.total = report.fares + report.tips + report.arrivalBonus + report.bagBonus
                        - report.latePenalty - report.leftBehindPenalty - report.missedStopPenalty
                        - report.speedingFines - report.tachoFines - report.lateArrivalPenalty - report.undeliveredPenalty
-                       - report.supplyCosts - report.tireCosts - report.repairCosts;
+                       - report.supplyCosts - report.tireCosts - report.repairCosts - report.fuelCosts;
         report.xp = CareerProgress.XpForTrip(report.total);
         ShowReportClientRpc(report);
     }
@@ -1081,6 +1125,27 @@ public class TripManager : NetworkBehaviour
     // otherwise on the next leg). Stopping by the officer gets the fines written (the police
     // read the tachograph at every check); driving past doubles them, plus a fine for not
     // stopping.
+    // Dev tools (P): the bus back at the start terminal with the crew (the trip carries on as it
+    // was), or a police checkpoint set up ahead of it now.
+    public void ServerDevBusToStart()
+    {
+        RoadGenerator road = RoadGenerator.Instance;
+        if (!IsServer || road == null || vehicle == null || bus == null)
+            return;
+        float doorOffset = Vector3.Dot(bus.FrontDoorWorld - vehicle.transform.position, bus.DoorSideWorld);
+        road.ServerResetUnderBus(road.RoadWidth * 0.5f - curbGap - doorOffset, toStart: true);
+        BringCrewToStart(road);
+    }
+
+    public void ServerDevPoliceAhead()
+    {
+        if (!IsServer || vehicle == null)
+            return;
+        if (PoliceAhead)
+            ClearPolice();
+        PlacePoliceAhead(vehicle.transform.position);
+    }
+
     private void UpdatePolice(Vector3 busPosition)
     {
         Tachograph tachograph = Tachograph.Instance;
@@ -1183,6 +1248,28 @@ public class TripManager : NetworkBehaviour
             repairCosts += Mathf.Max(0, cost);
     }
 
+    // Server: the tank filled at a pump - an expense on the report.
+    public void ServerAddFuelCost(int cost)
+    {
+        if (IsServer)
+            fuelCosts += Mathf.Max(0, cost);
+    }
+
+    // Server: pulled in or out without signalling - everyone aboard minds a little.
+    private void Unsignalled(string message)
+    {
+        unsignalled++;
+        foreach (NpcFollower follower in tripFollowers)
+        {
+            if (follower != null && follower.IsAboard)
+                follower.GetComponent<Passenger>()?.AddSatisfaction(-unsignalledPenalty);
+        }
+        Announce(message);
+    }
+
+    private bool Signalling(Vehicle.Signal side) =>
+        vehicle.CurrentSignal == side || vehicle.CurrentSignal == Vehicle.Signal.Hazard && side == Vehicle.Signal.Right;
+
     // Server: a tire changed (roadside service or a terminal's shop) - an expense on the report.
     public void ServerAddTireCost(int cost)
     {
@@ -1220,6 +1307,9 @@ public class TripManager : NetworkBehaviour
         if (tireShop != null)
             Destroy(tireShop);
         tireShop = null;
+        if (fuelStation != null)
+            Destroy(fuelStation);
+        fuelStation = null;
         if (CurrentStop == StopKind.None)
         {
             RouteBuildings.Instance?.ClearArea(null);
@@ -1229,6 +1319,7 @@ public class TripManager : NetworkBehaviour
             BuildMarketStand();
         else
             BuildTireShop(); // the terminals: where the trip starts and where it ends
+        BuildFuelStation();
 
         Color signColor = CurrentStop == StopKind.RestStop ? new Color(0.15f, 0.45f, 0.85f) : new Color(0.15f, 0.6f, 0.3f);
         GameObject model = ModelFor(CurrentStop);
@@ -1311,7 +1402,7 @@ public class TripManager : NetworkBehaviour
             GameObject textObj = new GameObject("MarketText");
             textObj.transform.SetParent(marketStand.transform, false);
             textObj.transform.localPosition = signText.Value + new Vector3(0f, 0f, -0.03f);
-            Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+            Font font = UiTheme.Font;
             TextMesh text = textObj.AddComponent<TextMesh>();
             text.font = font;
             text.text = "MARKET";
@@ -1319,7 +1410,7 @@ public class TripManager : NetworkBehaviour
             text.characterSize = 0.04f;
             text.anchor = TextAnchor.MiddleCenter;
             text.color = Color.white;
-            textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
         }
 
         // What's aimed at (and bumped into): the counter.
@@ -1399,13 +1490,73 @@ public class TripManager : NetworkBehaviour
             ?.SetValue(shop, "E - Lastikçi: yıpranmış lastikleri değiştir");
     }
 
+    // The stop's diesel pump: the model's or a placeholder island with two pumps and a sign, a
+    // trigger around it to aim at (FuelPump, E). Under this NetworkObject like the tire shop.
+    private void BuildFuelStation()
+    {
+        Vector3 local = LayoutFor(CurrentStop).fuelPump ?? fuelStationLocal;
+        Vector3 spot = StopPoint(local);
+        Vector3 ground = Ground(spot);
+        if (ground != spot && Mathf.Abs(ground.y - stopPosition.Value.y) < 3f)
+            spot = ground;
+        fuelStation = new GameObject("FuelStation");
+        fuelStation.transform.SetParent(transform, false);
+        fuelStation.transform.SetPositionAndRotation(spot, StopRotation);
+
+        if (fuelStationModel != null)
+        {
+            GameObject model = Instantiate(fuelStationModel, fuelStation.transform);
+            model.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+        }
+        else
+        {
+            AddPart(fuelStation.transform, PrimitiveType.Cube, new Vector3(0f, 0.1f, 0f), new Vector3(4.2f, 0.2f, 1.3f), new Color(0.75f, 0.74f, 0.7f));
+            foreach (float x in new[] { -1f, 1f })
+            {
+                AddPart(fuelStation.transform, PrimitiveType.Cube, new Vector3(x, 1.05f, 0f), new Vector3(0.7f, 1.7f, 0.5f), new Color(0.85f, 0.12f, 0.1f));
+                AddPart(fuelStation.transform, PrimitiveType.Cube, new Vector3(x, 1.45f, -0.26f), new Vector3(0.5f, 0.35f, 0.02f), new Color(0.05f, 0.05f, 0.06f));
+            }
+            AddPart(fuelStation.transform, PrimitiveType.Cube, new Vector3(0f, 2.5f, 0f), new Vector3(2.4f, 0.5f, 0.1f), new Color(0.95f, 0.95f, 0.92f));
+            GameObject textObj = new GameObject("PumpSign");
+            textObj.transform.SetParent(fuelStation.transform, false);
+            textObj.transform.localPosition = new Vector3(0f, 2.5f, -0.07f);
+            Font font = UiTheme.Font;
+            TextMesh text = textObj.AddComponent<TextMesh>();
+            text.font = font;
+            text.text = "MOTORİN";
+            text.fontSize = 60;
+            text.characterSize = 0.045f;
+            text.anchor = TextAnchor.MiddleCenter;
+            text.color = new Color(0.1f, 0.3f, 0.7f);
+            textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
+        }
+
+        BoxCollider reach = fuelStation.AddComponent<BoxCollider>();
+        reach.center = new Vector3(0f, 1.1f, 0f);
+        reach.size = new Vector3(4.4f, 2.4f, 1.8f);
+        reach.isTrigger = true;
+        FuelPump pump = fuelStation.AddComponent<FuelPump>();
+        typeof(Interactable).GetField("prompt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+            ?.SetValue(pump, "E - Yakıt al");
+    }
+
+    private static void AddPart(Transform parent, PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
+    {
+        GameObject part = GameObject.CreatePrimitive(shape);
+        Destroy(part.GetComponent<Collider>());
+        part.transform.SetParent(parent, false);
+        part.transform.localPosition = localPosition;
+        part.transform.localScale = scale;
+        part.GetComponent<Renderer>().material.color = color;
+    }
+
     // "LASTİKÇİ" in shop space (a TextMesh reads from its -Z side - the road's).
     private void AddShopSignText(Vector3 localPosition, Color color)
     {
         GameObject textObj = new GameObject("ShopText");
         textObj.transform.SetParent(tireShop.transform, false);
         textObj.transform.localPosition = localPosition;
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
         text.text = "LASTİKÇİ";
@@ -1413,7 +1564,7 @@ public class TripManager : NetworkBehaviour
         text.characterSize = 0.06f;
         text.anchor = TextAnchor.MiddleCenter;
         text.color = color;
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
     }
 
     private void AddShopPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
@@ -1487,7 +1638,7 @@ public class TripManager : NetworkBehaviour
         GameObject textObj = new GameObject("SignText");
         textObj.transform.SetParent(stopVisual.transform, false);
         textObj.transform.SetLocalPositionAndRotation(localPosition, localRotation);
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
         text.text = value;
@@ -1495,7 +1646,7 @@ public class TripManager : NetworkBehaviour
         text.characterSize = characterSize;
         text.anchor = TextAnchor.MiddleCenter;
         text.color = Color.white;
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
     }
 
     // A yellow bar on the road where the front door has to stop.
@@ -1570,7 +1721,7 @@ public class TripManager : NetworkBehaviour
         GameObject textObj = new GameObject("Limit");
         textObj.transform.SetParent(radarVisual.transform, false);
         textObj.transform.localPosition = new Vector3(0f, 3.3f, -0.14f);
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
         text.text = $"{speedLimitKmh:0}";
@@ -1578,7 +1729,7 @@ public class TripManager : NetworkBehaviour
         text.characterSize = 0.045f;
         text.anchor = TextAnchor.MiddleCenter;
         text.color = Color.black;
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
     }
 
     private void AddRadarPart(PrimitiveType shape, Vector3 localPosition, Quaternion localRotation, Vector3 scale, Color color)
@@ -1650,7 +1801,7 @@ public class TripManager : NetworkBehaviour
         GameObject textObj = new GameObject("SignText");
         textObj.transform.SetParent(policeVisual.transform, false);
         textObj.transform.SetLocalPositionAndRotation(policeSignTextLocal + new Vector3(0f, 0f, -0.1f), Quaternion.identity);
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = textObj.AddComponent<TextMesh>();
         text.font = font;
         text.text = "DİKKAT\nTRAFİK KONTROL";
@@ -1659,7 +1810,7 @@ public class TripManager : NetworkBehaviour
         text.anchor = TextAnchor.MiddleCenter;
         text.alignment = TextAlignment.Center;
         text.color = Color.black;
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
     }
 
     // A light that flashes: the model's glTF material lights up through emissiveFactor, the
@@ -1730,6 +1881,8 @@ public struct TripReport : INetworkSerializable
     public int supplyCosts;
     public int tireCosts;
     public int repairCosts;
+    public int fuelCosts;
+    public int unsignalled;
     public int arrivalBonus;
     public int lateArrivalMinutes;
     public int lateArrivalPenalty;
@@ -1761,6 +1914,8 @@ public struct TripReport : INetworkSerializable
         serializer.SerializeValue(ref tachoFines);
         serializer.SerializeValue(ref supplyCosts);
         serializer.SerializeValue(ref tireCosts);
+        serializer.SerializeValue(ref fuelCosts);
+        serializer.SerializeValue(ref unsignalled);
         serializer.SerializeValue(ref repairCosts);
         serializer.SerializeValue(ref arrivalBonus);
         serializer.SerializeValue(ref lateArrivalMinutes);

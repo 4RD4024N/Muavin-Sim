@@ -228,7 +228,7 @@ public class BusInterior : MonoBehaviour
     {
         if (seats == null)
             return;
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         seatLabels = new TextMesh[seats.Length];
         for (int i = 0; i < seats.Length; i++)
         {
@@ -244,7 +244,7 @@ public class BusInterior : MonoBehaviour
             text.characterSize = 0.02f / Mathf.Max(0.0001f, labelObj.transform.lossyScale.x);
             text.anchor = TextAnchor.MiddleCenter;
             text.color = new Color(1f, 0.9f, 0.4f);
-            labelObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+            labelObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
             seatLabels[i] = text;
         }
     }

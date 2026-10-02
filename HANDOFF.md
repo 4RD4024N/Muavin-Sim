@@ -519,3 +519,140 @@ Kullanıcının son isteği: "kalanları da yap".
 - `BusWipers`: yağmurda ve sürücü varken silecekler süpürür. Modelde `Wiper_L`/`Wiper_R` varsa onlar kullanılır; yoksa tek parça `Wipers` mesh'i ikiye bölünür (`Generated/BusWipers.asset`, pivot dış uçta).
 - Dev tools (P): hava butonları, saat slider'ı, zaman hızı. Sürüş HUD'unda saat ve hava görünür.
 - Modeller geldi ve batch probe ile doğrulandı: `Clouds.glb` (`Cloud_01..06`, model ölçeği 0,7–1,4×) ve `Bus_Big.glb`'de `Wiper_L`/`Wiper_R` (tek parça `Wipers` kaldırıldı, bölme yolu artık kullanılmıyor).
+
+## Turbo ve tork eğrisi
+- `VehicleDrivetrain` tork eğrisi OM470 benzeri bir motora göre şekillendirildi: 1100–1400 d/dk'da 1350 Nm plato; güç 1400–1800 arası ~205 kW'ta düz; 1900'den sonra governor düşüşü, 2050'de kesme. Değerler 8 t kütleye göre ölçeklendi (gerçek 2100 Nm / 13 t ile aynı tork/ton).
+- Turbo:
+  - `BoostBar`, devre bağlı tutulabilen basınca (`boostByRpm`, wastegate 2,5 bar) ve gaza doğru gecikmeyle ilerler. Dolma süresi 800 d/dk'da 1,6 sn, 1600 d/dk'dan sonra 0,45 sn. Yük kalkınca 0,8 sn'de boşalır, yani vites değişiminde yarısı kalır.
+  - Tork, havayla sınırlanır: `min(gaz × eğri, eğri × lerp(0,45, 1, basınç/gereken))`.
+  - `Vehicle.TurboBoostBar` senkronize edilir. Gösterge ve turbo sesi bunu kullanır.
+- Ölçüm (boş, tam gaz): 0–50 km/h ≈ 10 sn, 0–65 km/h ≈ 15 sn. Vites sonrası tork ~850–1080 Nm'den 1200 Nm'ye çıkar.
+- Bagaj ve motor kapağı sesi artık tıslama değil, mandal "klonk" sesi (`ProceduralAudio.Clunk`). Hava tıslaması yalnızca vites değişiminde ve yolcu kapılarında var.
+
+## Bagaj bölmeleri düzeltmesi
+- Modelde üç bölme var (`BayVolume_A/B/C`), kurulum yalnızca A ve B'yi okuyordu. Arka bölme (C) için ızgara ve duvar açıklığı oluşmuyordu, L3/R3 kapakları da bir bölmeye bağlanmıyordu. Artık üç bölme kuruluyor; kapak eşlemesi 0,1,2,0,1,2.
+- Gövde alt plakası (`BottomPlate`, tekerlek merkezi yüksekliğinde) bölme tabanlarının üstündeydi. Alçak bagajlar (küçük çanta 14 cm) plakanın içinde kalıyordu ve nişan ışını önce plakaya çarptığı için R ile çıkarılamıyordu. Plaka artık en alçak bölme tabanının altında.
+- Orta kapının merdiveni C bölmesinin kapı tarafına giriyor. `BaggageCompartment.BlockSolidCells`, otobüsün katı collider'larıyla çakışan hücreleri kalıcı olarak kapatıyor (C'de 246 hücre). Bu hücrelere bagaj konmuyor, üstlerine de istiflenmiyor. C'ye sol (L3) kapaktan erişiliyor.
+- Yerleştirme sırasında konsolda görülen hata batch testlerinde yeniden üretilemedi (yerleştirme, geri alma ve biniş akışında hata yok).
+
+## Dizel tıkırtısı
+- `VehicleEngineAudio`'ya ayrı bir "DieselClatterSound" katmanı eklendi. Motor sesiyle aynı döngü uzunluğunda ve aynı ateşleme zamanlarında çalışır; pitch'i motor sesiyle aynıdır, birlikte başlar.
+- Her ateşlemede iki ses var: önce enjektör tıkı (~3 ms önce, 5–9 kHz), sonra yanma vuruntusu (1,8–7,5 kHz çatırtı + 2,35/3,72/5,18/6,6 kHz metalik blok rezonansları). Silindirden silindire hafif farklı.
+- Kendi alçak geçiren filtresi 7 kHz; motorun 900–3200 Hz filtresi tıkırtıyı yutmasın diye ayrı.
+- Ses düzeyi `clatterVolume` 0,2. Rölantide tam; 900→1900 d/dk arasında %35'e iner; gazla biraz artar.
+
+## Geliştirici menüsü (P)
+- P menüsü iki sütunlu; ekranla ölçeklenir (referans 1600×900; sütunlar satır yüksekliklerini LayoutElement'ten alır).
+  - Sol sütun "Ayarlar": hassasiyet, ses, FPS, konum, konumu sıfırla, kapat.
+  - Sağ sütun "Geliştirici", üç bölüm:
+    - **Dünya:** hava, saat, zaman hızı.
+    - **Kariyer:** +1.000 / +10.000 / −1.000 TL, seviye +1/−1, kariyeri sıfırla.
+    - **Otobüs ve yol:** motoru onar/boz, lastikleri yenile/patlat, ikramları doldur, başlangıca al, takografı sıfırla, polis çevirmesi.
+- Kariyer her makinede yereldir (`CareerProgress.DevAddMoney/DevChangeLevel/DevReset`, PlayerPrefs). Seviye değişimi XP'yi o seviyenin başına ayarlar.
+- Otobüs ve yol komutları `DevCommands` ile sunucuda çalışır ("Environment" NetworkObject'inde, `RunServerRpc`); sonuç herkese toast olarak gösterilir. Yardımcı metotlar: `BusEngine.ServerDevSetFault`, `TireSystem.ServerDevNewTires/ServerDevBurst`, `TripManager.ServerDevBusToStart/ServerDevPoliceAhead`.
+- Dikkat: editörde Play, kullanıcının gerçek kariyer kaydını (PlayerPrefs) kullanır. Test ederken para/seviye butonları kaydı değiştirir.
+
+## Sürüş cilası: sesler, sinyal/korna, retarder, yakıt, gece, ön cam yağmuru
+- **Tuşlar (sürerken):** Z/X sol/sağ sinyal, B dörtlü, K korna (basılı), fare tekerleği retarder kademesi (aşağı: artır), J retarder kapat.
+  - Durumlar `Vehicle`'da owner-write NetworkVariable: `netSignal`, `netHorn`, `netRetarder`, `netHandbrake`.
+  - Sinyal, direksiyon o yöne >12° dönüp <3°'ye gelince kendiliğinden kapanır.
+- **BusSignals:**
+  - Lambalar `Blinker_FL/RL/SL` (sol) ve `Blinker_FR/RR/SR` (sağ); modelde yoksa köşelere geçici amber lensler konur.
+  - Gösterge lambaları `Lamp_Turn_L/R`, `Lamp_Retarder`, `Lamp_Handbrake`, `Lamp_LowFuel` (modelde varsa).
+  - Röle tık-tak sesi ve iki tonlu havalı korna.
+  - Sunucuda kornaya basılınca `TrafficManager.ServerHonk`: önündeki 60 m içindeki aynı şeritteki araç müsaitse şerit değiştirir ve hızlanır.
+- **Durak kuralı (TripManager):**
+  - Durağa yanaşırken son 150 m'de sağ sinyal (veya dörtlü), kalkarken sol sinyal beklenir.
+  - Verilmezse yolcular −6 memnuniyet alır, duyuru yapılır, rapora "Sinyalsiz durak manevrası" yazılır.
+- **Retarder (Vehicle):**
+  - 5 kademe; şanzıman üzerinden en fazla 11 kN, güç sınırı 220 kW, 20 km/h altında söner. Gaz basılıyken devre dışı, sabitleyiciyi kapatır.
+  - Ölçüm (45 km/h, 1,5 sn): serbest −1,5 km/h, kademe 5 −8,2 km/h.
+- **BusRoadAudio:** lastik uğultusu, ıslak yol sıçrama sesi (`WorldEnvironment.Wetness`), rüzgâr (hızın karesiyle), retarder uğultusu. Hava freni sertçe tutulup bırakılınca "pşşt"; el freni çekilince ve indirilince hava boşaltma sesi. Dinleyici kabindeyse yol sesleri boğuk ve kısık.
+- **BusFuel:**
+  - Depo 220 L, %55 ile başlar.
+  - Tüketim motor gücünden: özgül tüketim 195 g/kWh × düşük yük ve yüksek/çok düşük devir cezaları, + rölanti, × 1,5 oyun ölçeği (90 km/h sabitte ~27 L/100 km).
+  - Tüketimi owner hesaplar ve yazar. Doldurmayı sunucu yapar (`FillServerRpc`): pompaya 18 m içinde ve durmuşken 8 sn, 12 TL/L, rapora "Yakıt".
+  - Depo biterse motor durur. %15'te uyarı ve `Lamp_LowFuel`.
+  - `Gauge_Needle_Fuel` varsa göstergede (E..F ±60°), yoksa HUD'da yüzde, litre ve anlık L/100 km.
+- **FuelPump (TripManager.BuildFuelStation):**
+  - Otogar ve mola yerlerinde; durak yerelinde (15,5, 0, 1,6), otobüsün hemen arkasında kaldırımda, kalkış yarıçapı içinde.
+  - Durak modelinde `Point_FuelPump` varsa oraya konur.
+  - Model: `Assets/Models/stops/FuelStation.glb` (yoksa yer tutucu ada + 2 pompa).
+- **Gece:**
+  - Ay ışığı ve gece ortam ışığı artırıldı.
+  - `StreetLights` (Environment'ta): rotadaki 754 `Point_Light`'tan kameraya en yakın 18'ine spot ışık; `Env_LampLight` camları parlar.
+  - Otobüs: tavan şeritleri parlar, koridor boyunca 4 nokta ışık, gösterge paneline yumuşak bir ışık (`BusExteriorLights`).
+  - Trafik: karanlık veya yağmurda `Car_Headlight`/`Car_Taillight` parlar (MaterialPropertyBlock), kameraya en yakın 6 araca gerçek far.
+- **WindscreenRain:**
+  - Ön cam düzlemi, cam mesh'inin öne bakan üçgenlerinden kurulumda hesaplanır.
+  - Yağmurda damlalar (hızla artar, en fazla 260), hızda yukarı kayar. Silecek kolu üzerinden geçtiği damlaları siler, yağmur bitince kurur.
+- **Modeller geldi ve batch probe ile doğrulandı:**
+  - `Bus_Big.glb`: `Blinker_FL/FR/RL/RR/SL/SR`, `Lamp_Turn_L/R`, `Lamp_Retarder`, `Lamp_Handbrake`, `Lamp_LowFuel`, `Gauge_Needle_Fuel` (yakıt kadranı küme sağındaki ek kutuda).
+  - `Assets/Models/stops/FuelStation.glb` (ada, 2 pompa, MOTORİN tabelası).
+  - Geçici lensler artık kurulmuyor.
+
+## İnceleme düzeltmeleri
+- **Sahiplik devri (`Vehicle.TakeOverDriverState`):** otobüsün sahibi değişince (sürücü inince sunucu, ya da yeni sürücü) yeni sahip ağdaki sinyal ve el freni durumunu devralır; dörtlü açık bırakıldıysa açık kalır. Korna bırakılır, retarder 0'a iner ve ağa geri yazılır. Böylece sürücü inince istemcilerde korna takılı kalmaz, sunucu da istemcilerle aynı durumu görür.
+- **Yolda yakıt biterse:**
+  - L ile yakıt yardımı çağrılır: 45 sn sonra 40 L gelir, ücret 250 TL + 40 L × 12 × 1,5, rapora "Yakıt" olarak yazılır.
+  - Patlak lastik varsa L önce lastikçiyi çağırır; depo boşken lastikler sağlamsa L yalnızca yakıt yardımını çağırır.
+  - HUD: "YAKIT BİTTİ - L: yakıt yardımı" ve geri sayım.
+  - Dev menüsü: "Depoyu doldur", "Yakıtı bitir".
+- **Kariyer dev butonları:** seviye düşürme ve "Kariyeri sıfırla" açılmış yetenekleri de temizler; puanlar iade edilir, yetenek ağacı eksi puan göstermez.
+
+## Ses ve sinyal ayarları
+- Motor: `VehicleEngineAudio` "EngineGrowlSound" katmanı (homurtu).
+  - Her ateşlemede derin gürültü itişi ve 45–70 Hz vuruş; silindir güçleri düzensiz, her iki ateşlemede bir ağırlaşan "lope".
+  - Altında krank / 2. / 3. derece uğultusu.
+  - Kendi alçak geçiren filtresi 260→480 Hz (gazla açılır). Düşük devirde ve yükte en güçlü.
+  - Tıkırtı 0,2 → 0,15'e indirildi.
+- Retarder yalnızca gaz pedalına basılmıyorken çalışır. Hız sınırlayıcı gazı kessin kesmesin pedal basılıysa devre dışıdır.
+  - Devrede olma durumu `netRetarderActive` ile senkron.
+  - Ses, `Lamp_Retarder` ve HUD buna göre değişir; HUD gazdayken "Retarder 3 (gazda bekliyor)" gösterir.
+  - Ölçüm: 3. kademe gazda devrede değil (yük 0), gaz bırakılınca devrede (yük 0,60).
+- Sinyal lambalarının her birinde yolu ve gövdeyi aydınlatan küçük amber nokta ışık var ("BlinkerGlow", menzil 3,2 m); lamba yanınca yanar.
+- Sinyal rölesi sesi "tik-tak": çekişte keskin kontak + 2,35/4,1/6,2 kHz metal çerçeve çınlaması, bırakışta daha boğuk ve alçak; ikisinde de plastik gövde vuruşu (520/380 Hz).
+- `TrafficManager`: far ışıkları ilk gerektiğinde oluşturulur, sahne kapanırken oluşturulmaz.
+
+## Oyun hissi: menüler, ses dünyası, görsel kimlik
+- **MainMenu** (çalışma zamanında kurulur, kalıcı):
+  - Başlık ekranı: otobüsün etrafında dönen kamera ("MenuCamera", kendi kökünde) ve menü müziği.
+  - Butonlar: Devam Et / Yeni Kariyer / Çok Oyunculu / Ayarlar / Çıkış.
+  - Yeni Kariyer: isim + firma (`PlayerProfile`); kayıtlı kariyer varsa sıfırlanır (uyarılır).
+  - Tek oyunculu: `MultiplayerMenu.StartPrivateHost` (LAN'da yayınlanmaz). Çok Oyunculu, Türkçeleştirilmiş lobiyi açar.
+  - Yükleme ekranı: oyuncu ve sefer hazır olana kadar (en az 3 sn) ipuçlarıyla.
+  - `MainMenu.ReturnToMainMenu`: NetworkManager'ı kapatıp yok eder, iki kare bekler, sahneyi yeniden yükler (eski NM yeni olanın Singleton kaydını silmesin diye).
+- **SettingsMenu:**
+  - ESC: fare, ana ses, müzik/radyo, arayüz efektleri, görüş açısı (FPS, 50–100°), TPS kamera uzaklığı (×0,6–2); Devam / Kontroller / Ana menü / Oyundan çık.
+  - P: geliştirici paneli.
+  - Panellerden biri açıkken oyuncu hareket etmez ve bakmaz.
+  - `PlayerController.FieldOfView` / `CameraDistance` PlayerPrefs'te.
+- **Ses:**
+  - `GameAudio`: müzik ve efekt sesleri, butonlara otomatik tık sesi, seviye atlama ve sefer sonu jingle'ı, menü müziği.
+  - `AmbientSound`: duraktaki kalabalık, otogar anonsları (Tolga TTS, ding-dong + PA filtresi), gündüz kuşlar.
+  - `TrafficManager`: en yakın 6 araçta motor/lastik uğultusu (Doppler).
+  - `BusRadio`: Kapalı / Muavin FM / Türkü Radyo / Haber Radyo. Torpidodaki `RadioUnit`'e E, sürerken R. Kanal senkron; kanal tanıtımı + jingle + karışık parçalar; `Resources/Audio/Radio/<Kanal>/` klasörüne eklenen parçalar da çalınır.
+  - Ses dosyaları: `Assets/Resources/Audio/` altında. Anons ve haberler Windows "Microsoft Tolga" TTS ile; müzik ve jingle'lar Python ile sentezlendi (geçici, değiştirilebilir).
+- **Görsel kimlik:**
+  - Font Rubik (`Resources/Fonts`, OFL) → `UiTheme.Font`, tüm UI ve 3D yazılarda.
+  - 3D yazılar artık derinlik testli (`Resources/Shaders/Text3D.shader`, `UiTheme.Text3DMaterial`); sahnedeki TextMesh'ler oyun başında buna geçirilir.
+  - Post-processing: oyuncu kamerasında açık + SMAA. Profilde Bloom 0,55, ACES, renk ayarı, vinyet 0,24.
+- **Bildirimler:** yuvarlak şerit + ikon + renk (bilgi/başarı/uyarı/ceza; türü metinden çıkar, `TripHud.Toast(mesaj, tür)` ile de verilebilir). Durum satırı yarı saydam plaka üstünde.
+- **Yolcular:** başlarının üstünde ikon (çay isteği / bilet / mutsuz). Yazı ve memnuniyet yalnızca oyuncu bakınca; konuşma yakındayken.
+- **BusLivery:** host'un firma adı otobüsün iki yanında ve arkasında (senkron); menüde yerel profil gösterilir.
+- Lobi metinleri ve sürüş komutu ("E - Direksiyona geç") Türkçe.
+
+## Yolcu sayısı
+- Seferdeki yolcu sayısı = 2 + seviye (en az 3). Üst sınır yok; yalnızca otobüsün koltukları (32) ve sahnedeki yolcu havuzu sınırlar.
+- Yolcu havuzu 12 → 32 (`PassengerPoolSize`), bagaj havuzu 45 → 63 (`BagsPerSizeAndColor` 7).
+- Test (seviye 40): 32 yolcu, 46 bagaj, hata yok.
+
+## Sürüş hissi ve yolcu konforu
+- İkram istekleri seyrekleşti: ilk istek 50–110 sn, sonrakiler 140–280 sn arayla (önce 15–30 / 40–80).
+- Konfor cezaları hafifledi: rahat ivme 2,5 → 3,2 m/s², sert sürüş cezası saniyede 2 → 0,6 (m/s² başına), sert hareket eşiği 6 → 7,5 m/s², ceza 12 → 6.
+- Direksiyon: tuş girdisi rampalanıyor (tam kilit ~0,55 sn, merkeze dönüş daha hızlı); tekerlekler SmoothDamp ile 0,12 sn gecikmeyle izliyor; dönüş hızı yüksek hızda %45'e iniyor.
+- Sürücü inince:
+  - Otobüs hareket halindeyse %18 frenle yumuşakça yavaşlar, durunca park freni kademeli devreye girer. Önceden tam park freni anında devreye giriyordu (20→0 km/h yarım saniyede).
+  - Asıl sarsıntı oyuncunun kapsülünden geliyordu. Otobüs bu makinede simüle edilirken `Physics.SyncTransforms` yalnızca kinematik otobüste çağrılıyordu; kapsül bayat konumdan hareket edip otobüse takılıyor, otobüsü frenliyordu. Artık otobüs içindeyken her karede senkronlanıyor.
+  - Ek güvenlik: `CharacterContacts` (contact modification) kapsül-otobüs simülasyon temaslarını yok sayar. Bayrak otobüsün katı collider'larında açık; kapsül tarafında Unity uygulamıyor.
+  - İniş noktası, kapsülün altı zeminden 5 cm yukarıda olacak şekilde seçiliyor. Kapsül inişten 0,3 sn sonra açılıyor.

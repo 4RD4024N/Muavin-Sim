@@ -1,0 +1,188 @@
+using UnityEngine;
+
+// The bus's turn signals, hazards and horn, on every peer from Vehicle's synced state (Z / X /
+// B, K at the wheel). The lamps blink - the model's Blinker_* lenses outside and the cluster's
+// Lamp_Turn_* inside (or placeholder lenses at the corners), each with a small amber light
+// that falls on the road and the body around it - with the flasher relay's "tik-tak" in the cab; the horn is a two-tone air horn from the front. On the server a horn blast makes
+// the car ahead in the bus's lane move over (TrafficManager), and the stop rules check the
+// signals (TripManager).
+[RequireComponent(typeof(Vehicle))]
+public class BusSignals : MonoBehaviour
+{
+    [SerializeField] private Renderer[] leftLamps = new Renderer[0];
+    [SerializeField] private Renderer[] rightLamps = new Renderer[0];
+    [SerializeField] private Renderer[] dashLeft = new Renderer[0];
+    [SerializeField] private Renderer[] dashRight = new Renderer[0];
+    [SerializeField] private Renderer[] dashRetarder = new Renderer[0];
+    [SerializeField] private Renderer[] dashHandbrake = new Renderer[0];
+    [SerializeField] private Renderer[] dashLowFuel = new Renderer[0];
+    [SerializeField] private Transform hornPoint;
+    [SerializeField] private Transform tickPoint;
+    [SerializeField] private float blinksPerSecond = 1.5f;
+    [SerializeField] private float hornVolume = 0.9f;
+    [SerializeField] private float tickVolume = 0.7f;
+    [SerializeField] private float glowIntensity = 2.2f;
+    [SerializeField] private float glowRange = 3.2f;
+
+    private static readonly Color Amber = new Color(1f, 0.5f, 0.05f) * 6f;
+    private static readonly Color Green = new Color(0.2f, 1f, 0.3f) * 3f;
+    private static readonly Color Red = new Color(1f, 0.12f, 0.08f) * 3f;
+
+    private Vehicle vehicle;
+    private BusFuel fuel;
+    private AudioSource horn;
+    private AudioSource tick;
+    private AudioClip tickOn, tickOff;
+    private bool lastBlink;
+    private Light[] leftGlow = new Light[0];
+    private Light[] rightGlow = new Light[0];
+    private bool lastHorn;
+
+    private void Awake()
+    {
+        vehicle = GetComponent<Vehicle>();
+        fuel = GetComponent<BusFuel>();
+        foreach (Renderer[] set in new[] { leftLamps, rightLamps, dashLeft, dashRight, dashRetarder, dashHandbrake, dashLowFuel })
+        {
+            foreach (Renderer lamp in set)
+            {
+                if (lamp == null)
+                    continue;
+                Material own = lamp.material; // this lamp's own copy, lit on its own
+                own.EnableKeyword("_EMISSION");
+                own.SetColor("_EmissionColor", Color.black);
+            }
+        }
+
+        leftGlow = Glows(leftLamps);
+        rightGlow = Glows(rightLamps);
+
+        GameObject hornObject = new GameObject("HornSound");
+        hornObject.transform.SetParent(hornPoint != null ? hornPoint : transform, false);
+        horn = ProceduralAudio.AddLoopSource(hornObject, BuildHorn(), 8f, 300f);
+        horn.volume = hornVolume;
+
+        GameObject tickObject = new GameObject("BlinkerTick");
+        tickObject.transform.SetParent(tickPoint != null ? tickPoint : transform, false);
+        tick = ProceduralAudio.AddLoopSource(tickObject, null, 0.5f, 6f);
+        tick.loop = false;
+        tickOn = BuildRelay("RelayTick", 1, true);
+        tickOff = BuildRelay("RelayTock", 2, false);
+    }
+
+    private void Update()
+    {
+        Vehicle.Signal signal = vehicle.CurrentSignal;
+        bool blinking = signal != Vehicle.Signal.Off;
+        bool on = blinking && Mathf.Repeat(Time.time * blinksPerSecond, 1f) < 0.5f;
+        bool left = on && (signal == Vehicle.Signal.Left || signal == Vehicle.Signal.Hazard);
+        bool right = on && (signal == Vehicle.Signal.Right || signal == Vehicle.Signal.Hazard);
+        Light(leftLamps, left, Amber);
+        Light(rightLamps, right, Amber);
+        foreach (Light glow in leftGlow)
+            glow.enabled = left;
+        foreach (Light glow in rightGlow)
+            glow.enabled = right;
+        Light(dashLeft, left, Green);
+        Light(dashRight, right, Green);
+        Light(dashRetarder, vehicle.RetarderEngaged && Mathf.Abs(vehicle.ForwardSpeed) > 1.5f, Amber * 0.6f);
+        Light(dashHandbrake, vehicle.Handbrake, Red);
+        Light(dashLowFuel, fuel != null && fuel.Share < 0.15f, Amber * 0.6f);
+
+        if (blinking && on != lastBlink)
+            tick.PlayOneShot(on ? tickOn : tickOff, tickVolume);
+        lastBlink = on;
+
+        bool hornOn = vehicle.Horn;
+        if (hornOn && !horn.isPlaying)
+            horn.Play();
+        else if (!hornOn && horn.isPlaying)
+            horn.Stop();
+        if (hornOn && !lastHorn && vehicle.IsServer)
+            TrafficManager.Instance?.ServerHonk();
+        lastHorn = hornOn;
+    }
+
+    private static void Light(Renderer[] lamps, bool on, Color color)
+    {
+        foreach (Renderer lamp in lamps)
+        {
+            if (lamp != null)
+                lamp.material.SetColor("_EmissionColor", on ? color : Color.black);
+        }
+    }
+
+    // A small amber light just off each lens (pushed out from the bus's middle), lighting the
+    // road and the body around it while the lamp is on.
+    private Light[] Glows(Renderer[] lamps)
+    {
+        var glows = new System.Collections.Generic.List<Light>();
+        Vector3 middle = transform.position;
+        foreach (Renderer lamp in lamps)
+        {
+            if (lamp == null)
+                continue;
+            Vector3 at = lamp.bounds.center;
+            Vector3 outward = Vector3.ProjectOnPlane(at - middle, transform.up).normalized;
+            GameObject glowObject = new GameObject("BlinkerGlow");
+            glowObject.transform.SetParent(lamp.transform, false);
+            glowObject.transform.position = at + outward * 0.25f;
+            Light glow = glowObject.AddComponent<Light>();
+            glow.type = LightType.Point;
+            glow.color = new Color(1f, 0.55f, 0.1f);
+            glow.intensity = glowIntensity;
+            glow.range = glowRange;
+            glow.shadows = LightShadows.None;
+            glow.enabled = false;
+            glows.Add(glow);
+        }
+        return glows.ToArray();
+    }
+
+    // A truck/coach air horn: two reedy tones a third apart (a sawtooth's harmonics, softened),
+    // a little flutter, one second that loops.
+    private static AudioClip BuildHorn()
+    {
+        int length = ProceduralAudio.SampleRate;
+        float[] samples = new float[length];
+        float[] tones = { 311f, 392f };
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / ProceduralAudio.SampleRate;
+            float flutter = 1f + 0.004f * Mathf.Sin(2f * Mathf.PI * 7f * t);
+            float value = 0f;
+            foreach (float tone in tones)
+            {
+                for (int h = 1; h <= 8; h++)
+                    value += Mathf.Sin(2f * Mathf.PI * tone * h * t * flutter) / (h * Mathf.Sqrt(h));
+            }
+            samples[i] = value;
+        }
+        return ProceduralAudio.ToClip("AirHorn", samples, 0.8f);
+    }
+
+    // The flasher relay behind the dashboard: "tik" as it pulls in (a crisp snap of the contact
+    // and a bright ring of its little metal frame) and a softer, duller "tak" as it drops out -
+    // each with a hollow knock of the plastic housing under it.
+    private static AudioClip BuildRelay(string name, int seed, bool pullIn)
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(0.06f * rate);
+        var random = new System.Random(seed);
+        float[] snap = ProceduralAudio.BandNoise(length, pullIn ? 2500f : 1500f, pullIn ? 9000f : 5000f, random);
+        float[] rings = pullIn ? new[] { 2350f, 4100f, 6200f } : new[] { 1650f, 2900f };
+        float[] ringGains = pullIn ? new[] { 0.6f, 0.4f, 0.2f } : new[] { 0.5f, 0.3f };
+        float housingHz = pullIn ? 520f : 380f;
+        float[] samples = new float[length];
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float value = snap[i] * Mathf.Exp(-t / (pullIn ? 0.0006f : 0.001f)) * 1.6f;
+            for (int r = 0; r < rings.Length; r++)
+                value += ringGains[r] * Mathf.Sin(2f * Mathf.PI * rings[r] * t) * Mathf.Exp(-t / (pullIn ? 0.004f : 0.006f));
+            value += 0.55f * Mathf.Sin(2f * Mathf.PI * housingHz * t) * Mathf.Exp(-t / 0.012f);
+            samples[i] = value * Mathf.Clamp01((0.06f - t) / 0.01f);
+        }
+        return ProceduralAudio.ToClip(name, samples, pullIn ? 0.8f : 0.6f);
+    }
+}

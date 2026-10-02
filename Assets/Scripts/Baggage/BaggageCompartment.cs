@@ -61,6 +61,7 @@ public class BaggageCompartment : MonoBehaviour
     private void Awake()
     {
         EnsureGrid();
+        BlockSolidCells();
         EnsureAimCollider();
         EnsureGridOutline();
         gridOutlineRenderer.SetVisible(guidesVisible);
@@ -73,6 +74,38 @@ public class BaggageCompartment : MonoBehaviour
     {
         if (grid == null && compartmentData != null)
             grid = new BaggageGrid3D(compartmentData.gridSize);
+    }
+
+    // Cells the bus's own solid colliders reach into (the middle door's stairs cut into the rear
+    // bay) are out of use - the same on every peer, worked out from the bus's geometry.
+    private void BlockSolidCells()
+    {
+        if (grid == null)
+            return;
+        Physics.SyncTransforms();
+        Transform bus = transform.root;
+        Vector3 half = Vector3.Scale(Vector3.one * CellSize * 0.4f, transform.lossyScale);
+        int count = 0;
+        var hits = new Collider[8];
+        Vector3Int size = GridSize;
+        for (int x = 0; x < size.x; x++)
+        for (int y = 0; y < size.y; y++)
+        for (int z = 0; z < size.z; z++)
+        {
+            Vector3 center = transform.TransformPoint(new Vector3(x + 0.5f, z + 0.5f, y + 0.5f) * CellSize);
+            int n = Physics.OverlapBoxNonAlloc(center, half, hits, transform.rotation, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < n; i++)
+            {
+                if (hits[i].transform.IsChildOf(bus) && hits[i].GetComponentInParent<PickupInteractable>() == null)
+                {
+                    grid.Block(new Vector3Int(x, y, z));
+                    count++;
+                    break;
+                }
+            }
+        }
+        if (count > 0)
+            Debug.Log($"[Baggage] {name}: {count} cells taken by the bus's structure.");
     }
 
     // A trigger box spanning the whole grid volume is what PlayerController's placement

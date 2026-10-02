@@ -17,6 +17,10 @@ public class TripHud : MonoBehaviour
     private Font font;
     private Text statusText;
     private Text toastText;
+    private GameObject toastPanel;
+    private Image toastIcon;
+    private Image toastBack;
+    private Image statusBack;
     private Text requestsText;
     private GameObject reportPanel;
     private Text reportText;
@@ -25,7 +29,7 @@ public class TripHud : MonoBehaviour
     private GameObject lineButton;
     private Text lineButtonLabel;
     private int chosenLine = -1;
-    private readonly Queue<string> toasts = new Queue<string>();
+    private readonly Queue<(string text, WorldIcons.Kind kind)> toasts = new Queue<(string, WorldIcons.Kind)>();
     private float toastUntil;
     private float refreshTimer;
 
@@ -37,11 +41,31 @@ public class TripHud : MonoBehaviour
         instance = root.AddComponent<TripHud>();
     }
 
-    public static void Toast(string message)
+    // A notice under the status line: an icon and a colour for what kind it is - told, or read
+    // off the words (fines and misses red, breakdowns and warnings amber, things done green).
+    public static void Toast(string message) => Toast(message, Classify(message));
+
+    public static void Toast(string message, WorldIcons.Kind kind)
     {
         if (instance == null || string.IsNullOrEmpty(message))
             return;
-        instance.toasts.Enqueue(message);
+        instance.toasts.Enqueue((message, kind));
+    }
+
+    private static readonly string[] PenaltyWords = { "ceza", "kaçırıldı", "geride kaldı", "rahatsız", "gecikti", "gecikmeli", "yarıda kaldı" };
+    private static readonly string[] WarningWords = { "patladı", "bozuldu", "durdu", "arıza", "azaldı", "bitti", "bitir", "dikkat", "polis", "radar", "kapalı", "dur.", "yapılamadı" };
+    private static readonly string[] SuccessWords = { "alındı", "yapıldı", "değişti", "geldi", "dolduruldu", "doldu", "teslim", "onarıldı", "yenilendi", "tamam", "kazandın", "seviye" };
+
+    private static WorldIcons.Kind Classify(string message)
+    {
+        string lower = message.ToLowerInvariant();
+        foreach (string word in PenaltyWords)
+            if (lower.Contains(word)) return WorldIcons.Kind.Penalty;
+        foreach (string word in WarningWords)
+            if (lower.Contains(word)) return WorldIcons.Kind.Warning;
+        foreach (string word in SuccessWords)
+            if (lower.Contains(word)) return WorldIcons.Kind.Success;
+        return WorldIcons.Kind.Info;
     }
 
     public static void ShowReport(TripReport report)
@@ -59,11 +83,46 @@ public class TripHud : MonoBehaviour
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920f, 1080f);
         gameObject.AddComponent<GraphicRaycaster>();
-        font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        font = UiTheme.Font;
 
+        // The status line on a soft dark plate.
+        GameObject statusPlate = new GameObject("StatusPlate", typeof(RectTransform), typeof(Image));
+        statusPlate.transform.SetParent(transform, false);
+        RectTransform plateRect = (RectTransform)statusPlate.transform;
+        plateRect.anchorMin = plateRect.anchorMax = plateRect.pivot = new Vector2(0.5f, 1f);
+        plateRect.anchoredPosition = new Vector2(0f, -10f);
+        plateRect.sizeDelta = new Vector2(1240f, 84f);
+        statusBack = UiTheme.ApplyPanelStyle(statusPlate.GetComponent<Image>(), UiTheme.Panel);
+        statusBack.raycastTarget = false;
         statusText = CreateText(transform, 28, TextAnchor.UpperCenter, new Vector2(0.5f, 1f), new Vector2(0f, -16f), new Vector2(1200f, 80f));
-        toastText = CreateText(transform, 30, TextAnchor.UpperCenter, new Vector2(0.5f, 1f), new Vector2(0f, -100f), new Vector2(1400f, 50f));
-        toastText.color = new Color(1f, 0.92f, 0.5f);
+
+        // Notices: a pill with the kind's icon, sized to the text.
+        toastPanel = new GameObject("Toast", typeof(RectTransform), typeof(Image));
+        toastPanel.transform.SetParent(transform, false);
+        RectTransform toastRect = (RectTransform)toastPanel.transform;
+        toastRect.anchorMin = toastRect.anchorMax = toastRect.pivot = new Vector2(0.5f, 1f);
+        toastRect.anchoredPosition = new Vector2(0f, -104f);
+        toastBack = UiTheme.ApplyPanelStyle(toastPanel.GetComponent<Image>(), UiTheme.Panel);
+        toastBack.raycastTarget = false;
+        HorizontalLayoutGroup row = toastPanel.AddComponent<HorizontalLayoutGroup>();
+        row.padding = new RectOffset(14, 22, 10, 10);
+        row.spacing = 12f;
+        row.childAlignment = TextAnchor.MiddleCenter;
+        row.childControlWidth = row.childControlHeight = true;
+        row.childForceExpandWidth = row.childForceExpandHeight = false;
+        ContentSizeFitter fit = toastPanel.AddComponent<ContentSizeFitter>();
+        fit.horizontalFit = fit.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        GameObject iconObj = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+        iconObj.transform.SetParent(toastPanel.transform, false);
+        LayoutElement iconSize = iconObj.AddComponent<LayoutElement>();
+        iconSize.preferredWidth = iconSize.preferredHeight = 36f;
+        toastIcon = iconObj.GetComponent<Image>();
+        toastIcon.raycastTarget = false;
+        toastText = CreateText(toastPanel.transform, 26, TextAnchor.MiddleLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1300f, 40f));
+        toastText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        LayoutElement textSize = toastText.gameObject.AddComponent<LayoutElement>();
+        textSize.preferredWidth = -1f;
+        toastPanel.SetActive(false);
         requestsText = CreateText(transform, 22, TextAnchor.UpperRight, new Vector2(1f, 1f), new Vector2(-24f, -24f), new Vector2(460f, 400f));
 
         BuildReportPanel();
@@ -95,7 +154,7 @@ public class TripHud : MonoBehaviour
         RectTransform rect = (RectTransform)reportPanel.transform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
         rect.sizeDelta = new Vector2(660f, 940f);
-        reportPanel.GetComponent<Image>().color = new Color(0.08f, 0.09f, 0.12f, 0.94f);
+        UiTheme.ApplyPanelStyle(reportPanel.GetComponent<Image>(), new Color(0.08f, 0.09f, 0.12f, 0.95f));
 
         reportText = CreateText(reportPanel.transform, 24, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(600f, 700f));
 
@@ -105,7 +164,7 @@ public class TripHud : MonoBehaviour
         buttonRect.anchorMin = buttonRect.anchorMax = buttonRect.pivot = new Vector2(0.5f, 0f);
         buttonRect.anchoredPosition = new Vector2(0f, 24f);
         buttonRect.sizeDelta = new Vector2(260f, 54f);
-        buttonObj.GetComponent<Image>().color = new Color(0.25f, 0.45f, 0.8f);
+        UiTheme.ApplyButtonStyle(buttonObj.GetComponent<Button>(), buttonObj.GetComponent<Image>());
         buttonObj.GetComponent<Button>().onClick.AddListener(OnReportButton);
         reportButtonLabel = CreateText(buttonObj.transform, 26, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(260f, 54f));
         reportButtonLabel.text = "Sonraki sefer";
@@ -116,7 +175,7 @@ public class TripHud : MonoBehaviour
         lineRect.anchorMin = lineRect.anchorMax = lineRect.pivot = new Vector2(0.5f, 0f);
         lineRect.anchoredPosition = new Vector2(0f, 88f);
         lineRect.sizeDelta = new Vector2(520f, 46f);
-        lineButton.GetComponent<Image>().color = new Color(0.2f, 0.3f, 0.4f);
+        UiTheme.ApplyButtonStyle(lineButton.GetComponent<Button>(), lineButton.GetComponent<Image>()).GetComponent<Image>().color = UiTheme.SurfaceRaised;
         lineButton.GetComponent<Button>().onClick.AddListener(OnLineButton);
         lineButtonLabel = CreateText(lineButton.transform, 22, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(520f, 46f));
 
@@ -127,6 +186,9 @@ public class TripHud : MonoBehaviour
     {
         // Into the career on every peer (the crew shares the takings).
         int levelsGained = CareerProgress.AddTrip(r);
+        GameAudio.TripEnd();
+        if (levelsGained > 0)
+            Invoke(nameof(PlayLevelUp), 1.4f);
 
         TripManager trip = TripManager.Instance;
         string route = trip != null ? $"{trip.OriginName} → {trip.DestinationName}" : "";
@@ -149,6 +211,8 @@ public class TripHud : MonoBehaviour
             (r.supplyCosts > 0 ? $"İkram alımı (market): {Money(-r.supplyCosts)}\n" : "") +
             (r.tireCosts > 0 ? $"Lastik tamiri: {Money(-r.tireCosts)}\n" : "") +
             (r.repairCosts > 0 ? $"Motor tamiri / bakımı: {Money(-r.repairCosts)}\n" : "") +
+            (r.fuelCosts > 0 ? $"Yakıt: {Money(-r.fuelCosts)}\n" : "") +
+            (r.unsignalled > 0 ? $"Sinyalsiz durak manevrası: {r.unsignalled}\n" : "") +
             (r.tachoViolations > 0 ? $"Takograf cezası ({r.tachoViolations} kontrol): {Money(-r.tachoFines)}\n" : "") +
             (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
             $"Teslim edilen bagaj: {r.bagsDelivered}" + (r.bagBonus > 0 ? $" ({Money(r.bagBonus)})" : "") + "\n" +
@@ -236,6 +300,8 @@ public class TripHud : MonoBehaviour
         LocalPlayer()?.SetUiFocusLocked(false);
     }
 
+    private void PlayLevelUp() => GameAudio.LevelUp();
+
     private static PlayerController LocalPlayer()
     {
         NetworkManager networkManager = NetworkManager.Singleton;
@@ -248,8 +314,20 @@ public class TripHud : MonoBehaviour
     {
         if (Time.time >= toastUntil)
         {
-            toastText.text = toasts.Count > 0 ? toasts.Dequeue() : "";
-            toastUntil = Time.time + (string.IsNullOrEmpty(toastText.text) ? 0.1f : 4.5f);
+            bool any = toasts.Count > 0;
+            if (any)
+            {
+                var (text, kind) = toasts.Dequeue();
+                toastText.text = text;
+                toastText.color = UiTheme.TextPrimary;
+                toastIcon.sprite = WorldIcons.Get(kind);
+                Color edge = WorldIcons.ColorOf(kind);
+                toastBack.color = new Color(edge.r * 0.25f, edge.g * 0.25f, edge.b * 0.25f, 0.88f);
+                // Long notices wrap at 1100 px.
+                toastText.GetComponent<LayoutElement>().preferredWidth = Mathf.Min(1100f, toastText.preferredWidth);
+            }
+            toastPanel.SetActive(any);
+            toastUntil = Time.time + (any ? 4.5f : 0.1f);
         }
 
         refreshTimer -= Time.unscaledDeltaTime;
@@ -263,8 +341,10 @@ public class TripHud : MonoBehaviour
         {
             statusText.text = "";
             requestsText.text = "";
+            statusBack.enabled = false;
             return;
         }
+        statusBack.enabled = true;
 
         statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + TireLine() + EngineLine() + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();

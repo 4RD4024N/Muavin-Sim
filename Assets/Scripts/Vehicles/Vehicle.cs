@@ -117,8 +117,9 @@ public class Vehicle : Interactable
     private TireSystem tires;
     // Breakdowns (on the bus): a stalled engine gives nothing, a weak one less and slower.
     private BusEngine engine;
+    private BusFuel fuel;
     public VehicleWheel[] AllWheels => allWheels;
-    private bool EngineDead => engine != null && engine.Stalled;
+    private bool EngineDead => (engine != null && engine.Stalled) || (fuel != null && fuel.Empty);
     private float TopSpeed => Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : maxSpeed,
                                         engine != null ? engine.TopSpeedCap : maxSpeed);
 
@@ -153,6 +154,35 @@ public class Vehicle : Interactable
     // Engine state for the sound on every peer (the driver's machine simulates it).
     private readonly NetworkVariable<float> netEngineRpm = new NetworkVariable<float>(
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // Turn signals / hazards (Z, X, B), the horn (K held), the retarder stage (mouse wheel, J
+    // off) and the handbrake - for the lamps, sounds and stop rules on every peer.
+    public enum Signal : byte { Off, Left, Right, Hazard }
+    private readonly NetworkVariable<byte> netSignal = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<bool> netHorn = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<byte> netRetarder = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<bool> netRetarderActive = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private bool retarderActive;
+    private readonly NetworkVariable<bool> netHandbrake = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private Signal signal;
+    private bool hornHeld;
+    private int retarderStage;
+    private float retarderForce;
+    private float signalPeakSteer; // how far the wheel went the signalled way (self-cancel)
+
+    [Header("Retarder")]
+    // A hydrodynamic retarder on the driveline, 5 stages: braking force without wearing the
+    // brakes, strong at speed (up to its power), fading out below ~20 km/h. Scaled to the bus.
+    [SerializeField] private int retarderStages = 5;
+    [SerializeField] private float retarderMaxForce = 11000f; // N at the wheels
+    [SerializeField] private float retarderMaxPowerKw = 220f;
+
+    private readonly NetworkVariable<float> netBoost = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<float> netAccelerator = new NetworkVariable<float>(
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<float> netBrake = new NetworkVariable<float>(
@@ -177,6 +207,9 @@ public class Vehicle : Interactable
     // Dashboard/sound readouts.
     public float ForwardSpeed { get; private set; } // m/s along the bus, negative in reverse
     public float EngineRpm => SimulatesLocally ? drivetrain.Rpm : netEngineRpm.Value;
+    // Turbo boost (bar): it sets how much of the torque curve the engine can make right now.
+    public float TurboBoostBar => SimulatesLocally ? drivetrain.BoostBar : netBoost.Value;
+    public float MaxBoostBar => drivetrain.MaxBoostBar;
     public float Accelerator => SimulatesLocally ? accelerator : netAccelerator.Value;
     // 0-1 share of full braking (service brake, handbrake or the parked-bus brake).
     public float BrakeAmount => SimulatesLocally ? brakeAmount : netBrake.Value;
@@ -184,7 +217,20 @@ public class Vehicle : Interactable
     public float SteerAngle => SimulatesLocally ? currentSteerAngle : netSteer.Value;
     // Current gear (-1 reverse); every change fires the shift hiss on all peers.
     public int Gear => SimulatesLocally ? drivetrain.Gear : netGear.Value;
-    public bool Handbrake => handbrake;
+    public bool Handbrake => SimulatesLocally ? handbrake : netHandbrake.Value;
+    public Signal CurrentSignal => SimulatesLocally ? signal : (Signal)netSignal.Value;
+    public bool Horn => SimulatesLocally ? hornHeld : netHorn.Value;
+    public int RetarderStage => SimulatesLocally ? retarderStage : netRetarder.Value;
+    public int RetarderStages => retarderStages;
+    // The retarder only holds the bus back off the throttle: set to a stage, it waits while the
+    // driver is on the gas.
+    public bool RetarderEngaged => SimulatesLocally ? retarderActive : netRetarderActive.Value;
+    // How hard it's working (0-1), for its sound: from the stage and speed on every peer.
+    public float RetarderLoad => !RetarderEngaged ? 0f
+        : RetarderAvailable(Mathf.Abs(ForwardSpeed)) * RetarderStage / Mathf.Max(1, retarderStages) / Mathf.Max(1f, retarderMaxForce);
+    // The engine's output right now (the driver's machine): for the fuel it burns.
+    public float EnginePowerKw => drivetrain.PowerKw;
+    public float EngineLoad => drivetrain.Torque / 1350f;
     public float CruiseSpeed => cruiseSpeed;
     public bool EngineRunning => IsOccupied && !EngineDead;
     public string GearLabel => drivetrain.GearLabel;
@@ -199,6 +245,17 @@ public class Vehicle : Interactable
     private PlayerController currentDriverController;
     private Vector2 driveInput;
     private float currentSteerAngle;
+    // The keys are on/off: the wheel is turned in gradually (and back), then the front wheels
+    // follow it with a little lag - slower the faster the bus goes.
+    private float steerSmoothed;
+    private float steerVelocity;
+    [SerializeField] private float steerInRate = 1.8f;     // full lock from the keys in ~0.55 s
+    [SerializeField] private float steerOutRate = 3f;      // back to straight a bit quicker
+    [SerializeField] private float steerLag = 0.12f;       // the wheels' smoothing (s)
+    // Nobody at the wheel: a moving bus slows gently to a stop (not the parking brake slammed
+    // on), then the parking brake comes on.
+    [SerializeField, Range(0f, 1f)] private float unattendedBrakeShare = 0.18f;
+    private float parkingBrake = 1f;
     private Vector3 lastPosition;
     private readonly List<VehicleWheel[]> drivenAxles = new List<VehicleWheel[]>();
     private readonly List<VehicleWheel[]> allAxles = new List<VehicleWheel[]>();
@@ -225,6 +282,13 @@ public class Vehicle : Interactable
         BuildAllAxles();
         tires = GetComponent<TireSystem>();
         engine = GetComponent<BusEngine>();
+        fuel = GetComponent<BusFuel>();
+        // People standing in it never push it (CharacterContacts drops those contacts).
+        foreach (Collider part in GetComponentsInChildren<Collider>(true))
+        {
+            if (!part.isTrigger)
+                part.hasModifiableContacts = true;
+        }
         if (steeringWheel != null)
             steeringWheelRest = steeringWheel.localRotation;
         MeasureDriveWheelRadius();
@@ -260,6 +324,30 @@ public class Vehicle : Interactable
     {
         base.OnOwnershipChanged(previous, current);
         ApplyPhysicsAuthority();
+        if (IsOwner)
+            TakeOverDriverState();
+    }
+
+    // The new owner (the server when a driver gets out, or a new driver's machine) carries on
+    // from what everyone has been seeing: the signals (hazards left on stay on) and the
+    // handbrake as they were; the horn released and the retarder off with nobody at the
+    // controls. Written straight back so every peer agrees.
+    private void TakeOverDriverState()
+    {
+        signal = (Signal)netSignal.Value;
+        signalPeakSteer = 0f;
+        handbrake = netHandbrake.Value;
+        hornHeld = false;
+        retarderStage = 0;
+        retarderActive = false;
+        if (!IsSpawned)
+            return;
+        if (netRetarderActive.Value)
+            netRetarderActive.Value = false;
+        if (netHorn.Value)
+            netHorn.Value = false;
+        if (netRetarder.Value != 0)
+            netRetarder.Value = 0;
     }
 
     // Same key both drives and exits - E while unoccupied enters, E while already the
@@ -327,7 +415,56 @@ public class Vehicle : Interactable
             RequestToggleDoorsServerRpc();
         if (keyboard.cKey.wasPressedThisFrame)
             ToggleCruise();
+
+        if (keyboard.zKey.wasPressedThisFrame)
+            SetSignal(signal == Signal.Left ? Signal.Off : Signal.Left);
+        if (keyboard.xKey.wasPressedThisFrame)
+            SetSignal(signal == Signal.Right ? Signal.Off : Signal.Right);
+        if (keyboard.bKey.wasPressedThisFrame)
+            SetSignal(signal == Signal.Hazard ? Signal.Off : Signal.Hazard);
+        hornHeld = keyboard.kKey.isPressed;
+
+        // Retarder stalk: wheel down pulls it a stage further, up eases it, J throws it off.
+        float scroll = Mouse.current != null ? Mouse.current.scroll.ReadValue().y : 0f;
+        if (scroll < -0.1f)
+            retarderStage = Mathf.Min(retarderStages, retarderStage + 1);
+        else if (scroll > 0.1f)
+            retarderStage = Mathf.Max(0, retarderStage - 1);
+        if (keyboard.jKey.wasPressedThisFrame)
+            retarderStage = 0;
+
+        // A turn signal cancels itself once the wheel has turned that way and come back.
+        if (signal == Signal.Left || signal == Signal.Right)
+        {
+            float toward = signal == Signal.Right ? currentSteerAngle : -currentSteerAngle;
+            signalPeakSteer = Mathf.Max(signalPeakSteer, toward);
+            if (signalPeakSteer > 12f && toward < 3f)
+                SetSignal(Signal.Off);
+        }
+
+        if (IsSpawned && IsOwner)
+        {
+            if (netSignal.Value != (byte)signal)
+                netSignal.Value = (byte)signal;
+            if (netHorn.Value != hornHeld)
+                netHorn.Value = hornHeld;
+            if (netRetarder.Value != retarderStage)
+                netRetarder.Value = (byte)retarderStage;
+            if (netHandbrake.Value != handbrake)
+                netHandbrake.Value = handbrake;
+        }
     }
+
+    private void SetSignal(Signal value)
+    {
+        signal = value;
+        signalPeakSteer = 0f;
+    }
+
+    // Retarder force available at a speed (N, before the stage): its power limits it high up,
+    // the slowing rotor low down.
+    private float RetarderAvailable(float speed) =>
+        Mathf.Min(retarderMaxForce, retarderMaxPowerKw * 1000f / Mathf.Max(1f, speed)) * Mathf.InverseLerp(1.5f, 6f, speed);
 
     private void ToggleCruise()
     {
@@ -470,7 +607,12 @@ public class Vehicle : Interactable
                 Vector3 floor = hit.point;
                 if (interior.Contains(floor + up * 0.1f) && Clear(floor, up, radius, height, player.transform))
                 {
-                    point = floor + up * 0.03f;
+                    // The capsule's bottom just clear of the floor: sunk into the bus's
+                    // colliders, the player's capsule would shove the moving bus (a jolt
+                    // like a slammed brake).
+                    float bottom = character != null ? character.center.y - character.height * 0.5f : 0f;
+                    float skin = character != null ? character.skinWidth : 0.08f;
+                    point = floor + up * (Mathf.Max(0f, -bottom) + skin + 0.05f);
                     return true;
                 }
                 break; // the first floor below this spot isn't usable
@@ -571,8 +713,11 @@ public class Vehicle : Interactable
         // Slightly less steering lock at top speed so it doesn't snap around, but most of it
         // stays - cutting it hard made the bus stop turning as soon as you accelerated.
         float speedFactor = Mathf.Clamp01(Mathf.Abs(forwardSpeed) / maxSpeed);
-        float targetSteer = steerInput * maxSteerAngle * Mathf.Lerp(1f, 0.7f, speedFactor);
-        currentSteerAngle = Mathf.MoveTowards(currentSteerAngle, targetSteer, steerSpeed * dt);
+        bool turningIn = Mathf.Abs(steerInput) > Mathf.Abs(steerSmoothed) && steerInput * steerSmoothed >= 0f;
+        steerSmoothed = Mathf.MoveTowards(steerSmoothed, steerInput, (turningIn ? steerInRate : steerOutRate) * dt);
+        float targetSteer = steerSmoothed * maxSteerAngle * Mathf.Lerp(1f, 0.7f, speedFactor);
+        float steerRate = steerSpeed * Mathf.Lerp(1f, 0.45f, speedFactor);
+        currentSteerAngle = Mathf.SmoothDamp(currentSteerAngle, targetSteer, ref steerVelocity, steerLag, steerRate, dt);
 
         // W/S: pedal toward the direction of travel accelerates; against it brakes, and once
         // stopped the gearbox goes into reverse (or back to drive).
@@ -603,9 +748,24 @@ public class Vehicle : Interactable
             accelerator = forwardSpeed < TopSpeed ? Mathf.Clamp01(cruiseThrottle + error * cruiseGain) : 0f;
             wantReverse = false;
         }
-        else if (!driving || Mathf.Abs(forwardSpeed) < 0.3f)
+        else if (driving && Mathf.Abs(forwardSpeed) < 0.3f)
         {
-            brake = brakeForce; // parking brake: holds the bus still when nobody is driving
+            brake = brakeForce; // standing with no pedal: held still
+        }
+
+        // Nobody driving: a gentle stop if it's still rolling, then the parking brake, both
+        // brought on gradually.
+        if (!driving)
+        {
+            if (parkingBrake <= 0f && Mathf.Abs(forwardSpeed) < 0.3f)
+                parkingBrake = 1f; // got up with the bus already standing: it stays held
+            float target = Mathf.Abs(forwardSpeed) < 1f ? 1f : unattendedBrakeShare;
+            parkingBrake = Mathf.MoveTowards(parkingBrake, target, dt * (target > parkingBrake ? 0.9f : 2f));
+            brake = Mathf.Max(brake, brakeForce * parkingBrake);
+        }
+        else
+        {
+            parkingBrake = 0f;
         }
 
         // Braking (S), the handbrake or opening the doors switch cruise control off; W on top
@@ -624,10 +784,26 @@ public class Vehicle : Interactable
 
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
             forwardSpeed, DriveWheelRadius, dt);
+
+        // Retarder: holds the bus back through the driveline while off the throttle.
+        // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).
+        retarderForce = 0f;
+        retarderActive = driving && retarderStage > 0 && throttle <= 0.05f && accelerator < 0.05f;
+        if (IsSpawned && IsOwner && netRetarderActive.Value != retarderActive)
+            netRetarderActive.Value = retarderActive;
+        if (retarderActive)
+        {
+            retarderForce = RetarderAvailable(Mathf.Abs(forwardSpeed)) * retarderStage / Mathf.Max(1, retarderStages);
+            drive -= Mathf.Sign(forwardSpeed) * retarderForce;
+            if (cruiseSpeed > 0f)
+                CancelCruise();
+        }
         if (IsSpawned && IsOwner)
         {
             if (Mathf.Abs(netEngineRpm.Value - drivetrain.Rpm) > 10f)
                 netEngineRpm.Value = drivetrain.Rpm;
+            if (Mathf.Abs(netBoost.Value - drivetrain.BoostBar) > 0.03f)
+                netBoost.Value = drivetrain.BoostBar;
             if (Mathf.Abs(netAccelerator.Value - accelerator) > 0.05f)
                 netAccelerator.Value = accelerator;
             if (Mathf.Abs(netBrake.Value - brakeAmount) > 0.05f)

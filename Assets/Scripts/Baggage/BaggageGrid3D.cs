@@ -6,13 +6,19 @@ public class BaggageGrid3D
     // support checks can tell not just that a cell is covered but by what - stacking is
     // only valid when the whole base area is covered by a single baggage type.
     private readonly BaggageItemData[,,] occupant;
+    // Cells taken by the bus itself (a stairwell reaching into the bay): never free, and
+    // nothing rests on them.
+    private readonly bool[,,] blocked;
     public Vector3Int Size { get; }
 
     public BaggageGrid3D(Vector3Int size)
     {
         Size = size;
         occupant = new BaggageItemData[size.x, size.y, size.z];
+        blocked = new bool[size.x, size.y, size.z];
     }
+
+    public void Block(Vector3Int cell) => blocked[cell.x, cell.y, cell.z] = true;
 
     public bool InBounds(Vector3Int origin, Vector3Int itemSize)
     {
@@ -27,7 +33,7 @@ public class BaggageGrid3D
         for (int x = origin.x; x < origin.x + itemSize.x; x++)
             for (int y = origin.y; y < origin.y + itemSize.y; y++)
                 for (int z = origin.z; z < origin.z + itemSize.z; z++)
-                    if (occupant[x, y, z] != null) return true;
+                    if (occupant[x, y, z] != null || blocked[x, y, z]) return true;
         return false;
     }
 

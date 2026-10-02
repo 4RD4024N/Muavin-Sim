@@ -33,6 +33,36 @@ public static class CareerProgress
     // What a finished trip is worth: a base for completing it plus a share of what it made.
     public static int XpForTrip(int tripTotal) => 150 + Mathf.Max(0, tripTotal) / 5;
 
+    // Dev tools (P): money added (or taken), a level up or down, or a fresh career.
+    public static void DevAddMoney(int amount)
+    {
+        PlayerPrefs.SetInt(MoneyKey, Money + amount);
+        PlayerPrefs.Save();
+        Changed?.Invoke();
+    }
+
+    public static void DevChangeLevel(int levels)
+    {
+        int target = Mathf.Max(1, Level + levels);
+        // Going down takes back the points: unlocked skills are refunded to spend again
+        // (the tree would show negative points otherwise).
+        if (target < Level)
+            Skills.Save(new string[0]);
+        PlayerPrefs.SetInt(XpKey, XpForLevel(target));
+        PlayerPrefs.Save();
+        Changed?.Invoke();
+    }
+
+    public static void DevReset()
+    {
+        PlayerPrefs.DeleteKey(MoneyKey);
+        PlayerPrefs.DeleteKey(XpKey);
+        PlayerPrefs.DeleteKey(TripsKey);
+        Skills.Save(new string[0]); // a fresh career has no skills
+        PlayerPrefs.Save();
+        Changed?.Invoke();
+    }
+
     // Adds a finished trip; returns how many levels it gained.
     public static int AddTrip(TripReport report)
     {

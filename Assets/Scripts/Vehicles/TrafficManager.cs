@@ -86,6 +86,8 @@ public class TrafficManager : NetworkBehaviour
     private class Shown
     {
         public GameObject root;
+        // The model's head and tail lamps (renderer, material slot), lit at night and in rain.
+        public List<(Renderer renderer, int slot, bool head)> lamps = new List<(Renderer, int, bool)>();
         public Rigidbody body;
         public Transform[] wheels;
         public float wheelRadius = 0.33f;
@@ -96,6 +98,24 @@ public class TrafficManager : NetworkBehaviour
     private Vehicle bus;
     private static readonly int GltfBaseColor = Shader.PropertyToID("baseColorFactor");
     private static readonly int UrpBaseColor = Shader.PropertyToID("_BaseColor");
+    private static readonly int GltfEmissive = Shader.PropertyToID("emissiveFactor");
+
+    public static TrafficManager Instance { get; private set; }
+
+    // Lights on (dark or raining): the lamps glow, and the nearest few cars get real beams.
+    [SerializeField] private int beamCount = 6;
+    [SerializeField] private float beamRange = 150f;
+    private bool lightsOn;
+    private readonly List<Light> beams = new List<Light>();
+    private float nextBeamPick;
+    private bool closing; // the scene is going: nothing new gets made
+
+    // Their sound: an engine and tire hum on the cars nearest the listener (trucks deeper),
+    // pitched by speed - passing cars swish by with the Doppler shift.
+    [SerializeField] private int voiceCount = 6;
+    [SerializeField] private float voiceVolume = 0.55f;
+    private readonly List<AudioSource> voices = new List<AudioSource>();
+    private AudioClip carHum, truckHum;
 
     // Server, each step: the bus's hull in the world (its front is local -X).
     private Vector3 busCenter, busForward, busRight;
@@ -103,7 +123,33 @@ public class TrafficManager : NetworkBehaviour
 
     private RoadGenerator Road => RoadGenerator.Instance != null && RoadGenerator.Instance.IsFixedRoute ? RoadGenerator.Instance : null;
 
-    private void Awake() => cars = new NetworkList<Car>();
+    private void Awake()
+    {
+        cars = new NetworkList<Car>();
+        Instance = this;
+    }
+
+    // Server: the bus sounded its horn - the car ahead of it in its lane moves over if it can,
+    // and puts its foot down anyway.
+    public void ServerHonk()
+    {
+        RoadGenerator road = Road;
+        if (!IsServer || sim == null || road == null || !BusOnRoute(road, out float busProgress, out float busLateral, out _))
+            return;
+        for (int i = 0; i < sim.Length; i++)
+        {
+            Car car = sim[i];
+            if (!car.Active || car.direction < 0 || Mathf.Abs(car.lateral - busLateral) > 2.6f)
+                continue;
+            float ahead = car.distance - busProgress;
+            if (ahead < 0f || ahead > 60f)
+                continue;
+            float other = Mathf.Approximately(targetLateral[i], OurSlowLane) ? OurFastLane : OurSlowLane;
+            if (LaneFree(road, i, other, car, 30f, 15f, busProgress, busLateral))
+                targetLateral[i] = other;
+            desiredSpeed[i] = Mathf.Min(desiredSpeed[i] + 3f, 34f);
+        }
+    }
 
     public override void OnNetworkSpawn()
     {
@@ -125,6 +171,7 @@ public class TrafficManager : NetworkBehaviour
 
     public override void OnDestroy()
     {
+        closing = true;
         foreach (Shown car in shown)
         {
             if (car.root != null)
@@ -366,6 +413,169 @@ public class TrafficManager : NetworkBehaviour
         return true;
     }
 
+    // Every peer: lamps on when it's dark or raining (WorldEnvironment), and the beams moved to
+    // the cars nearest the camera with their lights on.
+    private void UpdateLights()
+    {
+        WorldEnvironment world = WorldEnvironment.Instance;
+        bool on = world != null && (world.Darkness > 0.35f || world.Rain > 0.3f);
+        if (on != lightsOn)
+        {
+            lightsOn = on;
+            foreach (Shown view in shown)
+                SetLamps(view, on);
+        }
+
+        if (closing)
+            return;
+        beams.RemoveAll(beam => beam == null); // went with a car that was rebuilt
+        while (on && beams.Count < beamCount) // made when first needed
+        {
+            GameObject beamObject = new GameObject("TrafficBeam");
+            beamObject.transform.SetParent(transform, false);
+            Light beam = beamObject.AddComponent<Light>();
+            beam.type = LightType.Spot;
+            beam.range = 45f;
+            beam.spotAngle = 65f;
+            beam.innerSpotAngle = 30f;
+            beam.intensity = 4f;
+            beam.color = new Color(1f, 0.95f, 0.85f);
+            beam.shadows = LightShadows.None;
+            beam.enabled = false;
+            beams.Add(beam);
+        }
+        if (Time.time < nextBeamPick)
+            return;
+        nextBeamPick = Time.time + 0.25f;
+        Camera camera = Camera.main;
+        var nearest = new List<(float distance, Shown view)>();
+        if (on && camera != null)
+        {
+            Vector3 eye = camera.transform.position;
+            foreach (Shown view in shown)
+            {
+                if (view.root == null || !view.root.activeSelf || view.lamps.Count == 0)
+                    continue;
+                float distance = Vector3.Distance(eye, view.root.transform.position);
+                if (distance < beamRange)
+                    nearest.Add((distance, view));
+            }
+            nearest.Sort((a, b) => a.distance.CompareTo(b.distance));
+        }
+        for (int b = 0; b < beams.Count; b++)
+        {
+            Light beam = beams[b];
+            beam.enabled = b < nearest.Count;
+            if (!beam.enabled)
+                continue;
+            Shown view = nearest[b].view;
+            Transform car = view.root.transform;
+            float halfLength = Sizes[view.model].x * 0.5f;
+            beam.transform.SetParent(car, false);
+            beam.transform.localPosition = new Vector3(0f, 0.75f, halfLength + 0.1f);
+            beam.transform.localRotation = Quaternion.Euler(6f, 0f, 0f);
+        }
+    }
+
+    private void UpdateVoices()
+    {
+        if (closing)
+            return;
+        voices.RemoveAll(voice => voice == null);
+        if (carHum == null)
+        {
+            carHum = BuildHum("TrafficCarHum", 95f, 1);
+            truckHum = BuildHum("TrafficTruckHum", 55f, 2);
+        }
+        while (voices.Count < voiceCount)
+        {
+            GameObject voiceObject = new GameObject("TrafficVoice");
+            voiceObject.transform.SetParent(transform, false);
+            AudioSource source = ProceduralAudio.AddLoopSource(voiceObject, carHum, 5f, 120f);
+            source.dopplerLevel = 1.2f;
+            source.volume = 0f;
+            voices.Add(source);
+        }
+        Camera camera = Camera.main;
+        var nearest = new List<(float distance, Shown view)>();
+        if (camera != null)
+        {
+            Vector3 ear = camera.transform.position;
+            foreach (Shown view in shown)
+            {
+                if (view.root == null || !view.root.activeSelf)
+                    continue;
+                float distance = Vector3.Distance(ear, view.root.transform.position);
+                if (distance < 120f)
+                    nearest.Add((distance, view));
+            }
+            nearest.Sort((a, b) => a.distance.CompareTo(b.distance));
+        }
+        for (int v = 0; v < voices.Count; v++)
+        {
+            AudioSource voice = voices[v];
+            if (v >= nearest.Count)
+            {
+                voice.volume = 0f;
+                if (voice.isPlaying)
+                    voice.Stop();
+                continue;
+            }
+            Shown view = nearest[v].view;
+            bool truck = view.model >= (byte)Model.Minibus;
+            AudioClip clip = truck ? truckHum : carHum;
+            if (voice.transform.parent != view.root.transform)
+            {
+                voice.transform.SetParent(view.root.transform, false);
+                voice.transform.localPosition = new Vector3(0f, 0.6f, 0f);
+            }
+            if (voice.clip != clip)
+                voice.clip = clip;
+            if (!voice.isPlaying)
+            {
+                voice.timeSamples = Random.Range(0, clip.samples);
+                voice.Play();
+            }
+            int index = shown.IndexOf(view);
+            float speed = index >= 0 && cars != null && index < cars.Count ? cars[index].speed : 20f;
+            voice.pitch = (truck ? 0.7f : 0.8f) + speed / 40f;
+            voice.volume = voiceVolume * Mathf.Clamp01(0.25f + speed / 25f);
+        }
+    }
+
+    // A passing vehicle: a low engine drone (harmonics of a firing tone) under tire roar.
+    private static AudioClip BuildHum(string name, float firingHz, int seed)
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = rate * 2;
+        var random = new System.Random(seed);
+        float[] samples = ProceduralAudio.BandNoise(length, 120f, 1400f, random);
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float engine = 0f;
+            for (int h = 1; h <= 4; h++)
+                engine += Mathf.Sin(2f * Mathf.PI * firingHz * h * t) / h;
+            samples[i] = samples[i] * 0.8f + engine * 0.35f;
+        }
+        return ProceduralAudio.ToClip(name, samples, 0.7f);
+    }
+
+    private static void SetLamps(Shown view, bool on)
+    {
+        var block = new MaterialPropertyBlock();
+        foreach (var lamp in view.lamps)
+        {
+            if (lamp.renderer == null)
+                continue;
+            lamp.renderer.GetPropertyBlock(block, lamp.slot);
+            Color glow = lamp.head ? new Color(1f, 0.97f, 0.88f) * (on ? 4f : 0.4f) : new Color(1f, 0.05f, 0.03f) * (on ? 2.5f : 0.5f);
+            block.SetColor(GltfEmissive, glow);
+            block.SetColor("_EmissionColor", glow);
+            lamp.renderer.SetPropertyBlock(block, lamp.slot);
+        }
+    }
+
     private static Model PickModel()
     {
         float total = 0f;
@@ -385,6 +595,8 @@ public class TrafficManager : NetworkBehaviour
 
     private void Show(float dt)
     {
+        UpdateLights();
+        UpdateVoices();
         RoadGenerator road = Road;
         if (road == null)
             return;
@@ -504,6 +716,25 @@ public class TrafficManager : NetworkBehaviour
             }
             view.wheelRadius = Mathf.Max(0.1f, radius > 0f ? radius : view.wheelRadius);
         }
+
+        // The head and tail lamps, by their materials.
+        view.lamps.Clear();
+        if (model != null)
+        {
+            foreach (Renderer renderer in view.root.GetComponentsInChildren<Renderer>(true))
+            {
+                Material[] slots = renderer.sharedMaterials;
+                for (int m = 0; m < slots.Length; m++)
+                {
+                    string name = slots[m] != null ? slots[m].name : "";
+                    if (name.StartsWith("Car_Headlight"))
+                        view.lamps.Add((renderer, m, true));
+                    else if (name.StartsWith("Car_Taillight"))
+                        view.lamps.Add((renderer, m, false));
+                }
+            }
+        }
+        SetLamps(view, lightsOn);
 
         // The paint: the model's "Car_Paint" material, or the placeholder's body.
         var block = new MaterialPropertyBlock();

@@ -101,6 +101,30 @@ public class MultiplayerMenu : MonoBehaviour
             broadcastService.SetPlayerCount(networkManager.ConnectedClientsIds.Count);
     }
 
+    // The title screen (MainMenu) shows the lobby only when Multiplayer is chosen.
+    public void SetVisible(bool visible)
+    {
+        if (panelRoot != null)
+            panelRoot.SetActive(visible);
+        if (visible)
+            ShowBrowsePanel();
+    }
+
+    // A game of one's own from the title screen: hosted, not advertised on the LAN, no password.
+    public bool StartPrivateHost()
+    {
+        NetworkManager networkManager = NetworkManager.Singleton;
+        if (networkManager == null || networkManager.IsListening)
+            return false;
+        networkManager.GetComponent<NetworkGameManager>()?.SetRoomPassword(string.Empty);
+        networkManager.NetworkConfig.ConnectionData = Array.Empty<byte>();
+        if (!networkManager.StartHost())
+            return false;
+        joinInProgress = false;
+        CloseMenuForGameplay();
+        return true;
+    }
+
     private void ShowBrowsePanel()
     {
         SetStatus(string.Empty);
@@ -139,7 +163,7 @@ public class MultiplayerMenu : MonoBehaviour
 
         string roomName = roomNameInput != null && !string.IsNullOrWhiteSpace(roomNameInput.text)
             ? roomNameInput.text.Trim()
-            : "Player's Room";
+            : "Muavin odası";
 
         bool wantsPassword = roomPasswordToggle != null && roomPasswordToggle.isOn;
         string password = roomPasswordInput != null ? roomPasswordInput.text : string.Empty;
@@ -162,7 +186,7 @@ public class MultiplayerMenu : MonoBehaviour
 
         if (!networkManager.StartHost())
         {
-            SetStatus("Failed to start hosting.");
+            SetStatus("Oda açılamadı.");
             return;
         }
 
@@ -215,7 +239,7 @@ public class MultiplayerMenu : MonoBehaviour
         CreateRowLabel(row.transform, $"{room.PlayerCount}/{room.MaxPlayers}", 55f);
         CreateRowLabel(row.transform, $"{room.Ping} ms", 55f);
 
-        Button joinButton = CreateSmallButton(row.transform, "Join", 70f);
+        Button joinButton = CreateSmallButton(row.transform, "Katıl", 70f);
         bool isFull = room.PlayerCount >= room.MaxPlayers;
         joinButton.interactable = !isFull;
 
@@ -264,12 +288,12 @@ public class MultiplayerMenu : MonoBehaviour
 
         pendingJoinRoom = null;
         joinInProgress = true;
-        SetStatus($"Connecting to {room.Name}...");
+        SetStatus($"{room.Name} odasına bağlanılıyor...");
 
         if (!networkManager.StartClient())
         {
             joinInProgress = false;
-            SetStatus("Failed to start connecting.");
+            SetStatus("Bağlantı başlatılamadı.");
             ShowBrowsePanel();
         }
     }
@@ -293,7 +317,7 @@ public class MultiplayerMenu : MonoBehaviour
 
         joinInProgress = false;
         string reason = NetworkManager.Singleton != null ? NetworkManager.Singleton.DisconnectReason : string.Empty;
-        SetStatus(string.IsNullOrEmpty(reason) ? "Could not connect to room." : reason);
+        SetStatus(string.IsNullOrEmpty(reason) ? "Odaya bağlanılamadı." : reason);
         ShowBrowsePanel();
     }
 
@@ -321,7 +345,7 @@ public class MultiplayerMenu : MonoBehaviour
         layoutElement.preferredWidth = width;
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 14;
         text.alignment = TextAnchor.MiddleLeft;
         text.color = UiTheme.TextPrimary;
@@ -350,7 +374,7 @@ public class MultiplayerMenu : MonoBehaviour
         textRect.sizeDelta = Vector2.zero;
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 14;
         text.alignment = TextAnchor.MiddleCenter;
         text.color = Color.white;

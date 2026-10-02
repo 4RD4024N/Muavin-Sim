@@ -19,6 +19,53 @@ public static class UiTheme
     public static readonly Color Success = new Color(0.35f, 0.78f, 0.45f, 1f);
     public static readonly Color Warning = new Color(0.95f, 0.65f, 0.25f, 1f);
 
+    // The game's typeface (Rubik, Resources/Fonts - SIL OFL), the built-in font without it.
+    private static Font font;
+    public static Font Font => font != null ? font : font = Resources.Load<Font>("Fonts/Rubik") ?? Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+
+    // The material for 3D text (TextMesh) in the world: depth-tested (Resources/Shaders/Text3D),
+    // fed the font's glyph atlas - kept current when the dynamic font rebuilds it.
+    private static Material text3D;
+    public static Material Text3DMaterial
+    {
+        get
+        {
+            if (text3D != null)
+                return text3D;
+            Shader shader = Shader.Find("Muavin/Text3D");
+            if (shader == null)
+                return Font.material;
+            text3D = new Material(shader) { name = "Text3D" };
+            text3D.mainTexture = Font.material.mainTexture;
+            Font.textureRebuilt += rebuilt =>
+            {
+                if (rebuilt == Font && text3D != null)
+                    text3D.mainTexture = rebuilt.material.mainTexture;
+            };
+            return text3D;
+        }
+    }
+
+    // Every TextMesh in the loaded scene drawn with it (the ones built at edit time).
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void UseDepthTestedText()
+    {
+        FixSceneText();
+        UnityEngine.SceneManagement.SceneManager.sceneLoaded += (_, _) => FixSceneText();
+    }
+
+    private static void FixSceneText()
+    {
+        foreach (TextMesh text in Object.FindObjectsByType<TextMesh>(FindObjectsInactive.Include))
+        {
+            if (text.font == Font && text.TryGetComponent(out MeshRenderer renderer))
+                renderer.sharedMaterial = Text3DMaterial;
+        }
+    }
+
+    public static readonly Color Danger = new Color(0.94f, 0.36f, 0.32f, 1f);
+    public static readonly Color Panel = new Color(0.06f, 0.07f, 0.1f, 0.78f); // HUD backdrops
+
     private static Sprite panelSprite;
     private static Sprite fieldSprite;
     private static Sprite buttonSprite;

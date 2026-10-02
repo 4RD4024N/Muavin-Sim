@@ -38,7 +38,7 @@ public class NetworkGameManager : MonoBehaviour
         if (connectedCount >= maxPlayers)
         {
             response.Approved = false;
-            response.Reason = "Server is full.";
+            response.Reason = "Oda dolu.";
             response.Pending = false;
             return;
         }
@@ -52,7 +52,7 @@ public class NetworkGameManager : MonoBehaviour
             if (suppliedHash != expectedPasswordHash)
             {
                 response.Approved = false;
-                response.Reason = "Incorrect password.";
+                response.Reason = "Şifre yanlış.";
                 response.Pending = false;
                 return;
             }

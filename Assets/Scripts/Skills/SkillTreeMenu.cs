@@ -149,7 +149,7 @@ public class SkillTreeMenu : MonoBehaviour
         textRect.offsetMax = new Vector2(-6f, -4f);
 
         Text text = textObj.AddComponent<Text>();
-        text.font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        text.font = UiTheme.Font;
         text.fontSize = 13;
         text.alignment = TextAnchor.MiddleCenter;
         text.color = Color.white;

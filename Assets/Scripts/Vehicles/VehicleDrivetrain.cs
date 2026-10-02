@@ -1,12 +1,17 @@
 using System;
 using UnityEngine;
 
-// Coach diesel + 12-speed automated manual gearbox (ZF TraXon overdrive-style ratios): the
-// engine pulls hardest low down (flat torque 1000-1400 rpm) and holds most of it up to rated
-// power around 1900 rpm, governor at ~2050 rpm. Tuned with the bus's 8 t mass and the drag in
-// Vehicle for 0-50 km/h in ~8 s and a 150 km/h top speed, reached in the overdrive 12th at
-// ~1900 rpm; the gears are a little long, so each one pulls for a while before the next.
-// Since raised ~20% on request (1320 Nm flat), so it pulls noticeably harder.
+// Coach diesel + 12-speed automated manual gearbox (ZF TraXon overdrive-style ratios).
+// The torque curve is shaped like a modern 10-11 l coach engine's (OM470-like): peak torque on
+// a plateau at 1100-1400 rpm, then falling so the power stays flat at its peak from 1400 to
+// 1800 rpm (~205 kW), the governor drooping it off past 1900 and cutting at ~2050. Scaled to
+// the bus's 8 t (the same torque per tonne as the real 2100 Nm engine in a 13 t coach).
+//
+// The curve is steady-state, at the boost the turbo holds at that rpm. The turbo really
+// limits it: below the boost it needs, there isn't the air to burn the fuel, so the torque falls
+// toward the naturally-aspirated share. Boost builds with exhaust flow - slowly low down, quickly
+// high up (turbo lag) - bleeds off when the throttle closes or during a shift, and the wastegate
+// holds it at maxBoostBar from ~1400 rpm.
 //
 // Automatic by default (pulls away in a higher gear like a real AMT); Shift/Ctrl shift by
 // hand and switch to manual, M goes back to automatic.
@@ -18,18 +23,27 @@ public class VehicleDrivetrain
 {
     [Tooltip("Engine torque (Nm) by rpm at full throttle.")]
     [SerializeField] private AnimationCurve torqueCurve = new AnimationCurve(
-        new Keyframe(600f, 800f), new Keyframe(800f, 1090f), new Keyframe(1000f, 1320f),
-        new Keyframe(1400f, 1320f), new Keyframe(1700f, 1310f), new Keyframe(1900f, 1270f),
-        new Keyframe(2000f, 1180f), new Keyframe(2150f, 0f));
+        new Keyframe(600f, 700f), new Keyframe(800f, 1000f), new Keyframe(1000f, 1300f),
+        new Keyframe(1100f, 1350f), new Keyframe(1400f, 1350f), new Keyframe(1600f, 1220f),
+        new Keyframe(1800f, 1080f), new Keyframe(1900f, 1000f), new Keyframe(2000f, 820f),
+        new Keyframe(2150f, 0f));
     [SerializeField] private float idleRpm = 600f;
     [SerializeField] private float redlineRpm = 2050f; // governor cuts fuel here
     // Engine drag with the throttle closed (engine braking), Nm at idle and at redline.
     [SerializeField] private Vector2 engineBrakeTorque = new Vector2(40f, 120f);
     // How fast the engine speed can change, rpm per second.
     [SerializeField] private float rpmChangeRate = 3000f;
-    // Turbo: torque available without boost, and how fast boost builds (per second).
-    [SerializeField, Range(0f, 1f)] private float torqueWithoutBoost = 0.5f;
-    [SerializeField] private float boostBuildRate = 1.2f;
+    [Header("Turbo")]
+    [SerializeField] private float maxBoostBar = 2.5f;
+    // Share of maxBoostBar the turbo can hold at full load, by rpm (the wastegate opens at 1).
+    [SerializeField] private AnimationCurve boostByRpm = new AnimationCurve(
+        new Keyframe(650f, 0f), new Keyframe(1000f, 0.55f), new Keyframe(1200f, 0.88f),
+        new Keyframe(1400f, 1f), new Keyframe(2200f, 1f));
+    // Torque share the engine makes with no boost at all (naturally aspirated).
+    [SerializeField, Range(0f, 1f)] private float torqueWithoutBoost = 0.45f;
+    // Spool-up time constant at 800 rpm (x) and from 1600 rpm (y); bleed-off when unloaded.
+    [SerializeField] private Vector2 spoolSeconds = new Vector2(1.6f, 0.45f);
+    [SerializeField] private float bleedSeconds = 0.8f; // a shift (0.6 s) leaves about half
 
     [Header("Gearbox")]
     [SerializeField] private float[] forwardRatios =
@@ -55,7 +69,10 @@ public class VehicleDrivetrain
     public int Gear { get; private set; } = 3;
     public bool Manual { get; private set; }
     public float Rpm { get; private set; }
-    public float Boost { get; private set; } // turbo, 0-1
+    public float BoostBar { get; private set; } // turbo, gauge pressure
+    public float MaxBoostBar => maxBoostBar;
+    public float Torque { get; private set; }   // Nm at the crank, last step
+    public float PowerKw => Torque * Rpm * 2f * Mathf.PI / 60f / 1000f;
     public bool IsRunning { get; private set; }
     public float RedlineRpm => redlineRpm;
     public float IdleRpm => idleRpm;
@@ -100,7 +117,8 @@ public class VehicleDrivetrain
         if (!running)
         {
             Rpm = Mathf.MoveTowards(Rpm, 0f, idleRpm * 2f * dt);
-            Boost = 0f;
+            BoostBar = Mathf.MoveTowards(BoostBar, 0f, maxBoostBar * dt);
+            Torque = 0f;
             shiftTimer = 0f;
             return 0f;
         }
@@ -126,6 +144,7 @@ public class VehicleDrivetrain
             shiftTimer -= dt;
             Rpm = Mathf.MoveTowards(Rpm, Mathf.Max(coupledRpm, idleRpm), rpmChangeRate * dt);
             UpdateBoost(0f, dt);
+            Torque = 0f;
             return 0f;
         }
 
@@ -144,11 +163,17 @@ public class VehicleDrivetrain
         float direction = Gear == -1 ? -1f : 1f;
         if (accelerator > 0.01f)
         {
-            float torque = accelerator * torqueCurve.Evaluate(Rpm) * Mathf.Lerp(torqueWithoutBoost, 1f, Boost);
+            // The fuel asked for, limited by the air the boost brings in.
+            float full = torqueCurve.Evaluate(Rpm);
+            float needed = maxBoostBar * boostByRpm.Evaluate(Rpm);
+            float air = needed > 0.01f ? Mathf.Clamp01(BoostBar / needed) : 1f;
+            float torque = Mathf.Min(accelerator * full, full * Mathf.Lerp(torqueWithoutBoost, 1f, air));
             if (Rpm >= redlineRpm)
                 torque = 0f; // governor
+            Torque = torque;
             return direction * torque * ratio * efficiency / Mathf.Max(0.05f, wheelRadius);
         }
+        Torque = 0f;
 
         // Engine braking: only with the clutch closed and the bus actually rolling.
         if (clutchSlipping || speed < 1f)
@@ -162,11 +187,16 @@ public class VehicleDrivetrain
 
     private float CurrentRatio => Gear == -1 ? reverseRatio : forwardRatios[Mathf.Clamp(Gear - 1, 0, forwardRatios.Length - 1)];
 
-    // Turbo lag: boost builds under load above ~900 rpm, and bleeds off without it.
+    // Turbo lag: the boost heads for what the turbo holds at this rpm and load - slowly with
+    // little exhaust low down, quickly high up - and bleeds off fast without load.
     private void UpdateBoost(float accelerator, float dt)
     {
-        float target = accelerator > 0.1f && Rpm > 900f ? accelerator : 0.2f * accelerator;
-        Boost = Mathf.MoveTowards(Boost, target, boostBuildRate * dt);
+        float target = maxBoostBar * boostByRpm.Evaluate(Rpm) * Mathf.Pow(Mathf.Clamp01(accelerator), 1.2f);
+        target = Mathf.Max(target, 0.03f * Mathf.InverseLerp(0f, idleRpm, Rpm)); // a whiff at idle
+        float seconds = target > BoostBar
+            ? Mathf.Lerp(spoolSeconds.x, spoolSeconds.y, Mathf.InverseLerp(800f, 1600f, Rpm))
+            : bleedSeconds;
+        BoostBar = Mathf.Lerp(BoostBar, target, 1f - Mathf.Exp(-dt / Mathf.Max(0.01f, seconds)));
     }
 
     // Up when the engine passes the shift point for this throttle; down when the rpm drops

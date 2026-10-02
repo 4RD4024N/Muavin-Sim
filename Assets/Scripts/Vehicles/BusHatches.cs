@@ -51,7 +51,7 @@ public class BusHatches : NetworkBehaviour
         upLocal = new Vector3[count];
         amount = new float[count];
         sounds = new AudioSource[count];
-        AudioClip hiss = ProceduralAudio.AirHiss("HatchHiss", 0.6f, 0.18f, 500f, 5000f, 2468);
+        AudioClip clunk = ProceduralAudio.Clunk("HatchLatch", 0.35f, 2468);
         Vector3 scale = transform.lossyScale;
         BoxCollider hull = GetComponent<BoxCollider>();
         Vector3 hullCenter = hull != null ? hull.center : Vector3.zero;
@@ -75,7 +75,7 @@ public class BusHatches : NetworkBehaviour
             outLocal[i] = Vector3.Scale(outward * stepOut, new Vector3(1f / scale.x, 1f / scale.y, 1f / scale.z));
             upLocal[i] = new Vector3(0f, height * 0.95f / Mathf.Max(0.0001f, scale.y), 0f);
 
-            AudioSource sound = ProceduralAudio.AddLoopSource(hatch.gameObject, hiss, 2f, 30f);
+            AudioSource sound = ProceduralAudio.AddLoopSource(hatch.gameObject, clunk, 2f, 30f);
             sound.loop = false;
             sound.volume = 0.45f;
             sounds[i] = sound;

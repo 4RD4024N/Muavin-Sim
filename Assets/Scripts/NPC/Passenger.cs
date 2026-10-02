@@ -22,10 +22,12 @@ public class Passenger : NetworkBehaviour
     [Header("Satisfaction (0-100)")]
     [SerializeField] private float startingSatisfaction = 75f;
     [SerializeField] private float waitingDecay = 0.1f;          // per second while waiting for bags
-    [SerializeField] private float comfortableAcceleration = 2.5f; // m/s², smoothed ride acceleration
-    [SerializeField] private float harshRidePenalty = 2f;        // per second, per m/s² over comfortable
-    [SerializeField] private float crashAcceleration = 6f;
-    [SerializeField] private float crashPenalty = 12f;
+    // Ride comfort: they put up with a fair bit of a bus's swaying and braking - only really
+    // rough driving costs much, and slowly.
+    [SerializeField] private float comfortableAcceleration = 3.2f; // m/s², smoothed ride acceleration
+    [SerializeField] private float harshRidePenalty = 0.6f;      // per second, per m/s² over comfortable
+    [SerializeField] private float crashAcceleration = 7.5f;
+    [SerializeField] private float crashPenalty = 6f;
     [SerializeField] private float calmRecovery = 0.05f;         // per second on a smooth ride, nothing wanted
     [SerializeField] private float thirstDecay = 0.4f;           // per second while a request waits
     [SerializeField] private float servedBonus = 15f;            // for a full cup; scaled by how full
@@ -37,8 +39,8 @@ public class Passenger : NetworkBehaviour
     [SerializeField] private Vector2 speedingComplaintDelay = new Vector2(20f, 45f);
 
     [Header("Requests (seconds)")]
-    [SerializeField] private Vector2 firstRequestDelay = new Vector2(15f, 30f);
-    [SerializeField] private Vector2 nextRequestDelay = new Vector2(40f, 80f);
+    [SerializeField] private Vector2 firstRequestDelay = new Vector2(50f, 110f);
+    [SerializeField] private Vector2 nextRequestDelay = new Vector2(140f, 280f);
     // How long they wait for what they asked for before giving up (and sulking).
     [SerializeField] private float requestPatience = 60f;
     [SerializeField] private float gaveUpPenalty = 10f;
@@ -69,6 +71,9 @@ public class Passenger : NetworkBehaviour
     private PassengerTicketHolder ticketHolder;
     private BusInterior interior;
     private TextMesh label;
+    // A small icon over the head (a drink wanted, a ticket to check, or unhappy); the words
+    // (request, mood, what they say) only when the local player looks at them.
+    private SpriteRenderer icon;
     private string speech;
     private float speechUntil;
 
@@ -108,6 +113,7 @@ public class Passenger : NetworkBehaviour
         humanAnimator = GetComponentInChildren<HumanAnimator>();
         ticketHolder = GetComponent<PassengerTicketHolder>();
         label = CreateLabel(transform);
+        icon = CreateIcon(transform);
     }
 
     private void OnEnable() => All.Add(this);
@@ -391,25 +397,51 @@ public class Passenger : NetworkBehaviour
         if (!inTrip.Value)
         {
             label.text = "";
+            if (icon != null)
+                icon.enabled = false;
             return;
         }
 
-        var text = new System.Text.StringBuilder();
-        if (Time.time < speechUntil && !string.IsNullOrEmpty(speech))
-            text.Append($"<color=#FFFFFF><i>\"{speech}\"</i></color>\n");
-        if (WantedDrink != DrinkType.None)
-            text.Append($"<color=#FFFFFF>{DrinkTypes.DisplayName(WantedDrink)} istiyor ({RequestSecondsLeft:0})</color>\n");
-        if (IsSeated && !TicketChecked)
-            text.Append("<color=#9FD3FF>Bilet?</color>\n");
-
+        Camera viewer = FindViewerCamera();
+        Vector3 head = label.transform.position;
+        float distance = viewer != null ? Vector3.Distance(viewer.transform.position, head) : 99f;
+        bool lookedAt = viewer != null && distance < 10f
+                        && Vector3.Angle(viewer.transform.forward, head - Vector3.up * 0.6f - viewer.transform.position) < Mathf.Lerp(14f, 5f, distance / 10f);
+        bool speaking = Time.time < speechUntil && !string.IsNullOrEmpty(speech) && distance < 14f;
         float value = satisfaction.Value;
-        string color = value >= 70f ? "#6BE36B" : value >= 40f ? "#F2D24B" : "#F25A4B";
-        text.Append($"<color={color}>%{value:0}</color>");
+
+        var text = new System.Text.StringBuilder();
+        if (speaking)
+            text.Append($"<color=#FFFFFF><i>\"{speech}\"</i></color>\n");
+        if (lookedAt)
+        {
+            if (WantedDrink != DrinkType.None)
+                text.Append($"<color=#FFD58A>{DrinkTypes.DisplayName(WantedDrink)} istiyor ({RequestSecondsLeft:0})</color>\n");
+            if (IsSeated && !TicketChecked)
+                text.Append("<color=#9FD3FF>Bileti kontrol edilmedi</color>\n");
+            string color = value >= 70f ? "#6BE36B" : value >= 40f ? "#F2D24B" : "#F25A4B";
+            text.Append($"<color={color}>Memnuniyet %{value:0}</color>");
+        }
         label.text = text.ToString();
 
-        Camera viewer = FindViewerCamera();
+        // The icon: the most pressing thing about them, hidden while their words show.
+        WorldIcons.Kind? kind = WantedDrink != DrinkType.None ? WorldIcons.Kind.Drink
+            : IsSeated && !TicketChecked ? WorldIcons.Kind.Ticket
+            : value < 40f ? WorldIcons.Kind.Unhappy
+            : (WorldIcons.Kind?)null;
+        if (icon != null)
+        {
+            icon.enabled = kind.HasValue && !lookedAt && distance < 40f;
+            if (kind.HasValue)
+                icon.sprite = WorldIcons.Get(kind.Value);
+        }
+
         if (viewer != null)
+        {
             label.transform.rotation = Quaternion.LookRotation(label.transform.position - viewer.transform.position);
+            if (icon != null)
+                icon.transform.rotation = Quaternion.LookRotation(icon.transform.position - viewer.transform.position);
+        }
     }
 
     private static Camera cachedViewer;
@@ -427,13 +459,26 @@ public class Passenger : NetworkBehaviour
         return cachedViewer;
     }
 
+    private static SpriteRenderer CreateIcon(Transform parent)
+    {
+        GameObject iconObj = new GameObject("PassengerIcon");
+        iconObj.transform.SetParent(parent, false);
+        iconObj.transform.localPosition = new Vector3(0f, 2.2f, 0f);
+        iconObj.transform.localScale = Vector3.one * 0.3f;
+        SpriteRenderer renderer = iconObj.AddComponent<SpriteRenderer>();
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        renderer.receiveShadows = false;
+        renderer.enabled = false;
+        return renderer;
+    }
+
     private static TextMesh CreateLabel(Transform parent)
     {
         GameObject labelObj = new GameObject("PassengerLabel");
         labelObj.transform.SetParent(parent, false);
         labelObj.transform.localPosition = new Vector3(0f, 2.05f, 0f);
 
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh text = labelObj.AddComponent<TextMesh>();
         text.font = font;
         text.fontSize = 48;
@@ -441,7 +486,7 @@ public class Passenger : NetworkBehaviour
         text.anchor = TextAnchor.LowerCenter;
         text.alignment = TextAlignment.Center;
         text.richText = true;
-        labelObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        labelObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
         return text;
     }
 }

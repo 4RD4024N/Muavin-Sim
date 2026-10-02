@@ -889,7 +889,7 @@ public class RoadGenerator : NetworkBehaviour
         GameObject textObj = new GameObject("Text");
         textObj.transform.SetParent(point, false);
         textObj.transform.localRotation = Quaternion.LookRotation(Vector3.left, Vector3.up);
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
         TextMesh mesh = textObj.AddComponent<TextMesh>();
         mesh.font = font;
         mesh.text = text;
@@ -897,6 +897,6 @@ public class RoadGenerator : NetworkBehaviour
         mesh.characterSize = characterSize;
         mesh.anchor = TextAnchor.MiddleCenter;
         mesh.color = color;
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = UiTheme.Text3DMaterial;
     }
 }

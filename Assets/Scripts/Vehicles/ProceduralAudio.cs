@@ -69,6 +69,23 @@ public static class ProceduralAudio
         return ToClip(name, samples, 0.9f);
     }
 
+    // A latch letting go and a panel shifting (luggage bay doors, the engine cover): a dull
+    // knock - a low thump under a short burst of low-mid noise - no air in it.
+    public static AudioClip Clunk(string name, float seconds, int seed)
+    {
+        int length = Mathf.RoundToInt(seconds * SampleRate);
+        float[] samples = BandNoise(length, 90f, 1100f, new System.Random(seed));
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / SampleRate;
+            float attack = Mathf.Clamp01(t / 0.003f);
+            float release = Mathf.Clamp01((seconds - t) / 0.03f);
+            float thump = Mathf.Sin(2f * Mathf.PI * 72f * t) * Mathf.Exp(-t / 0.09f) * 1.4f;
+            samples[i] = (samples[i] * Mathf.Exp(-t / 0.045f) + thump) * attack * release;
+        }
+        return ToClip(name, samples, 0.8f);
+    }
+
     public static AudioClip ToClip(string name, float[] samples, float peakLevel)
     {
         float mean = 0f;

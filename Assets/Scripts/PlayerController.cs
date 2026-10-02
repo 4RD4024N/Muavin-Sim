@@ -58,6 +58,35 @@ public class PlayerController : NetworkBehaviour
     [Header("Vehicle Driving Camera (locked TPS view, scaled for vehicle size)")]
     [SerializeField] private Vector3 vehicleCameraLocalPosition = new Vector3(0f, 4f, -12f);
     [SerializeField] private Vector3 vehicleCameraLocalEuler = new Vector3(18f, 0f, 0f);
+
+    // View settings (ESC menu, saved on this machine): the camera's field of view, and how far
+    // the third-person and chase cameras sit back (a factor on their offsets).
+    public static float FieldOfView
+    {
+        get => PlayerPrefs.GetFloat("Settings.FieldOfView", 60f);
+        set { PlayerPrefs.SetFloat("Settings.FieldOfView", Mathf.Clamp(value, 50f, 100f)); PlayerPrefs.Save(); }
+    }
+
+    public static float CameraDistance
+    {
+        get => PlayerPrefs.GetFloat("Settings.CameraDistance", 1f);
+        set { PlayerPrefs.SetFloat("Settings.CameraDistance", Mathf.Clamp(value, 0.6f, 2f)); PlayerPrefs.Save(); }
+    }
+
+    // Re-applies the camera for the current mode (after a view setting changed).
+    public void ApplyViewSettings()
+    {
+        if (drivingVehicle != null)
+            ApplyDriveCamera();
+        else
+            ApplyCameraMode();
+    }
+
+    private void ApplyFieldOfView()
+    {
+        if (cameraTransform != null && cameraTransform.TryGetComponent(out Camera view))
+            view.fieldOfView = FieldOfView;
+    }
     // V while driving: the chase view above, or the cockpit - from the driver's eyes, over the
     // wheel at the gauges (entered with it when walking in first person).
     [SerializeField] private float cockpitMaxYaw = 160f;
@@ -158,6 +187,7 @@ public class PlayerController : NetworkBehaviour
     private void Awake()
     {
         controller = GetComponent<CharacterController>();
+        CharacterContacts.Register(controller); // never shoves the bus it stands in
         networkTransform = GetComponent<NetworkTransform>();
         inputActions = new InputSystem_Actions();
 
@@ -568,6 +598,7 @@ public class PlayerController : NetworkBehaviour
 
     private void LateUpdate()
     {
+        CharacterContacts.Keep(controller);
         UpdateFigurePose();
         if (IsOwner && drivingVehicle != null && cockpitView && cameraRigRoot != null)
             cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition,
@@ -581,6 +612,7 @@ public class PlayerController : NetworkBehaviour
     {
         if (drivingVehicle == null)
             return;
+        ApplyFieldOfView();
         if (cockpitView)
         {
             cockpitYaw = 0f;
@@ -598,7 +630,7 @@ public class PlayerController : NetworkBehaviour
                 cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
             }
             if (cameraTransform != null)
-                cameraTransform.SetLocalPositionAndRotation(vehicleCameraLocalPosition, Quaternion.Euler(vehicleCameraLocalEuler));
+                cameraTransform.SetLocalPositionAndRotation(vehicleCameraLocalPosition * CameraDistance, Quaternion.Euler(vehicleCameraLocalEuler));
         }
         if (visualBodyRenderers != null)
         {
@@ -906,7 +938,10 @@ public class PlayerController : NetworkBehaviour
         transform.position = exitWorldPosition;
         if (facing.HasValue)
             transform.rotation = Quaternion.Euler(0f, facing.Value.eulerAngles.y, 0f);
-        controller.enabled = true;
+        // The capsule comes on a moment later, once the player rides with the bus: switched on
+        // the same instant, it caught on the moving bus and jolted it like a slammed brake.
+        controller.enabled = false;
+        Invoke(nameof(EnableControllerAfterExit), 0.3f);
 
         inputActions.Player.Enable();
 
@@ -921,6 +956,15 @@ public class PlayerController : NetworkBehaviour
 
         if (interactionPromptRoot != null)
             interactionPromptRoot.SetActive(false);
+    }
+
+    private void EnableControllerAfterExit()
+    {
+        if (drivingVehicle == null && controller != null)
+        {
+            verticalVelocity = Vector3.zero; // no fall built up while it was off
+            controller.enabled = true;
+        }
     }
 
     // Walking in/out through a door: parent to the bus while the feet are inside its cabin,
@@ -1015,6 +1059,7 @@ public class PlayerController : NetworkBehaviour
 
     private void ApplyCameraMode()
     {
+        ApplyFieldOfView();
         // Always first person inside the bus: a third-person camera would sit outside the
         // hull, and its aim ray would hit the hull (the "drive" prompt) instead of passengers.
         CameraMode effectiveMode = currentInterior != null ? CameraMode.Fps : cameraMode;
@@ -1028,11 +1073,11 @@ public class PlayerController : NetworkBehaviour
                     cameraTransform.localRotation = Quaternion.identity;
                     break;
                 case CameraMode.Tps:
-                    cameraTransform.localPosition = tpsCameraLocalPosition;
+                    cameraTransform.localPosition = tpsCameraLocalPosition * CameraDistance;
                     cameraTransform.localRotation = Quaternion.identity;
                     break;
                 case CameraMode.LockedTps:
-                    cameraTransform.localPosition = lockedTpsCameraLocalPosition;
+                    cameraTransform.localPosition = lockedTpsCameraLocalPosition * CameraDistance;
                     cameraTransform.localRotation = Quaternion.Euler(lockedTpsCameraLocalEuler);
                     break;
             }
@@ -1061,8 +1106,13 @@ public class PlayerController : NetworkBehaviour
         // completely rather than falling through to the movement/look code below, which
         // would otherwise keep reading whatever moveInput/lookInput was captured right
         // before the input map got disabled.
-        if (uiFocusLocked)
+        // The settings / developer panels and the main menu hold the mouse too.
+        if (uiFocusLocked || SettingsMenu.AnyOpen || MainMenu.Visible)
+        {
+            moveInput = Vector2.zero;
+            lookInput = Vector2.zero;
             return;
+        }
 
         // Movement/CharacterController is disabled while driving (the controller itself is
         // disabled while parked in the driver seat - calling Move on it would throw), but
@@ -1130,15 +1180,19 @@ public class PlayerController : NetworkBehaviour
             transform.rotation = Quaternion.Slerp(transform.rotation, targetRotation, rotationSpeed * Time.deltaTime);
         }
 
-        // A bus driven from another machine is moved by NetworkTransform in Update; push its
-        // colliders to where it's drawn this frame, or the walls/floor collide a frame behind.
-        if (currentInterior != null && currentInterior.IsKinematic)
+        // In a bus, push its colliders (and this capsule, carried along as its child) to where
+        // they're drawn this frame: moved by NetworkTransform (driven from another machine) or
+        // by its own interpolated physics (driven here, or rolling with nobody at the wheel).
+        // Otherwise the capsule moves from where it was a frame ago and the bus drives out from
+        // under the player.
+        if (currentInterior != null)
             Physics.SyncTransforms();
 
         float currentSpeed = isCrouching ? crouchSpeed : (sprintHeld ? sprintSpeed : moveSpeed);
         if (Skills.Has(Skills.QuickFeet))
             currentSpeed *= 1.15f;
-        controller.Move(moveDirection * currentSpeed * Time.deltaTime);
+        if (controller.enabled) // off for a moment after leaving the seat
+            controller.Move(moveDirection * currentSpeed * Time.deltaTime);
 
         bool jumped = false;
         if (jumpQueued && isGrounded)
@@ -1149,7 +1203,8 @@ public class PlayerController : NetworkBehaviour
         jumpQueued = false;
 
         verticalVelocity.y += gravity * Time.deltaTime;
-        controller.Move(verticalVelocity * Time.deltaTime);
+        if (controller.enabled)
+            controller.Move(verticalVelocity * Time.deltaTime);
         UpdateDrinkSpill(Time.deltaTime, jumped);
 
         UpdateInteractionTarget();
@@ -1401,6 +1456,24 @@ public class PlayerController : NetworkBehaviour
                 BusHatches hatches = BusHatches.Instance;
                 bool open = hatches != null && hatches.IsOpen(hatch.Index);
                 return $"E - {hatches?.Label(hatch.Index) ?? "Kapak"} kapağını {(open ? "kapat" : "aç")}";
+            }
+            case RadioUnit:
+            {
+                BusRadio radio = FindAnyObjectByType<BusRadio>();
+                return radio != null ? $"E - Radyo ({radio.ChannelName}): kanal değiştir" : target.Prompt;
+            }
+            case FuelPump:
+            {
+                BusFuel fuel = FindAnyObjectByType<BusFuel>();
+                if (fuel == null)
+                    return target.Prompt;
+                if (fuel.Filling)
+                    return $"Yakıt alınıyor... {fuel.FillSecondsLeft:0} sn";
+                if (!fuel.InReach(target.transform.position))
+                    return "Pompa - otobüsü yanına getir";
+                if (fuel.LitersToFill < 1f)
+                    return "Pompa - depo dolu";
+                return $"E - Yakıt al ({fuel.LitersToFill:0} L, {fuel.LitersToFill * fuel.PricePerLiter:0} TL)";
             }
             case EngineAccess:
             {

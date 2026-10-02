@@ -31,7 +31,7 @@ public class VehicleHud : MonoBehaviour
         scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
         scaler.referenceResolution = new Vector2(1920f, 1080f);
 
-        Font font = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf");
+        Font font = UiTheme.Font;
 
         panel = new GameObject("Dashboard", typeof(RectTransform), typeof(Image));
         panel.transform.SetParent(transform, false);
@@ -47,7 +47,7 @@ public class VehicleHud : MonoBehaviour
         detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(300f, 70f));
         tachographText = CreateText(panelRect, font, 18, TextAnchor.UpperRight, new Vector2(-20f, -150f), new Vector2(320f, 44f));
         Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(520f, 24f));
-        hint.text = "Shift/Ctrl: vites   M: otomatik   Space: el freni   F: kapı   C: hız sabitleyici   H: yardım";
+        hint.text = "Shift/Ctrl: vites   Z/X: sinyal   B: dörtlü   K: korna   Tekerlek: retarder   Space: el freni   F: kapı   C: sabitleyici   H: yardım";
         hint.color = new Color(1f, 1f, 1f, 0.7f);
 
         handbrakeText = CreateText(panelRect, font, 22, TextAnchor.LowerRight, new Vector2(0f, 56f), new Vector2(520f, 30f));
@@ -76,6 +76,35 @@ public class VehicleHud : MonoBehaviour
         rpmFillImage.raycastTarget = false;
 
         panel.SetActive(false);
+    }
+
+    // Blinking arrows for the turn signals (and both for the hazards).
+    private static string SignalStatus(Vehicle vehicle)
+    {
+        Vehicle.Signal signal = vehicle.CurrentSignal;
+        if (signal == Vehicle.Signal.Off)
+            return "";
+        bool lit = Mathf.Repeat(Time.time * 1.5f, 1f) < 0.5f;
+        string left = signal == Vehicle.Signal.Left || signal == Vehicle.Signal.Hazard ? (lit ? "<color=#5CFF6A>«</color>" : "<color=#2A4A2E>«</color>") : "  ";
+        string right = signal == Vehicle.Signal.Right || signal == Vehicle.Signal.Hazard ? (lit ? "<color=#5CFF6A>»</color>" : "<color=#2A4A2E>»</color>") : "  ";
+        return $"<size=30>{left} {right}</size>   ";
+    }
+
+    // The tank, and what it's burning right now.
+    private static string FuelStatus(BusFuel fuel)
+    {
+        if (fuel == null || !fuel.IsSpawned)
+            return "";
+        if (fuel.DeliveryComing)
+            return $"   <size=16><color=#7CC8FF>Yakıt yardımı yolda: {fuel.FillSecondsLeft:0} sn</color></size>";
+        if (fuel.Empty)
+            return "   <color=#F25A4B><b>YAKIT BİTTİ</b> - L: yakıt yardımı</color>";
+        float share = fuel.Share;
+        string color = share < 0.15f ? "#F25A4B" : share < 0.3f ? "#F2D24B" : "#FFFFFF";
+        float per100 = fuel.LitersPer100;
+        string use = per100 > 0f ? $" {per100:0} L/100km" : "";
+        string filling = fuel.Filling ? " <color=#7CC8FF>dolduruluyor</color>" : "";
+        return $"   <size=16><color={color}>Yakıt %{share * 100f:0} ({fuel.Liters:0} L)</color>{use}{filling}</size>";
     }
 
     // The time of day and the weather (WorldEnvironment).
@@ -171,8 +200,8 @@ public class VehicleHud : MonoBehaviour
         string speedColor = kmh > limit + 5f ? "#F25A4B" : kmh > limit ? "#F2D24B" : "#FFFFFF";
         speedText.text = $"<color={speedColor}>{kmh:0}</color><size=28> km/h</size>";
 
-        // Warnings row: handbrake, open doors (the interlock holds the bus), and the load.
-        string warnings = "";
+        // Warnings row: the signals, handbrake, open doors (the interlock holds the bus), the load.
+        string warnings = SignalStatus(vehicle);
         if (vehicle.Handbrake)
             warnings += "(P) EL FRENİ   ";
         if (vehicle.DoorsOpen)
@@ -187,10 +216,14 @@ public class VehicleHud : MonoBehaviour
             limitLine = $"<color=#F2D24B>RADAR</color>   " + limitLine;
         if (vehicle.CruiseSpeed > 0f)
             limitLine = $"<color=#7CC8FF>Sabit {vehicle.CruiseSpeed * 3.6f:0}</color>   " + limitLine;
+        if (vehicle.RetarderStage > 0)
+            limitLine = (vehicle.RetarderEngaged
+                ? $"<color=#F2B04B>Retarder {vehicle.RetarderStage}/{vehicle.RetarderStages}</color>   "
+                : $"<color=#8A8A8A>Retarder {vehicle.RetarderStage} (gazda bekliyor)</color>   ") + limitLine;
         detailText.text = $"{rpm:0} rpm   <b>Vites: {gear}</b>\n<size=20>{limitLine}</size>";
 
         tachographText.text = ClockStatus() + TachographLine(vehicle.GetComponent<Tachograph>()) + TireStatus(vehicle.GetComponent<TireSystem>())
-                              + EngineStatus(vehicle.GetComponent<BusEngine>());
+                              + EngineStatus(vehicle.GetComponent<BusEngine>()) + FuelStatus(vehicle.GetComponent<BusFuel>());
 
         float fraction = Mathf.Clamp01(rpm / Mathf.Max(1f, vehicle.RedlineRpm));
         rpmFill.anchorMax = new Vector2(fraction, 1f);

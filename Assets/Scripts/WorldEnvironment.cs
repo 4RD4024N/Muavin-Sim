@@ -65,6 +65,7 @@ public class WorldEnvironment : NetworkBehaviour
     // 0 in daylight, 1 at night - for headlights and such.
     public float Darkness { get; private set; }
     public float Rain => rain;
+    public float Wetness => wetness;
     public string ClockText => $"{Mathf.FloorToInt(hour):00}:{Mathf.FloorToInt(hour % 1f * 60f):00}";
 
     public static string WeatherName(Weather weather) => weather switch
@@ -174,7 +175,7 @@ public class WorldEnvironment : NetworkBehaviour
             Color sunColor = Color.Lerp(new Color(1f, 0.96f, 0.9f), new Color(1f, 0.58f, 0.32f), lowSun);
             Color moonColor = new Color(0.55f, 0.65f, 1f);
             float sunIntensity = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-1f, 10f, elevation)) * (1f - 0.75f * overcast);
-            float moonIntensity = 0.12f * Mathf.InverseLerp(-1f, -8f, elevation) * (1f - 0.7f * overcast);
+            float moonIntensity = 0.22f * Mathf.InverseLerp(-1f, -8f, elevation) * (1f - 0.7f * overcast);
             // Light travels west in the morning, north at noon, east in the evening.
             float travel = 270f + day * 180f;
             if (sunIntensity >= moonIntensity)
@@ -194,7 +195,7 @@ public class WorldEnvironment : NetworkBehaviour
 
         // Ambient and fog: blue-white by day, grey under clouds, dark blue at night.
         Color skyDay = Color.Lerp(new Color(0.55f, 0.65f, 0.8f), new Color(0.55f, 0.57f, 0.6f), overcast);
-        Color night = new Color(0.04f, 0.05f, 0.09f);
+        Color night = new Color(0.075f, 0.085f, 0.13f); // moonlit, not pitch black
         float dim = Mathf.Lerp(1f, 0.7f, overcast * rain + overcast * 0.2f);
         RenderSettings.ambientSkyColor = Color.Lerp(night, skyDay * dim, daylight);
         RenderSettings.ambientEquatorColor = Color.Lerp(night * 0.8f, skyDay * 0.75f * dim, daylight);
@@ -421,7 +422,7 @@ public class WorldEnvironment : NetworkBehaviour
     private void FindRoads()
     {
         var copies = new Dictionary<Material, Material>();
-        foreach (Renderer renderer in FindObjectsByType<Renderer>(FindObjectsSortMode.None))
+        foreach (Renderer renderer in FindObjectsByType<Renderer>())
         {
             Material[] materials = renderer.sharedMaterials;
             bool changed = false;
