@@ -114,21 +114,34 @@ public class BusSignals : MonoBehaviour
 
     // A small amber light just off each lens (pushed out from the bus's middle), lighting the
     // road and the body around it while the lamp is on.
+    // A small amber spot just outside each lens, aimed out from the face of the body it sits on
+    // (front, back or side) and down at the road - a point light shone through the body and lit
+    // up the cabin, a spot has nothing behind it.
     private Light[] Glows(Renderer[] lamps)
     {
         var glows = new System.Collections.Generic.List<Light>();
-        Vector3 middle = transform.position;
+        BoxCollider hull = GetComponent<BoxCollider>();
+        Vector3 hullCenter = hull != null ? hull.center : Vector3.zero;
+        Vector3 hullHalf = hull != null ? hull.size * 0.5f : new Vector3(6.6f, 1.9f, 1.27f);
         foreach (Renderer lamp in lamps)
         {
             if (lamp == null)
                 continue;
             Vector3 at = lamp.bounds.center;
-            Vector3 outward = Vector3.ProjectOnPlane(at - middle, transform.up).normalized;
+            // Which face: the axis the lamp sits furthest out along, relative to the hull's size.
+            Vector3 local = transform.InverseTransformPoint(at) - hullCenter;
+            Vector3 face = Mathf.Abs(local.x) / Mathf.Max(0.01f, hullHalf.x) > Mathf.Abs(local.z) / Mathf.Max(0.01f, hullHalf.z)
+                ? new Vector3(Mathf.Sign(local.x), 0f, 0f)
+                : new Vector3(0f, 0f, Mathf.Sign(local.z));
+            Vector3 outward = transform.TransformDirection(face);
             GameObject glowObject = new GameObject("BlinkerGlow");
             glowObject.transform.SetParent(lamp.transform, false);
-            glowObject.transform.position = at + outward * 0.25f;
+            glowObject.transform.SetPositionAndRotation(at + outward * 0.06f,
+                Quaternion.LookRotation(outward - transform.up * 0.7f, transform.up));
             Light glow = glowObject.AddComponent<Light>();
-            glow.type = LightType.Point;
+            glow.type = LightType.Spot;
+            glow.spotAngle = 110f;
+            glow.innerSpotAngle = 50f;
             glow.color = new Color(1f, 0.55f, 0.1f);
             glow.intensity = glowIntensity;
             glow.range = glowRange;
@@ -143,18 +156,24 @@ public class BusSignals : MonoBehaviour
     // a little flutter, one second that loops.
     private static AudioClip BuildHorn()
     {
-        int length = ProceduralAudio.SampleRate;
+        // One second that loops seamlessly: the tones are whole hertz and the reed's 7 Hz flutter
+        // whole cycles, and each tone's phase is summed sample by sample (its pitch wavers by the
+        // flutter but doesn't drift) - so it ends exactly where it began.
+        int rate = ProceduralAudio.SampleRate;
+        int length = rate;
         float[] samples = new float[length];
         float[] tones = { 311f, 392f };
+        double[] phase = new double[tones.Length];
         for (int i = 0; i < length; i++)
         {
-            float t = (float)i / ProceduralAudio.SampleRate;
-            float flutter = 1f + 0.004f * Mathf.Sin(2f * Mathf.PI * 7f * t);
+            double t = (double)i / rate;
+            double flutter = 1.0 + 0.004 * System.Math.Sin(2.0 * System.Math.PI * 7.0 * t);
             float value = 0f;
-            foreach (float tone in tones)
+            for (int k = 0; k < tones.Length; k++)
             {
                 for (int h = 1; h <= 8; h++)
-                    value += Mathf.Sin(2f * Mathf.PI * tone * h * t * flutter) / (h * Mathf.Sqrt(h));
+                    value += (float)System.Math.Sin(phase[k] * h) / (h * Mathf.Sqrt(h));
+                phase[k] += 2.0 * System.Math.PI * tones[k] * flutter / rate;
             }
             samples[i] = value;
         }

@@ -29,6 +29,7 @@ public class ControlsHelp : MonoBehaviour
         "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
         "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   B - dörtlü   K - korna\n" +
+        "U - uzun / kısa far   Y - selektör (basılı tut)   I - kabin ışıkları (otomatik / açık / kapalı)\n" +
         "Fare tekerleği - retarder kademesi (aşağı: artır)   J - retarder kapat\n" +
         "Space - el freni   F - kapılar   V - kokpit / dış kamera   E - direksiyondan kalk\n" +
         "Yakıt: otogarda ve molada pompaya E (otobüs yanındayken); yolda biterse L: yakıt yardımı";

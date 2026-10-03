@@ -7,16 +7,22 @@ using UnityEngine;
 // flagged for contact modification). A capsule caught on the moving bus - the driver just up
 // from the wheel - jolted it as if the brakes were slammed. Their own moves still collide as
 // before (sweeps, not simulation contacts), so they walk on the bus and bump into its walls.
+// Only capsule-vehicle contacts go: a thrown bag still hits a person (it used to fly through
+// anyone whose capsule the simulation saw - every peer but the thrower's own, at times).
 public static class CharacterContacts
 {
     private static readonly HashSet<EntityId> characters = new HashSet<EntityId>();
+    private static readonly HashSet<EntityId> vehicles = new HashSet<EntityId>();
     private static readonly object guard = new object();
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void Init()
     {
         lock (guard)
+        {
             characters.Clear();
+            vehicles.Clear();
+        }
         Physics.ContactModifyEvent -= Modify;
         Physics.ContactModifyEvent += Modify;
     }
@@ -37,7 +43,17 @@ public static class CharacterContacts
             characters.Add(capsule.GetEntityId());
     }
 
-    // Physics thread: every contact a character's capsule takes part in is ignored.
+    // A vehicle's solid collider: capsules' contacts with it are dropped.
+    public static void RegisterVehicle(Collider part)
+    {
+        if (part == null)
+            return;
+        part.hasModifiableContacts = true;
+        lock (guard)
+            vehicles.Add(part.GetEntityId());
+    }
+
+    // Physics thread: a character's capsule against a vehicle - its contacts are ignored.
     private static void Modify(PhysicsScene scene, NativeArray<ModifiableContactPair> pairs)
     {
         lock (guard)
@@ -45,7 +61,9 @@ public static class CharacterContacts
             for (int p = 0; p < pairs.Length; p++)
             {
                 ModifiableContactPair pair = pairs[p];
-                if (!characters.Contains(pair.colliderEntityId) && !characters.Contains(pair.otherColliderEntityId))
+                EntityId a = pair.colliderEntityId, b = pair.otherColliderEntityId;
+                bool characterAndVehicle = (characters.Contains(a) && vehicles.Contains(b)) || (vehicles.Contains(a) && characters.Contains(b));
+                if (!characterAndVehicle)
                     continue;
                 for (int c = 0; c < pair.contactCount; c++)
                     pair.IgnoreContact(c);

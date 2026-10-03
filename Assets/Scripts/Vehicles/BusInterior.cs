@@ -64,6 +64,7 @@ public class BusInterior : MonoBehaviour
     private bool hasRideSample;
 
     public int SeatCount => seats != null ? seats.Length : 0;
+    public float AisleZ => aisleZ; // the aisle's middle, across the bus (local z)
     public float Speed { get; private set; }
     // Horizontal acceleration passengers feel (braking, cornering, crashes), smoothed.
     public float RideAcceleration { get; private set; }

@@ -103,6 +103,7 @@ public class RoadGenerator : NetworkBehaviour
     private bool shown = true;
 
     public float RoadWidth => roadWidth;
+    public GameObject RouteRoot => fixedRouteRoot; // the fixed route's model
     public bool IsFixedRoute => route != null && route.Length >= 2;
     public float RouteLength => IsFixedRoute ? route[route.Length - 1].distance : 0f;
     public float StartDistance => fixedRouteStart; // where the terminal is
@@ -202,7 +203,7 @@ public class RoadGenerator : NetworkBehaviour
 
     private static Material NewMaterial(Color color)
     {
-        Material material = new Material(Shader.Find("Universal Render Pipeline/Lit"));
+        Material material = new Material(RuntimeMaterials.Lit);
         material.color = color;
         material.SetFloat("_Smoothness", 0.1f);
         return material;

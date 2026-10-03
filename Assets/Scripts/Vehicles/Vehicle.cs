@@ -168,6 +168,30 @@ public class Vehicle : Interactable
     private bool retarderActive;
     private readonly NetworkVariable<bool> netHandbrake = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // The headlights' main beam (U toggles) and the flasher (Y held, "selektör") - for the
+    // lamps on every peer (BusExteriorLights).
+    private readonly NetworkVariable<bool> netHighBeam = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<bool> netFlash = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private bool highBeam;
+    private bool flashHeld;
+    // The engine's pull, scaled from the dev tools (P): 25% .. 300% of the bus's own.
+    private readonly NetworkVariable<float> netPowerScale = new NetworkVariable<float>(
+        1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    public float PowerScale => netPowerScale.Value;
+
+    public void ServerDevScalePower(float factor)
+    {
+        if (IsServer)
+            netPowerScale.Value = Mathf.Clamp(Mathf.Round(netPowerScale.Value * factor * 100f) / 100f, 0.25f, 3f);
+    }
+
+    // The cabin lights' switch (I at the wheel): automatic (on after dark), on, off.
+    public enum CabinLightMode : byte { Auto, On, Off }
+    private readonly NetworkVariable<byte> netCabinLights = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private CabinLightMode cabinLights;
     private Signal signal;
     private bool hornHeld;
     private int retarderStage;
@@ -186,6 +210,11 @@ public class Vehicle : Interactable
     private readonly NetworkVariable<float> netAccelerator = new NetworkVariable<float>(
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<float> netBrake = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // The speed along the bus, from the machine that drives it. Worked out on the others from
+    // how far the replicated body moved between physics steps, it read 0 whenever two steps
+    // fell in one frame (the body only moves in Update there) - the speed and wheels stuttered.
+    private readonly NetworkVariable<float> netForwardSpeed = new NetworkVariable<float>(
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<int> netGear = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
@@ -220,6 +249,9 @@ public class Vehicle : Interactable
     public bool Handbrake => SimulatesLocally ? handbrake : netHandbrake.Value;
     public Signal CurrentSignal => SimulatesLocally ? signal : (Signal)netSignal.Value;
     public bool Horn => SimulatesLocally ? hornHeld : netHorn.Value;
+    public bool HighBeam => SimulatesLocally ? highBeam : netHighBeam.Value;
+    public bool Flashing => SimulatesLocally ? flashHeld : netFlash.Value;
+    public CabinLightMode CabinLights => SimulatesLocally ? cabinLights : (CabinLightMode)netCabinLights.Value;
     public int RetarderStage => SimulatesLocally ? retarderStage : netRetarder.Value;
     public int RetarderStages => retarderStages;
     // The retarder only holds the bus back off the throttle: set to a stage, it waits while the
@@ -287,7 +319,7 @@ public class Vehicle : Interactable
         foreach (Collider part in GetComponentsInChildren<Collider>(true))
         {
             if (!part.isTrigger)
-                part.hasModifiableContacts = true;
+                CharacterContacts.RegisterVehicle(part);
         }
         if (steeringWheel != null)
             steeringWheelRest = steeringWheel.localRotation;
@@ -337,7 +369,10 @@ public class Vehicle : Interactable
         signal = (Signal)netSignal.Value;
         signalPeakSteer = 0f;
         handbrake = netHandbrake.Value;
+        highBeam = netHighBeam.Value;
+        cabinLights = (CabinLightMode)netCabinLights.Value;
         hornHeld = false;
+        flashHeld = false;
         retarderStage = 0;
         retarderActive = false;
         if (!IsSpawned)
@@ -346,6 +381,8 @@ public class Vehicle : Interactable
             netRetarderActive.Value = false;
         if (netHorn.Value)
             netHorn.Value = false;
+        if (netFlash.Value)
+            netFlash.Value = false;
         if (netRetarder.Value != 0)
             netRetarder.Value = 0;
     }
@@ -423,6 +460,15 @@ public class Vehicle : Interactable
         if (keyboard.bKey.wasPressedThisFrame)
             SetSignal(signal == Signal.Hazard ? Signal.Off : Signal.Hazard);
         hornHeld = keyboard.kKey.isPressed;
+        if (keyboard.uKey.wasPressedThisFrame)
+            highBeam = !highBeam;
+        flashHeld = keyboard.yKey.isPressed;
+        if (keyboard.iKey.wasPressedThisFrame)
+        {
+            cabinLights = (CabinLightMode)(((int)cabinLights + 1) % 3);
+            TripHud.Toast(cabinLights == CabinLightMode.Auto ? "Kabin ışıkları: otomatik (karanlıkta yanar)"
+                : cabinLights == CabinLightMode.On ? "Kabin ışıkları: açık" : "Kabin ışıkları: kapalı");
+        }
 
         // Retarder stalk: wheel down pulls it a stage further, up eases it, J throws it off.
         float scroll = Mouse.current != null ? Mouse.current.scroll.ReadValue().y : 0f;
@@ -448,6 +494,12 @@ public class Vehicle : Interactable
                 netSignal.Value = (byte)signal;
             if (netHorn.Value != hornHeld)
                 netHorn.Value = hornHeld;
+            if (netHighBeam.Value != highBeam)
+                netHighBeam.Value = highBeam;
+            if (netFlash.Value != flashHeld)
+                netFlash.Value = flashHeld;
+            if (netCabinLights.Value != (byte)cabinLights)
+                netCabinLights.Value = (byte)cabinLights;
             if (netRetarder.Value != retarderStage)
                 netRetarder.Value = (byte)retarderStage;
             if (netHandbrake.Value != handbrake)
@@ -689,9 +741,9 @@ public class Vehicle : Interactable
         // from the replicated movement.
         if (body.isKinematic)
         {
-            float remoteSpeed = Vector3.Dot(transform.position - lastPosition, hullForward) / dt;
+            float remoteSpeed = IsSpawned ? netForwardSpeed.Value : Vector3.Dot(transform.position - lastPosition, hullForward) / dt;
             lastPosition = transform.position;
-            ForwardSpeed = Mathf.Lerp(ForwardSpeed, remoteSpeed, 0.2f); // network steps are uneven
+            ForwardSpeed = Mathf.Lerp(ForwardSpeed, remoteSpeed, 0.3f);
             foreach (VehicleWheel wheel in allWheels)
             {
                 if (wheel == null)
@@ -784,6 +836,7 @@ public class Vehicle : Interactable
 
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
             forwardSpeed, DriveWheelRadius, dt);
+        drive *= netPowerScale.Value;
 
         // Retarder: holds the bus back through the driveline while off the throttle.
         // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).
@@ -810,6 +863,8 @@ public class Vehicle : Interactable
                 netBrake.Value = brakeAmount;
             if (netGear.Value != drivetrain.Gear)
                 netGear.Value = drivetrain.Gear;
+            if (Mathf.Abs(netForwardSpeed.Value - ForwardSpeed) > 0.05f)
+                netForwardSpeed.Value = ForwardSpeed;
             if (Mathf.Abs(netSteer.Value - currentSteerAngle) > 0.5f)
                 netSteer.Value = currentSteerAngle;
         }

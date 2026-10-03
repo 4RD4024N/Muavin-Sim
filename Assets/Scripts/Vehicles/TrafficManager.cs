@@ -763,7 +763,7 @@ public class TrafficManager : NetworkBehaviour
 
     private static GameObject Part(PrimitiveType shape, Transform parent, Vector3 position, Vector3 scale, Color color, string name)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         part.name = name;
         Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(parent, false);

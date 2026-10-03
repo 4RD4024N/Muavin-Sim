@@ -19,6 +19,8 @@ public class DevCommands : NetworkBehaviour
         PoliceAhead,
         FillFuel,
         EmptyFuel,
+        PowerDown,
+        PowerUp,
     }
 
     public static DevCommands Instance { get; private set; }
@@ -67,6 +69,16 @@ public class DevCommands : NetworkBehaviour
                 break;
             case Command.EmptyFuel:
                 done = Do(bus != null ? bus.GetComponent<BusFuel>() : null, f => f.ServerDevSetLiters(0f), "Yakıt bitirildi (L: yakıt yardımı)");
+                break;
+            case Command.PowerDown:
+            case Command.PowerUp:
+                if (bus == null)
+                {
+                    done = "yapılamadı (bulunamadı)";
+                    break;
+                }
+                bus.ServerDevScalePower((Command)command == Command.PowerUp ? 1.25f : 0.8f);
+                done = $"Otobüs gücü: %{bus.PowerScale * 100f:0}";
                 break;
             default:
                 return;

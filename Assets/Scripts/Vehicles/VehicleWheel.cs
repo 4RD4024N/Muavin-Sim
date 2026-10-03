@@ -28,6 +28,12 @@ public class VehicleWheel : MonoBehaviour
     private float springLength = -1f;
     private float currentSteer;
     private float rollingSpeed;
+    // The visual spin: an angle, applied to the mesh's rest pose under the steer pivot.
+    private float spinAngle;
+    private bool restCaptured;
+    private Vector3 meshRestPosition;
+    private Quaternion meshRestRotation;
+    private Vector3 spinAxisLocal;
 
     public bool IsSteerable => isSteerable;
     public float Radius => radius; // world meters
@@ -238,12 +244,23 @@ public class VehicleWheel : MonoBehaviour
         if (isSteerable)
             steerPivot.localRotation = Quaternion.Euler(0f, currentSteer, 0f);
 
-        // Rolling forward at v spins around up x forward at v/r - rotated around the wheel's
-        // visual center, not the mesh's own pivot, which sits far away in this model.
-        Vector3 wheelForward = Quaternion.AngleAxis(currentSteer, hullUp) * hullForward;
-        Vector3 spinAxis = Vector3.Cross(hullUp, wheelForward);
-        float degrees = rollingSpeed / Mathf.Max(0.01f, radius) * Mathf.Rad2Deg * dt;
-        visualMesh.RotateAround(steerPivot.position, spinAxis, degrees);
+        // Rolling forward at v spins around up x forward at v/r, about the wheel's visual center
+        // (the steer pivot - the mesh's own pivot sits far away in this model). Set from the
+        // rest pose and a running angle each time, in the pivot's own space: turning it a bit
+        // more every step about an axis worked out in world space (the body's simulated
+        // rotation, while the mesh hangs off the interpolated one) piled up a tilt, and the
+        // wheel wobbled, the faster the worse.
+        if (!restCaptured)
+        {
+            restCaptured = true;
+            meshRestPosition = visualMesh.localPosition;
+            meshRestRotation = visualMesh.localRotation;
+            // The axle in the wheel's root (the bus's axes) - the pivot's own, before steering.
+            spinAxisLocal = transform.InverseTransformDirection(Vector3.Cross(hullUp, hullForward)).normalized;
+        }
+        spinAngle = Mathf.Repeat(spinAngle + rollingSpeed / Mathf.Max(0.01f, radius) * Mathf.Rad2Deg * dt, 360f);
+        Quaternion spin = Quaternion.AngleAxis(spinAngle, spinAxisLocal);
+        visualMesh.SetLocalPositionAndRotation(spin * meshRestPosition, spin * meshRestRotation);
     }
 
     private static bool FindGround(Vector3 origin, Vector3 direction, float distance, Rigidbody self, out RaycastHit best)

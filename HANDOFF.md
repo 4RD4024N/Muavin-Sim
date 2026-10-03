@@ -656,3 +656,103 @@ Kullanıcının son isteği: "kalanları da yap".
   - Asıl sarsıntı oyuncunun kapsülünden geliyordu. Otobüs bu makinede simüle edilirken `Physics.SyncTransforms` yalnızca kinematik otobüste çağrılıyordu; kapsül bayat konumdan hareket edip otobüse takılıyor, otobüsü frenliyordu. Artık otobüs içindeyken her karede senkronlanıyor.
   - Ek güvenlik: `CharacterContacts` (contact modification) kapsül-otobüs simülasyon temaslarını yok sayar. Bayrak otobüsün katı collider'larında açık; kapsül tarafında Unity uygulamıyor.
   - İniş noktası, kapsülün altı zeminden 5 cm yukarıda olacak şekilde seçiliyor. Kapsül inişten 0,3 sn sonra açılıyor.
+
+## Dünya görünümü: dokular, ot, rüzgâr, ıslak yol, ışık konileri (2026-10-03, batch kurulum + edit/play-mode render probe ile doğrulandı, oyunda sürülmedi)
+
+- Dokular: `Assets/Textures/Ground/<Ad>/<Ad>_Color|Normal|Roughness.png` (Asphalt, Grass, Gravel, Concrete, Plaster). Blender'da procedural bake edildi, 2K, dikişsiz. Import ayarlarını `ImportGroundTextures` yapar (normal map, roughness linear).
+- Rota modelinde UV yok. Bu yüzden `MuavinSim/Ground` (`Assets/Shaders/MuavinGround.shader`) dokuyu dünya uzayından yansıtır: düz zeminde yukarıdan, `_TRIPLANAR` ile üç eksenden (bariyer, balast, cephe).
+  - Koordinatlar vertex'te, kameraya yakın kaydırılmış bir orijinden hesaplanır (`MuavinGroundUV`, 512 karo adım). Rota 58 km'ye uzanıyor ve float orada piksel başına ~4 mm'ye düşüyor.
+  - Gürültü periyotları bu adımı böler. Değiştirirsen sıçrama olur.
+  - İkinci katman (`_LAYER2`) gürültü lekeleriyle görünür: banket ve refüjde çakıl, şeritte aşınıp asfaltın görünmesi.
+  - `_MuavinWetness` ile yukarı bakan yüzler koyulaşır ve parlar; `_PuddleAmount` su birikintisi verir.
+- Malzemeler `Assets/Materials/Environment/Ground_*`, `Foliage_*`, `Bld_Plaster`, `Light_Cone`. `SetupWorldLook` (SetupPostProcessing'den sonra) bunları bir kez oluşturur; düzenlemeler korunur. Yeniden üretmek için `.mat` dosyasını sil.
+- `RouteSurfaces` (Environment): rota ~26.000 objelik prefab instance olduğu için malzemeler sahnede override edilmez. Başlangıçta malzeme adına göre değiştirilir: Asphalt, Shoulder, RoadLine, Grass, Median, Concrete, Fuel_Ground, Ballast, Env_Leaves*. `[DefaultExecutionOrder(-100)]`.
+- `RouteBuildings.facadeMaterial`: Bld_Wall* yerine sıva gelir, modelin ya da kutunun rengi korunur (MPB `_BaseColor`).
+- Rüzgâr: `MuavinSim/Foliage`. Ağaçlarda ağırlık objenin orijine göre yüksekliğidir (`_WindHeight`); otta vertex color alfasıdır. `WorldEnvironment` `_MuavinWind` ve `_MuavinWindDir` global'lerini ayarlar (bulut ve yağmurla artar).
+- Ot kümeleri: `RoadsideGrass` (Environment), `GrassClumps.glb`'nin 6 mesh'i, GPU instanced, GameObject yok.
+  - Yol 16 m'lik parçalara bölünür, kameranın ±130 m çevresi raycast'le doldurulur. Kenarda sık, dışa doğru seyrekleşir. Uzakta zemine gömülerek kaybolur (`_FadeStart/_FadeEnd`).
+  - Yalnızca rota modelinin `Ground*`/`Road_Median` collider'ları kabul edilir (`RoadGenerator.RouteRoot`). Otogarın kendi "Ground" parçası var; bu kontrol olmadan otlar otogar zemininden çıkıyordu.
+  - TripManager durak kurunca `RoadsideGrass.ClearArea` ile durağın altı temizlenir (RouteBuildings ile aynı yerde).
+- Sis: `ExponentialSquared`, yoğunluk = 1.63 / eski bitiş mesafesi (~%93 sis orada).
+- Gün doğumu/batımı: güneş açık ve 0–6° iken bloom ×1.9'a kadar çıkar ve ısınır, `ScreenSpaceLensFlare` girer. Volume profilinin runtime kopyası kullanılır, asset değişmez. Play probe: 19:36'da bloom 0.97, flare 0.77.
+- Sokak lambaları: her lambanın altında `MuavinSim/LightCone` konisi (additive, instanced, kameraya 350 m içinde). `coneIntensity` 0.12; 0.35 fazla teatral duruyordu.
+- Farlar: `BusExteriorLights` kısa far cookie'si üretir (üstte keskin kesim, sağda 15° yükselen basamak).
+- Otobüs: `Bus_Paint` Complex Lit, clear coat (0.95). `Bus_Chrome`/`Gauge_Chrome` metalik 1. Otobüsün ortasında realtime `PaintReflections` probe'u var (her karede bir yüz, 128 px). Near clip 7.5 m olduğu için otobüsün kendisini değil çevresini görür.
+- Denenmedi / açık: gerçek oyunda FPS etkisi (realtime probe + ot) ölçülmedi. SSR, URP 17.6'da `URP_SCREEN_SPACE_REFLECTION` derleme bayrağının arkasında olduğu için kullanılmadı. Asfalt ile çim arasındaki geçiş yumuşatılmadı: modelde UV ya da vertex color yok, kenarı otlar kırıyor.
+
+## Gece ışıkları: pencereler, farlar, selektör, sokak lambaları, tavan LED'i (2026-10-03, batch kurulum + edit-mode render + play-mode far testi ile doğrulandı, oyunda sürülmedi)
+
+- Bina pencereleri: `MuavinSim/Window` (`Assets/Shaders/MuavinWindow.shader`), `Window_Lit.mat`.
+  - glTFast her malzemeyi ayrı renderer ve mesh olarak getiriyor. `BuildingWindowMeshes` her modelin `Bld_Window`/`Bld_Shop` mesh'ini kopyalar: köşeleri ortak yüzler bir pencere sayılır, her pencereye rastgele vertex color verilir (r: hangi oranda yanacağı, g: ışık tonu, b: dükkân). Kopyalar `Assets/Prefabs/BuildingMeshes`'e kaydedilir ve her kurulumda yeniden üretilir (13 parça, 513 pencere).
+  - `RouteBuildings` `windowSources` içindeki mesh'leri `windowMeshes` ile değiştirir, pencere malzemesini her kaynak rengin kopyasıyla verir. Bina başına konuma göre daha çok ya da daha az pencere yanar.
+  - Saat: `WorldEnvironment.WindowsLitShare` → `_MuavinWindowsLit`: akşam %22, gece yarısına doğru %10, gece 1–5 arası %5, sabah erken %12; karanlıkla birlikte geçiş yapar. `_MuavinShopsLit`: 08–22.30 arası %90, sonra %12.
+- Farlar (`BusExteriorLights`):
+  - Kısa far `headlights`, uzun far `highBeams` (`HighBeam_L/R`: düz, 40° spot, 230 m).
+  - Lambalar 0,8 m yükseklikte ve yola sıyırarak vurur (15 m'de ışının ~%5'i yola düşer). Eski yoğunluk 6 yolda görünmüyordu. Şimdi kısa far 12000, uzun far 26000.
+  - Cookie'ler yolun dar şeridinde üstel olarak yükselir (`exp(dik × v)`), böylece yakın yol bastırılır, ışık ileri atılır. Kısa farın sağ yarısında 15° yükselen kesim var.
+- Uzun/kısa far ve selektör: `Vehicle` U ile `highBeam`'i açıp kapatır, Y basılıyken `flashHeld` olur. Sahibi yazar, `netHighBeam`/`netFlash` ile herkese gider. Uzun far ışıklar açıkken çalışır; selektör motor çalışıyorsa gündüz de çalışır. Sürücü değişince selektör bırakılır, uzun far durumu korunur. Yardım ekranına (H) eklendi. Gösterge panelinde mavi uzun far lambası yok (modelde `Lamp_*` arasında böyle bir lamba yok).
+- Sokak lambaları: havuz 24, yoğunluk 320, menzil 35. Batwing cookie ile yan tarafa düz altına göre daha çok ışık gider, direkler arası da aydınlanır. Eski menzil 16 m, 9 m yükseklikteki başın hemen altında bitiyordu.
+- Tavan: modeldeki `Bus_CeilingLight` lamba sıraları (tavan düz, y 3,61, iki sıra) `CeilingLedStrips` ile önden arkaya 10,7 m'lik iki LED şeridine dönüşür (`CeilingLED_L/R`, `Bus_CeilingLight_LED` malzemesi). Lambaların altına sıcak nokta yapmasın diye şeridin 0,9 m altında 7 yumuşak nokta ışık var. Model değişikliği gerekmedi.
+
+## Muavin ve otobüs düzeltmeleri (2026-10-03, batch kurulum + play-mode testleriyle doğrulandı, oyunda oynanmadı)
+
+- Korna: `BusSignals.BuildHorn` seamless döngü oluyor. Eski kod flutter'ı fazın içinde `t` ile çarpıyordu; perde klip boyunca kayıyor, 1 sn'de başa dönüyordu ("viuw viuw"). Artık faz örnek örnek toplanıyor. Tonlar ve 7 Hz flutter 1 sn'de tam tur atıyor.
+- İkram balonu: oturan yolcunun yazısı ve ikonu (`Passenger.PlaceOverAisle`) başın biraz üstünde, koridora doğru duruyor. Pencere koltukları bagaj raflarının altında (raf 2,9 m, tavan 3,61 m, zemin 1,65 m, model koordinatları). `BusInterior.AisleZ` eklendi.
+- Bavul çarpması:
+  - `CharacterContacts` artık yalnızca kapsül–araç temaslarını yok sayıyor (`RegisterVehicle`). Önceden kapsüllerin bütün simülasyon temaslarını sildiği için bavullar insanlardan geçebiliyordu.
+  - Pickup'larda `ContinuousSpeculative` var. 12 m/s'de kapsül yarıçapı (0,22 m) kadar yol alan bavul tünelleme yapıyordu.
+  - Sunucuda `PickupInteractable.OnCollisionEnter`: ≥ 9 m/s ile bir oyuncuya çarpan bavul (atan kişi 0,4 sn muaf) → `PlayerController.ServerKnockDown` → herkese `KnockDownRpc`. Oyundaki bavulların hepsi 1 kg, bu yüzden eşik momentum değil hız.
+- Ragdoll: `Ragdoll` (figürde, ilk ihtiyaçta kurulur): HumanRigged kemiklerine gövde, collider ve CharacterJoint ekler.
+  - 3,5 sn yerde kalır. Sahibi hareket edemez, kamera arkadan bakar, elindeki düşer.
+  - Gövde nerede durduysa orada kalkar (sahibi kapsülü taşır).
+  - Sürerken ve muavin koltuğunda oturan devrilmez. NPC yolcular için yok.
+- Rotadaki yazılar (`LiveryOnBody`): hull sınırları aynalara kadar uzandığı için yazılar havada kalıyordu. Artık boya/cam üçgenlerine dışarıdan atılan ışınla (kendi Möller–Trumbore'umuz; geçici MeshCollider edit modunda vurmuyordu) gövdeye, 4 mm açığa, yüzeye dik konuyor.
+- Arka titreme: eski modelde `EngineHatch` ve `Trim_RearLouvers` gövdenin arka yüzüyle aynı düzlemdeydi (z 6,65). Model revizyonunda (2026-10-03) gövdeden kapağın ve panjurun arkasındaki yüzler silindi; koddaki geçici 8 mm kaydırma (`LiftRearSkins`) kaldırıldı.
+- Teker yalpası: model değil (aks sapması < 0,2°, göbek kayması 0 mm). `UpdateVisual` her fizik adımında dünya ekseninde `RotateAround` ekliyordu; gövdenin simüle ve interpolasyonlu dönüşü arasındaki fark birikip eğim yapıyordu. Artık açı tutuluyor ve dinlenme pozuna mutlak uygulanıyor (`spinAngle`).
+- Muavin koltuğu:
+  - Model revizyonunda `Seat_Muavin` yola bakıyor (0,17 / 1,05 / -5,65, glTF); koddaki çevirme kaldırıldı.
+  - `CrewSeat` (E otur / E kalk; sunucu tek kişiye verir, çıkan oyuncuda boşalır). `PlayerController.SitDown/StandUp`, `netSeated` ile oturma pozu herkese görünür.
+  - Kalkışta zemin aşağı ışınla bulunur (basamak ile koridor farklı yükseklikte).
+- Aynalar: `BusMirrors`. Her ayna kafasının krom yüzüne (ya da varsa modelin `Mirror_Glass_L/R`'ına) bir cam quad'ı konur.
+  - Sürücü gözünün cam düzlemindeki yansımasından bakan, near plane'i camda olan (oblique) bir kamera görüntüyü RT'ye çizer; görüntü yatayda çevrilir.
+  - Cam 12° içe, 11° aşağı ayarlı. Göz: kokpit görünümündeki sürücünün başı, yoksa `Point_DriverEye`.
+  - Yalnızca yerel kamera 25 m içindeyken render alır. Cam modeldeki `Mirror_Glass_L/R` (0,30 × 0,45 m); modelin kendi cam renderer'ı kapatılır, çalışan cam 4 mm önüne gelir.
+- Uzun far göstergesi: modeldeki `Lamp_HighBeam` (`Lamp_Blue`) uzun far ya da selektörde `BusExteriorLights.dashHighBeam` ile mavi yanar.
+
+## Arka lambalar, çok oyunculu otobüs içi senkron, insan katmanları (2026-10-03, batch kurulum + tek host play testi; iki oyunculu test yapılmadı)
+
+- Fren ve geri vites: `BusExteriorLights.UpdateRearLamps`, senkron `BrakeAmount` ve `Gear == -1` üzerinden çalışıyor (motor çalışırken).
+  - Model revizyonuyla (2026-10-03) ayrı objeler geldi: `Lights_Tail` konum lambası (farlarla sönük yanar), `Lights_Brake` (kümeler ve yüksek fren şeridi) yalnızca frende parlak. Model ayrı fren lambası vermezse kuyruk camları frende parlar. Her kümenin arkasında yola kırmızı ışık düşen bir spot var.
+  - Geri viteste beyaz camlar (modeldeki `Lights_Reverse`, yoksa geçici `ReverseLens_L/R`) yanar; yola 70 yoğunlukta, 18 m menzilli beyaz spot düşer.
+  - Kurulum: `SetupRearLamps`.
+- Otobüs içindeki oyuncular:
+  - Sebep: oyuncunun NetworkTransform'u dünya konumu gönderiyordu. Diğer makinelerde bu, otobüsün yolcunun makinesinde bir tur önce bulunduğu yere göre konumdu; hızda metrelerce geride kalma, zemine gömülme ve zıplama yapıyordu.
+  - Çözüm: `PlayerController.SyncRide`. Sahip, bindiği otobüse (ayakta, direksiyonda, muavin koltuğunda) göre yerel konum ve yaw'ı yazar (`netRideBus`, `netRiding`, `netRideLocal`, `netRideYaw`). Diğer peer'ler figürü otobüse göre, kendi gördükleri otobüs içine yerleştirir (LateUpdate, NetworkTransform'un üstüne), yerel uzayda yumuşatarak.
+- Otobüs hızı: sürmeyen makinelerde hız, fizik adımları arasındaki yer değişiminden hesaplanıyordu. Gövde orada yalnızca Update'te hareket ettiği için aynı kareye düşen iki adımda hız 0 çıkıyordu ("hız sıfırlama", teker takılması). Artık sürücü `netForwardSpeed` gönderiyor.
+- İnsan katmanları: `Hair_Bald`, `Glasses`, yelek ve ceket vücuda 1–5 mm yakındı ve z-fighting yapıyordu. Model revizyonunda (2026-10-03) hepsi en az ~5 mm uzakta; koddaki geçici dışarı alma kaldırıldı.
+- Ön kapı: merdiven boşluğunun yan panelleri ve basamaklar model revizyonunda kapatıldı (basamaktan render ile kontrol edildi).
+- Arka şirket yazısı: revize modelde sabit yükseklik havalandırma ızgaralarına denk geliyordu. `ClearPaintHeight` arka pencerenin altından başlayarak yazının genişliği boyunca ışınların yalnızca boyaya değdiği ilk yüksekliği seçiyor.
+
+## Kabin ışığı, çevirme sıklığı, build'de pembe, güç, radyo, elle yakıt (2026-10-03, batch kurulum + tek host play testi)
+
+- Kabin ışıkları: sürücü I ile Otomatik (karanlıkta yanar) / Açık / Kapalı arasında geçer. `Vehicle.CabinLights`, sahip yazar (`netCabinLights`); `BusExteriorLights` buna göre yakar.
+- Polis çevirmesi: `policeMinSpacing` 2 km. Bir çevirme bittikten sonra 2 km dolmadan yenisi kurulmaz; aradaki ihlal unutulmaz, sonraki çevirmeye kalır. Dev komutu yine anında kurar.
+- Çevirme eğimde: model düz kurulmuş (konilerden biri 60 m, uyarı tabelası 90 m geride). `TripManager.SettleOnGround` her üst parçayı altındaki zemine indirir; `Point_*` işaretleri en yakın parçayla birlikte iner. Play testinde koniler zemine tam oturdu.
+- Build'de pembe görünme: `GameObject.CreatePrimitive` build'de built-in pipeline'ın varsayılan malzemesini veriyor (URP'de pembe): çaydaki sıvı, radar direği. `Shader.Find` de build'de, hiçbir malzemenin kullanmadığı shader'ı bulamıyor (yağmur parçacıkları malzemesiz kalıyordu).
+  - Çözüm: `RuntimeMaterials`. Runtime'da yaratılan bütün malzemeler `Resources/RuntimeMaterials` şablonlarından (Lit, LitEmission, LitTransparent, Unlit, UnlitTransparent, ParticlesUnlitTransparent) kopyalanıyor; şablonlar build'e gerekli varyantlarıyla giriyor (`SetupRuntimeMaterials`).
+  - Runtime'daki bütün `CreatePrimitive` çağrıları `RuntimeMaterials.Primitive`'e çevrildi. `Shader.Find` yalnızca Resources'taki Text3D için kaldı.
+  - Build'de denenmedi.
+- Dev araçları (P): "Güç -%20 / +%25". `Vehicle.netPowerScale` (sunucu, %25–300) sürüş kuvvetini çarpar.
+- Radyo: yeni kanallar Arabesk 95.4 (Gurbet, Yaralarim, SonOtobus) ve Yol Pop 102.8 (YolaCikiyorum, CamKenari, Muavin); Muavin FM'e SabahYolu, Mola; Türkü Radyo'ya HalayYolu, UzunHava.
+  - Parçalar Python ile sentezlendi (eklemeli ve gürültü enstrümanları, makam aralıkları mikrotonal; -14,5 dBFS RMS, mono 32 kHz). Script: oturumun scratchpad'indeki `radio_synth.py`; projeye eklenmedi.
+  - Kanal tanıtımları Windows'un Türkçe sesi (Tolga, WinRT) ile jingle üstüne yapıldı.
+- Elle yakıt: pompada E tabancayı alır (`BusFuel.PumpServerRpc`, hortum pompanın `AnchorPosition`'ından çıkar). Otobüsün yakıt kapağında (`FuelInlet`) E takar; takılıyken 18 L/sn dolar (sahibine 0,25 sn'de bir yazılır). E ile çıkarılır, pompada E ile asılır.
+  - Hortum 9 m'den fazla uzarsa ya da otobüs kalkarsa tabanca pompaya döner, o ana kadar dolan yakıtın parası yazılır.
+  - Görsel: `FuelNozzleVisual` (tabanca ve sarkan hortum; tutan kişide kameranın önünde, diğerlerinde figürün elinde).
+  - Modeller (2026-10-03):
+    - `FuelNozzle.glb` (ağız +Z, `Point_HoseAttach`, `Point_Spout`).
+    - `FuelStation.glb`: `Nozzle_1/2` yuvada, `Point_HoseAnchor(_2)`. Kod 1. pompanın çıkışını ve tabancasını kullanır.
+    - Otobüs: sağ yanda `FuelFlap`, `FuelCap`, `Point_FuelInlet` (glTF z 3,2, +Z dışarı). Tabanca takılıyken kapak ve tapa gizlenir. Pompa çıkışından dolum ağzına hortum 7,9 m (sınır 9 m).
+    - Çevirme parçalarının orijinleri kendi tabanlarında; `Point_SignText` tabelanın çocuğu.
+    - Model yoksa: kapı tarafında geçici kapak, yer tutucu tabanca.
+  - Yakıt yardımı (L) eskisi gibi otomatik.

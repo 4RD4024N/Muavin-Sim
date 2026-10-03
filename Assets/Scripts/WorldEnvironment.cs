@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 using UnityEngine.Rendering;
+using UnityEngine.Rendering.Universal;
 
 // The time of day and the weather, run by the server and shown the same on every peer.
 // The clock runs at secondsPerHour (80 s - the tachograph's game hour, a whole day in 32 min);
@@ -9,7 +10,10 @@ using UnityEngine.Rendering;
 // drifts. The weather (sunny / cloudy / rainy, changed from the dev tools, P) blends in over
 // blendSeconds: the sun (warm low, white high; the moon at night), the sky, the ambient light
 // and fog, the clouds overhead, rain falling around the camera with its sound (muffled inside
-// the bus), the road turning wet and glossy and drying off after.
+// the bus), the road turning wet and glossy and drying off after. Fog thickens with distance
+// (exponential squared), so the far hills fade into the haze. The ground and foliage shaders
+// read the wetness and the wind from globals set here. With the sun low and clear the bloom
+// warms and strengthens and a lens flare comes in (the scene volume's profile, a runtime copy).
 public class WorldEnvironment : NetworkBehaviour
 {
     public enum Weather : byte { Sunny, Cloudy, Rainy }
@@ -58,6 +62,16 @@ public class WorldEnvironment : NetworkBehaviour
     private AudioSource rainSound;
     private AudioLowPassFilter rainMuffle;
     private readonly List<(Material material, float dry)> roads = new List<(Material, float)>();
+    private Bloom bloom;
+    private ScreenSpaceLensFlare lensFlare;
+    private float bloomBase;
+    private Color bloomTintBase = Color.white;
+
+    private static readonly int WetnessId = Shader.PropertyToID("_MuavinWetness");
+    private static readonly int WindId = Shader.PropertyToID("_MuavinWind");
+    private static readonly int WindDirId = Shader.PropertyToID("_MuavinWindDir");
+    private static readonly int WindowsLitId = Shader.PropertyToID("_MuavinWindowsLit");
+    private static readonly int ShopsLitId = Shader.PropertyToID("_MuavinShopsLit");
 
     public float Hour => hour;
     public float TimeScale => netTimeScale.Value;
@@ -102,7 +116,8 @@ public class WorldEnvironment : NetworkBehaviour
             RenderSettings.sun = sun;
         RenderSettings.ambientMode = AmbientMode.Trilight;
         RenderSettings.fog = true;
-        RenderSettings.fogMode = FogMode.Linear;
+        RenderSettings.fogMode = FogMode.ExponentialSquared;
+        FindPostEffects();
         BuildClouds();
         BuildRain();
         FindRoads();
@@ -166,6 +181,8 @@ public class WorldEnvironment : NetworkBehaviour
         bool up = hour > sunriseHour && hour < sunsetHour;
         float elevation = up ? Mathf.Sin(day * Mathf.PI) * 62f : -Mathf.Sin(Mathf.Repeat((hour - sunsetHour) / (24f - sunsetHour + sunriseHour), 1f) * Mathf.PI) * 30f;
         float daylight = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-6f, 12f, elevation));
+        // Sunrise and sunset under a clear sky: strongest with the sun a few degrees up.
+        float golden = Mathf.InverseLerp(-1f, 3f, elevation) * (1f - Mathf.InverseLerp(6f, 22f, elevation)) * (1f - cloudiness);
         Darkness = 1f - Mathf.InverseLerp(0.15f, 0.6f, daylight);
         float overcast = cloudiness;
 
@@ -203,8 +220,11 @@ public class WorldEnvironment : NetworkBehaviour
         RenderSettings.reflectionIntensity = Mathf.Lerp(0.15f, 1f, daylight);
         Color haze = Color.Lerp(new Color(0.72f, 0.8f, 0.9f), new Color(0.6f, 0.62f, 0.65f), overcast);
         RenderSettings.fogColor = Color.Lerp(new Color(0.03f, 0.035f, 0.06f), haze * dim, daylight);
-        RenderSettings.fogStartDistance = Mathf.Lerp(Mathf.Lerp(300f, 120f, overcast), 30f, rain);
-        RenderSettings.fogEndDistance = Mathf.Lerp(Mathf.Lerp(1100f, 850f, overcast), 520f, rain);
+        // Where the fog all but hides things (~93%): far on a clear day, closer under cloud and rain.
+        float fogEnd = Mathf.Lerp(Mathf.Lerp(1100f, 850f, overcast), 520f, rain);
+        RenderSettings.fogDensity = 1.63f / fogEnd;
+        RenderSettings.fogStartDistance = 0f;
+        RenderSettings.fogEndDistance = fogEnd;
 
         if (sky != null)
         {
@@ -228,6 +248,61 @@ public class WorldEnvironment : NetworkBehaviour
             rainMaterial.SetColor("_BaseColor", Color.white * Mathf.Lerp(0.18f, 1f, daylight));
         foreach (var road in roads)
             road.material.SetFloat("_Smoothness", Mathf.Lerp(road.dry, 0.82f, wetness));
+
+        Shader.SetGlobalFloat(WetnessId, wetness);
+        Shader.SetGlobalFloat(WindId, Mathf.Lerp(0.35f, 0.9f, cloudiness) + rain * 0.5f);
+        float windAngle = (35f + Mathf.Sin(Time.time * 0.013f) * 40f) * Mathf.Deg2Rad;
+        Shader.SetGlobalVector(WindDirId, new Vector4(Mathf.Cos(windAngle), 0f, Mathf.Sin(windAngle), 0f));
+        // The buildings' windows after dark (MuavinSim/Window): a few lit, more in the evening.
+        float dusk = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.2f, 0.7f, Darkness));
+        Shader.SetGlobalFloat(WindowsLitId, WindowsLitShare(hour) * dusk);
+        Shader.SetGlobalFloat(ShopsLitId, (hour > 8f && hour < 22.5f ? 0.9f : 0.12f) * dusk);
+
+        if (bloom != null)
+        {
+            bloom.intensity.Override(bloomBase * (1f + 0.9f * golden));
+            bloom.tint.Override(Color.Lerp(bloomTintBase, new Color(1f, 0.82f, 0.62f), golden * 0.7f));
+        }
+        if (lensFlare != null)
+            lensFlare.intensity.Override(0.9f * golden);
+    }
+
+    // The share of the buildings' windows lit at night, by the hour: most in the evening, fewer
+    // toward midnight, only a few in the small hours, some early risers before dawn.
+    private static float WindowsLitShare(float hour)
+    {
+        if (hour >= 17f && hour < 23f)
+            return 0.22f;
+        if (hour >= 23f)
+            return Mathf.Lerp(0.22f, 0.1f, hour - 23f);
+        if (hour < 1f)
+            return Mathf.Lerp(0.1f, 0.05f, hour);
+        if (hour < 5f)
+            return 0.05f;
+        if (hour < 7f)
+            return Mathf.Lerp(0.05f, 0.12f, (hour - 5f) / 2f);
+        return 0.15f;
+    }
+
+    // The global volume's bloom and a lens flare, in a runtime copy of its profile.
+    private void FindPostEffects()
+    {
+        foreach (Volume volume in FindObjectsByType<Volume>())
+        {
+            if (!volume.isGlobal || volume.sharedProfile == null)
+                continue;
+            VolumeProfile profile = volume.profile; // instanced: the asset stays as it is
+            if (profile.TryGet(out bloom))
+            {
+                bloomBase = bloom.intensity.value;
+                bloomTintBase = bloom.tint.overrideState ? bloom.tint.value : Color.white;
+            }
+            if (!profile.TryGet(out lensFlare))
+                lensFlare = profile.Add<ScreenSpaceLensFlare>(true);
+            lensFlare.active = true;
+            lensFlare.intensity.Override(0f);
+            return;
+        }
     }
 
     // A ring of clouds over the camera, the more of them shown the cloudier, darker with rain.
@@ -235,7 +310,7 @@ public class WorldEnvironment : NetworkBehaviour
     {
         cloudRoot = new GameObject("Clouds").transform;
 
-        GameObject dome = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+        GameObject dome = RuntimeMaterials.Primitive(PrimitiveType.Sphere);
         Destroy(dome.GetComponent<Collider>());
         dome.name = "OvercastDome";
         dome.transform.SetParent(cloudRoot, false);
@@ -243,10 +318,9 @@ public class WorldEnvironment : NetworkBehaviour
         Renderer domeRenderer = dome.GetComponent<Renderer>();
         domeRenderer.shadowCastingMode = ShadowCastingMode.Off;
         domeRenderer.receiveShadows = false;
-        Shader unlit = Shader.Find("Universal Render Pipeline/Unlit");
-        if (unlit != null)
+        if (RuntimeMaterials.UnlitTransparent != null)
         {
-            overcastMaterial = new Material(unlit);
+            overcastMaterial = new Material(RuntimeMaterials.UnlitTransparent);
             overcastMaterial.SetFloat("_Surface", 1f);
             overcastMaterial.SetFloat("_Blend", 0f);
             overcastMaterial.SetFloat("_Cull", (float)CullMode.Front); // seen from inside
@@ -259,8 +333,7 @@ public class WorldEnvironment : NetworkBehaviour
             domeRenderer.sharedMaterial = overcastMaterial;
         }
         overcastDome = dome.transform;
-        Shader lit = Shader.Find("Universal Render Pipeline/Lit");
-        cloudMaterial = new Material(lit);
+        cloudMaterial = new Material(RuntimeMaterials.LitEmission);
         cloudMaterial.SetFloat("_Smoothness", 0f);
         var random = new System.Random(7);
         for (int i = 0; i < cloudCount; i++)
@@ -278,7 +351,7 @@ public class WorldEnvironment : NetworkBehaviour
                 int puffs = 4 + random.Next(4);
                 for (int p = 0; p < puffs; p++)
                 {
-                    GameObject puff = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                    GameObject puff = RuntimeMaterials.Primitive(PrimitiveType.Sphere);
                     Destroy(puff.GetComponent<Collider>());
                     puff.transform.SetParent(cloud.transform, false);
                     puff.transform.localPosition = new Vector3((float)(random.NextDouble() - 0.5) * 2.4f, (float)random.NextDouble() * 0.35f, (float)(random.NextDouble() - 0.5) * 1.2f);
@@ -364,10 +437,9 @@ public class WorldEnvironment : NetworkBehaviour
         renderer.velocityScale = 0.035f;
         renderer.lengthScale = 1f;
         renderer.shadowCastingMode = ShadowCastingMode.Off;
-        Shader particle = Shader.Find("Universal Render Pipeline/Particles/Unlit");
-        if (particle != null)
+        if (RuntimeMaterials.ParticlesTransparent != null)
         {
-            var material = new Material(particle);
+            var material = new Material(RuntimeMaterials.ParticlesTransparent);
             material.SetFloat("_Surface", 1f);
             material.SetFloat("_Blend", 0f);
             material.SetOverrideTag("RenderType", "Transparent");

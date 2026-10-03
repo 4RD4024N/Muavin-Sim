@@ -6,9 +6,12 @@ using UnityEngine;
 // worse revved high or loafing at a light load - plus a trickle at idle. So driving on the
 // torque, short-shifting and coasting with the retarder save fuel. Run it dry and the engine
 // dies (Vehicle). The machine simulating the bus (its owner) burns it and writes the level;
-// filling up is the server's: at a terminal's or rest stop's pump (FuelPump, E), with the bus
-// standing by it, a few seconds, paid on the trip report. Run dry on the road and L calls a
-// fuel delivery: a van brings enough to reach the next pump, for a callout fee.
+// filling up is the server's, by hand: at a terminal's or rest stop's pump (FuelPump) E takes
+// the nozzle off it (a hose runs back to the pump), E at the bus's filler (FuelInlet) puts it in
+// and the tank fills while it's there - the bus standing by the pump - E takes it out again and
+// E at the pump hangs it back. Walk further than the hose reaches, or drive off with it in, and
+// it springs back to the pump. Paid on the trip report. Run dry on the road and L calls a fuel
+// delivery: a van brings enough to reach the next pump, for a callout fee.
 [RequireComponent(typeof(Vehicle))]
 public class BusFuel : NetworkBehaviour
 {
@@ -19,8 +22,20 @@ public class BusFuel : NetworkBehaviour
     // Game scale on top (the 8 t bus would sip): ~28 L/100 km at a steady 90, like a real coach.
     [SerializeField] private float consumptionScale = 1.5f;
     [SerializeField] private float pricePerLiter = 12f;
-    [SerializeField] private float fillSeconds = 8f;
     [SerializeField] private float pumpReach = 18f; // bus center to the pump
+    [SerializeField] private float hoseLength = 9f;
+    [SerializeField] private float pumpLitersPerSecond = 18f;
+    [SerializeField] private Transform inlet; // the filler on the bus's side (FuelInlet)
+
+    // The pump's nozzle: on the pump, in someone's hands, or in the filler.
+    public enum NozzleState : byte { AtPump, InHand, InTank }
+    private readonly NetworkVariable<byte> nozzle = new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<ulong> nozzleHolder = new NetworkVariable<ulong>(ulong.MaxValue, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<Vector3> hoseAnchor = new NetworkVariable<Vector3>(Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<bool> pumping = new NetworkVariable<bool>(false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private float pumped;          // server: litres in this time the nozzle is in
+    private float pumpedFrom;      // server: the level when it went in
+    private float pushTimer;
     [SerializeField] private float deliverySeconds = 45f;
     [SerializeField] private float deliveryLiters = 40f;
     [SerializeField] private int deliveryFee = 250;
@@ -34,7 +49,6 @@ public class BusFuel : NetworkBehaviour
     private float exact = -1f;     // owner
     private float smoothedPer100;  // owner, for the HUD
     private bool warnedLow;
-    private Vector3 pumpPosition;  // server, while filling
     private bool delivery;         // server: this fill is the roadside van, not a pump
     private TireSystem tires;
 
@@ -42,7 +56,13 @@ public class BusFuel : NetworkBehaviour
     public float Liters => Mathf.Max(0f, liters.Value);
     public float Share => liters.Value < 0f ? startShare : Liters / capacityLiters;
     public bool Empty => liters.Value >= 0f && liters.Value <= 0.01f;
-    public bool Filling => fillingUntil.Value > Now;
+    public bool Filling => fillingUntil.Value > Now || pumping.Value;
+    public NozzleState Nozzle => (NozzleState)nozzle.Value;
+    public ulong NozzleHolder => nozzleHolder.Value;
+    public Vector3 HoseAnchor => hoseAnchor.Value;
+    public float HoseLength => hoseLength;
+    public Transform Inlet => inlet != null ? inlet : transform;
+    public bool HeldByLocalPlayer => Nozzle == NozzleState.InHand && NetworkManager != null && nozzleHolder.Value == NetworkManager.LocalClientId;
     public float FillSecondsLeft => Mathf.Max(0f, (float)(fillingUntil.Value - Now));
     public float PricePerLiter => pricePerLiter;
     public float LitersToFill => capacityLiters - Liters;
@@ -97,6 +117,8 @@ public class BusFuel : NetworkBehaviour
             return;
         if (IsServer && fillingUntil.Value > 0)
             UpdateFilling();
+        if (IsServer)
+            UpdateNozzle();
         if (!IsOwner || !vehicle.EngineRunning)
             return;
 
@@ -127,29 +149,124 @@ public class BusFuel : NetworkBehaviour
 
     // --- Filling up (server) ---
 
-    [Rpc(SendTo.Server)]
-    public void FillServerRpc(Vector3 pump)
+    // E at the pump ('anchor': where its hose comes out): takes the nozzle, or hangs it back.
+    [Rpc(SendTo.Server, RequireOwnership = false)]
+    public void PumpServerRpc(Vector3 anchor, RpcParams rpcParams = default)
     {
-        if (Filling)
-            return;
-        if (!InReach(pump))
+        ulong sender = rpcParams.Receive.SenderClientId;
+        switch (Nozzle)
         {
-            ToastClientRpc("Otobüsü pompanın yanına getir.");
+            case NozzleState.AtPump:
+                if (fillingUntil.Value > 0)
+                    return; // the fuel van is on its way
+                if (!InReach(anchor))
+                {
+                    ToastClientRpc("Otobüsü pompanın yanına getir.");
+                    return;
+                }
+                hoseAnchor.Value = anchor;
+                nozzleHolder.Value = sender;
+                nozzle.Value = (byte)NozzleState.InHand;
+                ToastClientRpc("Tabancayı aldın - otobüsün yakıt kapağına götür (E).");
+                break;
+            case NozzleState.InHand:
+                if (nozzleHolder.Value != sender)
+                    return;
+                HangUp("Tabanca yerine asıldı.");
+                break;
+            case NozzleState.InTank:
+                ToastClientRpc("Önce tabancayı depodan çıkar.");
+                break;
+        }
+    }
+
+    // E at the bus's filler: the nozzle in (filling from then on), or out into the hands again.
+    [Rpc(SendTo.Server, RequireOwnership = false)]
+    public void InletServerRpc(RpcParams rpcParams = default)
+    {
+        ulong sender = rpcParams.Receive.SenderClientId;
+        if (Nozzle == NozzleState.InHand && nozzleHolder.Value == sender)
+        {
+            if (Mathf.Abs(vehicle.ForwardSpeed) > 0.5f)
+            {
+                ToastClientRpc("Yakıt almak için dur.");
+                return;
+            }
+            if (LitersToFill < 1f)
+            {
+                ToastClientRpc("Depo zaten dolu.");
+                return;
+            }
+            nozzle.Value = (byte)NozzleState.InTank;
+            pumped = 0f;
+            pumpedFrom = Liters;
+            pumping.Value = true;
+            ToastClientRpc($"Yakıt dolduruluyor... ({LitersToFill:0} L)");
+        }
+        else if (Nozzle == NozzleState.InTank)
+        {
+            Bill();
+            nozzleHolder.Value = sender;
+            nozzle.Value = (byte)NozzleState.InHand;
+        }
+    }
+
+    // The nozzle back on the pump (whatever was pumped paid for).
+    private void HangUp(string message)
+    {
+        Bill();
+        nozzle.Value = (byte)NozzleState.AtPump;
+        nozzleHolder.Value = ulong.MaxValue;
+        if (message != null)
+            ToastClientRpc(message);
+    }
+
+    private void Bill()
+    {
+        pumping.Value = false;
+        if (pumped < 0.5f)
+            return;
+        int cost = Mathf.RoundToInt(pumped * pricePerLiter);
+        TripManager.Instance?.ServerAddFuelCost(cost);
+        ToastClientRpc($"Yakıt alındı: {pumped:0} L - {cost} TL.");
+        pumped = 0f;
+    }
+
+    // Server, every physics step: the hose's reach, the bus moving off, the tank filling.
+    private void UpdateNozzle()
+    {
+        if (Nozzle == NozzleState.InHand)
+        {
+            NetworkClient holder = NetworkManager.ConnectedClients.TryGetValue(nozzleHolder.Value, out NetworkClient client) ? client : null;
+            if (holder == null || holder.PlayerObject == null)
+                HangUp(null);
+            else if (Flat(holder.PlayerObject.transform.position - hoseAnchor.Value).magnitude > hoseLength + 0.5f)
+                HangUp("Hortum yetmedi - tabanca pompaya geri döndü.");
             return;
         }
-        if (Mathf.Abs(vehicle.ForwardSpeed) > 0.5f)
+        if (Nozzle != NozzleState.InTank)
+            return;
+        if (Mathf.Abs(vehicle.ForwardSpeed) > 1f || (Inlet.position - hoseAnchor.Value).magnitude > hoseLength + 1f)
         {
-            ToastClientRpc("Yakıt almak için dur.");
+            HangUp("Otobüs hareket etti - tabanca depodan çekildi, pompaya döndü.");
             return;
         }
-        if (LitersToFill < 1f)
-        {
-            ToastClientRpc("Depo zaten dolu.");
+        if (!pumping.Value)
             return;
+        float room = capacityLiters - pumpedFrom - pumped;
+        pumped += Mathf.Min(room, pumpLitersPerSecond * Time.fixedDeltaTime);
+        pushTimer -= Time.fixedDeltaTime;
+        bool full = capacityLiters - pumpedFrom - pumped < 0.05f;
+        if (pushTimer <= 0f || full)
+        {
+            pushTimer = 0.25f;
+            SetOwnerRpc(Mathf.Min(capacityLiters, pumpedFrom + pumped));
         }
-        pumpPosition = pump;
-        fillingUntil.Value = Now + fillSeconds;
-        ToastClientRpc($"Yakıt alınıyor... ({LitersToFill:0} L)");
+        if (full)
+        {
+            pumping.Value = false;
+            ToastClientRpc("Depo doldu - tabancayı çıkar (E), pompaya as.");
+        }
     }
 
     [Rpc(SendTo.Server)]
@@ -186,20 +303,7 @@ public class BusFuel : NetworkBehaviour
             ToastClientRpc($"Yakıt yardımı geldi: {deliveryLiters:0} L - {fee} TL. En yakın pompada depoyu doldur.");
             return;
         }
-        if (!InReach(pumpPosition) || Mathf.Abs(vehicle.ForwardSpeed) > 1f)
-        {
-            fillingUntil.Value = 0;
-            ToastClientRpc("Pompadan ayrıldın - yakıt alma yarıda kaldı.");
-            return;
-        }
-        if (Now < fillingUntil.Value)
-            return;
-        fillingUntil.Value = 0;
-        float added = LitersToFill;
-        int cost = Mathf.RoundToInt(added * pricePerLiter);
-        TripManager.Instance?.ServerAddFuelCost(cost);
-        SetOwnerRpc(capacityLiters);
-        ToastClientRpc($"Yakıt alındı: {added:0} L - {cost} TL. Depo dolu.");
+        fillingUntil.Value = 0; // only the van fills on a timer
     }
 
     [Rpc(SendTo.Owner)]

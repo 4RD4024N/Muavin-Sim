@@ -2,23 +2,25 @@ using System.Collections.Generic;
 using Unity.Netcode;
 using UnityEngine;
 
-// The bus's radio: off, Muavin FM (pop), Türkü Radyo or Haber Radyo (news bulletins). The
-// conductor switches it at the dashboard unit (E, RadioUnit) and the driver with R; the
-// channel is shared, each peer plays it from the cab's speaker. A channel opens with its
+// The bus's radio: off, Muavin FM (pop), Türkü Radyo, Haber Radyo (news bulletins), Arabesk or
+// Yol Pop. The conductor switches it at the dashboard unit (E, RadioUnit) and the driver with R;
+// the channel is shared, each peer plays it from the cab's speaker. A channel opens with its
 // ident and a sting, then plays its tracks (Resources/Audio/Radio/<channel>) in a shuffled
 // order - the news with a sting between bulletins and a short pause. Volume: the music slider.
 [RequireComponent(typeof(Vehicle))]
 public class BusRadio : NetworkBehaviour
 {
-    public static readonly string[] Names = { "Kapalı", "Muavin FM 98.4", "Türkü Radyo 101.2", "Haber Radyo 89.6" };
-    private static readonly string[] Folders = { null, "MuavinFM", "Turku", "Haber" };
-    private static readonly string[] Idents = { null, "Ident_MuavinFM", "Ident_Turku", "Ident_Haber" };
+    public static readonly string[] Names = { "Kapalı", "Muavin FM 98.4", "Türkü Radyo 101.2", "Haber Radyo 89.6", "Arabesk 95.4", "Yol Pop 102.8" };
+    private static readonly string[] Folders = { null, "MuavinFM", "Turku", "Haber", "Arabesk", "Pop" };
+    private static readonly string[] Idents = { null, "Ident_MuavinFM", "Ident_Turku", "Ident_Haber", "Ident_Arabesk", "Ident_Pop" };
     private static readonly string[][] Tracks =
     {
         new string[0],
-        new[] { "YolArkadasi", "GeceSeferi", "Sila" },
-        new[] { "HicazYol", "UssakBozkir" },
+        new[] { "YolArkadasi", "GeceSeferi", "Sila", "SabahYolu", "Mola" },
+        new[] { "HicazYol", "UssakBozkir", "HalayYolu", "UzunHava" },
         new[] { "Haber_01", "Haber_02", "Haber_03", "Haber_04", "Haber_05", "Haber_06" },
+        new[] { "Gurbet", "Yaralarim", "SonOtobus" },
+        new[] { "YolaCikiyorum", "CamKenari", "Muavin" },
     };
 
     [SerializeField] private Transform speakerPoint;

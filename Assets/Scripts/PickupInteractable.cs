@@ -34,10 +34,44 @@ public class PickupInteractable : Interactable
 
     private Collider bodyCollider;
 
+    // Thrown hard into someone (the server sees it): they go down (PlayerController.ServerKnockDown).
+    // Hard: at least this fast (a toss is 4 m/s, a full charge 18) - the bags all weigh about
+    // the same in the game, so it's the speed that counts. The thrower isn't hit by their own
+    // throw leaving their hands.
+    [SerializeField] private float knockDownSpeed = 9f;
+    private ulong lastThrower = UnheldSentinel;
+    private float lastThrowTime;
+    private Vector3 flightVelocity;
+
+    private void FixedUpdate()
+    {
+        if (IsServer && Body != null && !Body.isKinematic)
+            flightVelocity = Body.linearVelocity;
+    }
+
+    private void OnCollisionEnter(Collision collision)
+    {
+        if (!IsServer || IsHeld || IsPlaced || Body == null)
+            return;
+        float speed = flightVelocity.magnitude;
+        if (speed < knockDownSpeed)
+            return;
+        PlayerController person = collision.collider.GetComponentInParent<PlayerController>();
+        if (person == null || (person.OwnerClientId == lastThrower && Time.time - lastThrowTime < 0.4f))
+            return;
+        float push = Mathf.Clamp(speed * 0.45f, 3f, 8f);
+        Vector3 point = collision.contactCount > 0 ? collision.GetContact(0).point : collision.collider.bounds.center;
+        person.ServerKnockDown(flightVelocity.normalized * push + Vector3.up * 0.8f, point);
+    }
+
     private void Awake()
     {
         Body = GetComponent<Rigidbody>();
         bodyCollider = GetComponent<Collider>();
+        // Thrown at 10-18 m/s it covers a person's width in a physics step or two: swept, not
+        // stepped, so it can't pass through someone without touching them.
+        if (Body != null)
+            Body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
     }
 
     public override void OnNetworkSpawn()
@@ -183,6 +217,8 @@ public class PickupInteractable : Interactable
 
         holderClientId.Value = UnheldSentinel;
         NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+        lastThrower = rpcParams.Receive.SenderClientId;
+        lastThrowTime = Time.time;
 
         if (Body != null)
         {

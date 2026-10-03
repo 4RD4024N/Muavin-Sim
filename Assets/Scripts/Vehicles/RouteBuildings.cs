@@ -5,7 +5,11 @@ using UnityEngine;
 // footprint, height and kind (PlayerSceneSetup.SetupRouteBuildings) and stores one placement
 // per model copy here - long plots get several copies side by side - and they're built at
 // startup (a thousand-odd objects the scene file doesn't have to carry). Each copy faces the
-// road, takes its box's wall color, and isn't drawn once it's tiny on screen.
+// road, takes its box's wall color, and isn't drawn once it's tiny on screen. Facades are in
+// plaster (facadeMaterial, MuavinSim/Ground triplanar), tinted the model's or the box's color.
+// Windows and shop fronts are in windowMaterial (MuavinSim/Window: some lit after dark), on a
+// copy of the window parts' meshes that tells the windows apart (windowMeshes, standing in for
+// windowSources - from the scene builder).
 public class RouteBuildings : MonoBehaviour
 {
     [System.Serializable]
@@ -21,6 +25,14 @@ public class RouteBuildings : MonoBehaviour
     [SerializeField] private GameObject[] models = new GameObject[0];
     [SerializeField] private Placement[] placements = new Placement[0];
     [SerializeField, Range(0.001f, 0.1f)] private float cullScreenHeight = 0.012f;
+    [SerializeField] private Material facadeMaterial;
+    [SerializeField] private Material windowMaterial;
+    [SerializeField] private Mesh[] windowSources = new Mesh[0]; // the models' window part meshes
+    [SerializeField] private Mesh[] windowMeshes = new Mesh[0];  // ... and their copies with window ids
+
+    // The model's wall and window materials and their stand-ins (the model's color kept).
+    private readonly System.Collections.Generic.Dictionary<Material, Material> standIns =
+        new System.Collections.Generic.Dictionary<Material, Material>();
 
     public static RouteBuildings Instance { get; private set; }
 
@@ -63,7 +75,25 @@ public class RouteBuildings : MonoBehaviour
             GameObject building = Instantiate(models[placement.model], placement.position, Quaternion.Euler(0f, placement.yaw, 0f), transform);
             building.transform.localScale = placement.scale;
 
+            bool windows = false;
+            foreach (MeshFilter filter in building.GetComponentsInChildren<MeshFilter>())
+            {
+                int index = filter.sharedMesh != null ? System.Array.IndexOf(windowSources, filter.sharedMesh) : -1;
+                if (index >= 0 && index < windowMeshes.Length && windowMeshes[index] != null)
+                {
+                    filter.sharedMesh = windowMeshes[index];
+                    windows = true;
+                }
+            }
+
             Renderer[] renderers = building.GetComponentsInChildren<Renderer>();
+            if (facadeMaterial != null)
+                StandIn(renderers, facadeMaterial, "Bld_Wall");
+            if (windowMaterial != null && windows)
+            {
+                StandIn(renderers, windowMaterial, "Bld_Window");
+                StandIn(renderers, windowMaterial, "Bld_Shop");
+            }
             if (placement.wallTint.a > 0f)
                 Tint(renderers, placement.wallTint, block);
 
@@ -75,6 +105,33 @@ public class RouteBuildings : MonoBehaviour
             foreach (Renderer renderer in renderers)
                 bounds.Encapsulate(renderer.bounds);
             built.Add((building, bounds));
+        }
+    }
+
+    // The model's materials named 'prefix'... in copies of 'template', in their own color.
+    private void StandIn(Renderer[] renderers, Material template, string prefix)
+    {
+        foreach (Renderer renderer in renderers)
+        {
+            Material[] materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                Material source = materials[i];
+                if (source == null || !source.name.StartsWith(prefix) || standIns.ContainsValue(source))
+                    continue;
+                if (!standIns.TryGetValue(source, out Material copy))
+                {
+                    copy = new Material(template) { name = source.name + " (" + template.name + ")" };
+                    copy.SetColor(UrpBaseColor, source.HasProperty(GltfBaseColor) ? source.GetColor(GltfBaseColor)
+                        : source.HasProperty(UrpBaseColor) ? source.GetColor(UrpBaseColor) : Color.white);
+                    standIns[source] = copy;
+                }
+                materials[i] = copy;
+                changed = true;
+            }
+            if (changed)
+                renderer.sharedMaterials = materials;
         }
     }
 

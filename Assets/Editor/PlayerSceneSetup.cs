@@ -38,6 +38,7 @@ public static class PlayerSceneSetup
             scene = EditorSceneManager.OpenScene(scenePath, OpenSceneMode.Single);
 
         DestroyMissingPrefabInstances(scene);
+        SetupRuntimeMaterials();
 
         // The fixed route goes first: it has a "Ground" of its own.
         DestroyIfExists(RouteRootName);
@@ -102,6 +103,7 @@ public static class PlayerSceneSetup
 
         SetupEnvironment();
         SetupPostProcessing();
+        SetupWorldLook();
 
         // Traffic on the route around the bus (server-driven, a pre-placed NetworkObject).
         DestroyIfExists("Traffic");
@@ -736,6 +738,8 @@ public static class PlayerSceneSetup
         {
             driverSeatObj.transform.position = hullBounds.center + new Vector3(-hullBounds.extents.x * 0.8f, 0f, -hullBounds.extents.z * 0.5f);
         }
+
+        SetupMuavinSeat(bus.transform, hullBounds);
 
         GameObject exitPointObj = new GameObject("ExitPoint");
         exitPointObj.transform.SetParent(bus.transform, false);
@@ -1932,24 +1936,24 @@ public static class PlayerSceneSetup
         Bounds lampBounds = lamps != null ? CombinedRendererBounds(lamps.gameObject, null)
             : new Bounds(new Vector3(hull.min.x, hull.min.y + 0.8f, hull.center.z), new Vector3(0.1f, 0.3f, hull.size.z * 0.85f));
         var headlights = new List<Light>();
+        var highBeams = new List<Light>();
         foreach (float side in new[] { -1f, 1f })
         {
-            GameObject lamp = new GameObject(side < 0f ? "Headlight_L" : "Headlight_R");
-            lamp.transform.SetParent(busTransform, false);
             Vector3 position = new Vector3(lampBounds.min.x - 0.05f, lampBounds.center.y,
                 lampBounds.center.z + side * lampBounds.extents.z * 0.8f);
-            lamp.transform.SetPositionAndRotation(position, Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(4f, 0f, 0f)); // dipped
-            Light light = lamp.AddComponent<Light>();
-            light.type = LightType.Spot;
-            light.range = 75f;
-            light.spotAngle = 60f;
-            light.innerSpotAngle = 25f;
-            light.color = new Color(1f, 0.96f, 0.88f);
-            light.shadows = LightShadows.None;
-            light.enabled = false;
-            headlights.Add(light);
+            // Dipped: tilted 4 degrees down, its cookie cut at the horizon.
+            headlights.Add(Headlight(busTransform, side < 0f ? "Headlight_L" : "Headlight_R", position,
+                Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(4f, 0f, 0f), 90f, 60f, 25f));
+            // Main beam: level, narrower and long.
+            highBeams.Add(Headlight(busTransform, side < 0f ? "HighBeam_L" : "HighBeam_R", position,
+                Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(0.5f, 0f, 0f), 230f, 40f, 12f));
         }
         typeof(BusExteriorLights).GetField("headlights", PrivateInstance)?.SetValue(lights, headlights.ToArray());
+        typeof(BusExteriorLights).GetField("highBeams", PrivateInstance)?.SetValue(lights, highBeams.ToArray());
+        var highBeamLamp = new List<Renderer>();
+        AddRenderers(FindDeep(busTransform, "Lamp_HighBeam"), highBeamLamp); // the cluster's blue lamp, when the model has it
+        typeof(BusExteriorLights).GetField("dashHighBeam", PrivateInstance)?.SetValue(lights, highBeamLamp.ToArray());
+        SetupRearLamps(busTransform, lights);
         typeof(BusExteriorLights).GetField("lensRenderer", PrivateInstance)?.SetValue(lights,
             lamps != null ? lamps.GetComponentInChildren<Renderer>() : null);
 
@@ -2053,11 +2057,98 @@ public static class PlayerSceneSetup
     private static readonly string[] LeftBlinkers = { "Blinker_FL", "Blinker_RL", "Blinker_SL" };
     private static readonly string[] RightBlinkers = { "Blinker_FR", "Blinker_RR", "Blinker_SR" };
 
+    // The fuel filler the pump's nozzle goes into (FuelInlet): the model's Point_FuelInlet, or on
+    // the door side behind the last luggage bay - the pumps stand on the curb behind the parked
+    // bus. A trigger to aim at; the nozzle and hose drawn by FuelNozzleVisual (the
+    // FuelNozzle.glb model when there is one). The bus is unrotated here: back +X, door side +Z.
+    public const string FuelNozzleModelPath = "Assets/Models/equipments/FuelNozzle.glb";
+
+    private static void SetupFuelInlet(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        Transform old = busTransform.Find("FuelInlet");
+        if (old != null)
+            Object.DestroyImmediate(old.gameObject);
+        Transform marker = FindDeep(busTransform, "Point_FuelInlet");
+        Bounds hull = CombinedRendererBounds(bus, null);
+        BoxCollider hullBox = bus.GetComponent<BoxCollider>();
+        float groundY = hull.min.y;
+        GameObject inlet = new GameObject("FuelInlet");
+        inlet.transform.SetParent(busTransform, false);
+        if (marker != null)
+        {
+            // Facing out of the body (+Z of the marker, or the door side).
+            inlet.transform.SetPositionAndRotation(marker.position, marker.rotation);
+        }
+        else
+        {
+            Vector3 at = new Vector3(hull.max.x - 1.4f, groundY + 1.05f, hull.max.z);
+            if (BodySurface(busTransform, at + Vector3.forward * 2f, Vector3.back, out RaycastHit hit))
+                at = hit.point + hit.normal * 0.01f;
+            inlet.transform.SetPositionAndRotation(at, Quaternion.LookRotation(Vector3.forward, Vector3.up));
+        }
+        BoxCollider reach = inlet.AddComponent<BoxCollider>();
+        reach.isTrigger = true;
+        Vector3 lossy = inlet.transform.lossyScale;
+        reach.size = new Vector3(0.5f / lossy.x, 0.5f / lossy.y, 0.4f / lossy.z);
+        FuelInlet fuelInlet = inlet.AddComponent<FuelInlet>();
+        SetPrompt(fuelInlet, "Yakıt kapağı");
+        if (marker == null)
+        {
+            // A stand-in filler cap on the body.
+            GameObject cap = GameObject.CreatePrimitive(PrimitiveType.Cylinder);
+            Object.DestroyImmediate(cap.GetComponent<Collider>());
+            cap.name = "FuelCap";
+            cap.transform.SetParent(inlet.transform, false);
+            cap.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            cap.transform.localScale = new Vector3(0.11f / lossy.x, 0.008f / lossy.y, 0.11f / lossy.z);
+            cap.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Bus_FuelCap", new Color(0.12f, 0.12f, 0.13f));
+        }
+
+        BusFuel fuel = bus.GetComponent<BusFuel>();
+        typeof(BusFuel).GetField("inlet", PrivateInstance)?.SetValue(fuel, inlet.transform);
+        FuelNozzleVisual visual = bus.GetComponent<FuelNozzleVisual>() ?? bus.AddComponent<FuelNozzleVisual>();
+        typeof(FuelNozzleVisual).GetField("nozzleModel", PrivateInstance)?.SetValue(visual, AssetDatabase.LoadAssetAtPath<GameObject>(FuelNozzleModelPath));
+        Debug.Log($"[Fuel] filler {(marker != null ? "at the model's Point_FuelInlet" : "stand-in on the door side")} at {inlet.transform.position}; nozzle {(AssetDatabase.LoadAssetAtPath<GameObject>(FuelNozzleModelPath) != null ? "model" : "placeholder")}.");
+    }
+
+    // Templates for the materials made in code at run time (RuntimeMaterials): in Resources, so a
+    // build carries their shaders and the variants they're used with.
+    private const string RuntimeMaterialFolder = "Assets/Resources/RuntimeMaterials";
+
+    private static void SetupRuntimeMaterials()
+    {
+        if (!AssetDatabase.IsValidFolder(RuntimeMaterialFolder))
+            AssetDatabase.CreateFolder("Assets/Resources", "RuntimeMaterials");
+        Material Make(string name, string shader, System.Action<Material> configure = null)
+        {
+            string path = $"{RuntimeMaterialFolder}/{name}.mat";
+            AssetDatabase.DeleteAsset(path);
+            Material material = new Material(Shader.Find(shader)) { name = name };
+            configure?.Invoke(material);
+            AssetDatabase.CreateAsset(material, path);
+            return material;
+        }
+        Make("Lit", "Universal Render Pipeline/Lit");
+        Make("LitEmission", "Universal Render Pipeline/Lit", m =>
+        {
+            m.EnableKeyword("_EMISSION");
+            m.SetColor("_EmissionColor", Color.black);
+            m.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        });
+        Make("LitTransparent", "Universal Render Pipeline/Lit", MakeTransparent);
+        Make("Unlit", "Universal Render Pipeline/Unlit");
+        Make("UnlitTransparent", "Universal Render Pipeline/Unlit", MakeTransparent);
+        Make("ParticlesUnlitTransparent", "Universal Render Pipeline/Particles/Unlit", MakeTransparent);
+        AssetDatabase.SaveAssets();
+    }
+
     private static void SetupBusDrivingGear(GameObject bus)
     {
         Transform busTransform = bus.transform;
         if (bus.GetComponent<BusFuel>() == null)
             bus.AddComponent<BusFuel>();
+        SetupFuelInlet(bus);
         if (bus.GetComponent<BusRoadAudio>() == null)
             bus.AddComponent<BusRoadAudio>();
 
@@ -2109,29 +2200,41 @@ public static class PlayerSceneSetup
         }
         signalType.GetField("tickPoint", PrivateInstance)?.SetValue(signals, FindDeep(busTransform, "Point_DriverEye"));
 
-        // The cabin at night: real lights down the ceiling's middle, its light strips' glow.
+        // The cabin at night: an LED strip down each side of the ceiling, front to back, where
+        // the model's rows of lamps are (CeilingLedStrips), and soft real lights spaced under
+        // them along the aisle.
         BusExteriorLights lights = bus.GetComponent<BusExteriorLights>();
         Transform ceiling = FindDeep(busTransform, "Int_Ceiling");
         if (lights != null && ceiling != null)
         {
             Bounds roof = CombinedRendererBounds(ceiling.gameObject, null);
+            List<Renderer> strips = CeilingLedStrips(busTransform, ceiling, out float stripFront, out float stripRear, out float stripHeight);
+            if (strips.Count == 0)
+            {
+                stripFront = roof.min.x + 1.2f;
+                stripRear = roof.max.x - 1.2f;
+                stripHeight = roof.min.y;
+            }
             var cabin = new List<Light>();
-            for (int i = 0; i < 4; i++)
+            const int cabinLightCount = 7;
+            for (int i = 0; i < cabinLightCount; i++)
             {
                 GameObject lamp = new GameObject($"CabinLight_{i}");
                 lamp.transform.SetParent(busTransform, false);
-                lamp.transform.position = new Vector3(Mathf.Lerp(roof.min.x + 1.2f, roof.max.x - 1.2f, i / 3f), roof.min.y - 0.25f, roof.center.z);
+                // Well under the ceiling, so it lights the cabin evenly, not a hot spot overhead.
+                lamp.transform.position = new Vector3(Mathf.Lerp(stripFront + 0.6f, stripRear - 0.6f, i / (cabinLightCount - 1f)), stripHeight - 0.9f, roof.center.z);
                 Light light = lamp.AddComponent<Light>();
                 light.type = LightType.Point;
-                light.range = 5f;
-                light.color = new Color(1f, 0.93f, 0.82f);
+                light.range = 4f;
+                light.color = new Color(1f, 0.95f, 0.88f);
                 light.shadows = LightShadows.None;
                 light.enabled = false;
                 cabin.Add(light);
             }
             var lightType = typeof(BusExteriorLights);
             lightType.GetField("cabinLights", PrivateInstance)?.SetValue(lights, cabin.ToArray());
-            lightType.GetField("ceilingRenderers", PrivateInstance)?.SetValue(lights, ceiling.GetComponentsInChildren<Renderer>(true));
+            lightType.GetField("ceilingRenderers", PrivateInstance)?.SetValue(lights,
+                strips.Count > 0 ? strips.ToArray() : ceiling.GetComponentsInChildren<Renderer>(true));
             Transform cluster = FindDeep(busTransform, "Gauge_Cluster") ?? FindDeep(busTransform, "GaugeCluster");
             Transform eye = FindDeep(busTransform, "Point_DriverEye");
             if (cluster != null && eye != null)
@@ -2290,9 +2393,845 @@ public static class PlayerSceneSetup
         Debug.Log("[Post] bloom, ACES, colour adjustments, vignette set.");
     }
 
+    // The ceiling's lamps (Bus_CeilingLight in Int_Ceiling) run in a row down each side: each
+    // row becomes one LED strip from its first lamp to its last, a thin glowing bar just under
+    // the ceiling covering the lamps. Out: where the strips start and end along the bus and
+    // their height. The bus is unrotated here: front -X, width Z.
+    private static List<Renderer> CeilingLedStrips(Transform bus, Transform ceiling, out float front, out float rear, out float height)
+    {
+        front = float.MaxValue;
+        rear = float.MinValue;
+        height = float.MaxValue;
+        var strips = new List<Renderer>();
+        foreach (Transform old in bus.GetComponentsInChildren<Transform>(true))
+        {
+            if (old != null && old.name.StartsWith("CeilingLED_"))
+                Object.DestroyImmediate(old.gameObject);
+        }
+
+        var points = new List<Vector3>();
+        foreach (MeshFilter filter in ceiling.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Renderer renderer = filter.GetComponent<Renderer>();
+            Mesh mesh = filter.sharedMesh;
+            if (renderer == null || mesh == null)
+                continue;
+            Material[] materials = renderer.sharedMaterials;
+            Vector3[] vertices = mesh.vertices;
+            for (int s = 0; s < mesh.subMeshCount && s < materials.Length; s++)
+            {
+                if (materials[s] == null || !materials[s].name.StartsWith("Bus_CeilingLight"))
+                    continue;
+                foreach (int index in mesh.GetTriangles(s))
+                    points.Add(filter.transform.TransformPoint(vertices[index]));
+            }
+        }
+        if (points.Count == 0)
+            return strips;
+
+        float middle = 0f;
+        foreach (Vector3 p in points)
+            middle += p.z;
+        middle /= points.Count;
+
+        Material led = GetOrCreateLitMaterial("Bus_CeilingLight_LED", new Color(0.95f, 0.95f, 0.92f));
+        led.EnableKeyword("_EMISSION");
+        led.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * 0.15f);
+        led.globalIlluminationFlags = MaterialGlobalIlluminationFlags.None;
+        EditorUtility.SetDirty(led);
+
+        foreach (float side in new[] { -1f, 1f })
+        {
+            var row = points.FindAll(p => (p.z - middle) * side > 0f);
+            if (row.Count == 0)
+                continue;
+            Bounds bounds = new Bounds(row[0], Vector3.zero);
+            foreach (Vector3 p in row)
+                bounds.Encapsulate(p);
+            float width = Mathf.Clamp(bounds.size.z, 0.05f, 0.12f);
+            GameObject strip = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(strip.GetComponent<Collider>());
+            strip.name = side < 0f ? "CeilingLED_L" : "CeilingLED_R";
+            strip.transform.SetParent(bus, true);
+            strip.transform.position = new Vector3(bounds.center.x, bounds.min.y - 0.01f, bounds.center.z);
+            strip.transform.rotation = Quaternion.identity;
+            Vector3 lossy = bus.lossyScale;
+            strip.transform.localScale = new Vector3((bounds.size.x + 0.1f) / lossy.x, 0.016f / lossy.y, width / lossy.z);
+            Renderer renderer = strip.GetComponent<Renderer>();
+            renderer.sharedMaterial = led;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            strips.Add(renderer);
+            front = Mathf.Min(front, bounds.min.x);
+            rear = Mathf.Max(rear, bounds.max.x);
+            height = Mathf.Min(height, bounds.min.y);
+        }
+        Debug.Log($"[Cabin] {strips.Count} ceiling LED strips, {rear - front:0.0} m long.");
+        return strips;
+    }
+
+    // The back: the red lenses (Lights_Tail, and Lights_Brake if the model has them) glow and
+    // brighten when braking, with a red light on the road behind each cluster; the white reverse
+    // lenses (the model's Lights_Reverse, else a small white lens at the bottom inside corner of
+    // each tail cluster) and a white light down the road behind when reversing. The bus is
+    // unrotated here: back +X, width Z.
+    private static void SetupRearLamps(Transform bus, BusExteriorLights lights)
+    {
+        foreach (Transform old in bus.GetComponentsInChildren<Transform>(true))
+        {
+            if (old != null && (old.name.StartsWith("ReverseLens_") || old.name.StartsWith("BrakeGlow_") || old.name.StartsWith("ReverseLight_")))
+                Object.DestroyImmediate(old.gameObject);
+        }
+        var tail = new List<Renderer>();
+        AddRenderers(FindDeep(bus, "Lights_Tail"), tail);
+        var brake = new List<Renderer>();
+        AddRenderers(FindDeep(bus, "Lights_Brake"), brake);
+        var reverse = new List<Renderer>();
+        AddRenderers(FindDeep(bus, "Lights_Reverse"), reverse);
+        Transform tailNode = FindDeep(bus, "Lights_Tail");
+        if (tailNode == null)
+        {
+            Debug.LogWarning("[Bus] no Lights_Tail - no brake or reverse lamps.");
+            return;
+        }
+        Bounds cluster = CombinedRendererBounds(tailNode.gameObject, null);
+        Vector3 back = bus.right;
+        bool modelReverse = reverse.Count > 0;
+        var brakeGlows = new List<Light>();
+        var reverseLights = new List<Light>();
+        foreach (float side in new[] { -1f, 1f })
+        {
+            float z = side > 0f ? cluster.max.z - 0.2f : cluster.min.z + 0.2f;
+            Vector3 lampFace = new Vector3(cluster.max.x, cluster.min.y + 0.35f, z);
+            if (!modelReverse)
+            {
+                GameObject lens = GameObject.CreatePrimitive(PrimitiveType.Cube);
+                Object.DestroyImmediate(lens.GetComponent<Collider>());
+                lens.name = side < 0f ? "ReverseLens_L" : "ReverseLens_R";
+                lens.transform.SetParent(bus, false);
+                lens.transform.position = new Vector3(cluster.max.x + 0.006f, cluster.min.y + 0.1f, z);
+                Vector3 lossy = bus.lossyScale;
+                lens.transform.localScale = new Vector3(0.01f / lossy.x, 0.12f / lossy.y, 0.14f / lossy.z);
+                Renderer renderer = lens.GetComponent<Renderer>();
+                renderer.sharedMaterial = GetOrCreateLitMaterial("Bus_ReverseLens", new Color(0.88f, 0.88f, 0.86f));
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                reverse.Add(renderer);
+            }
+
+            GameObject glow = new GameObject(side < 0f ? "BrakeGlow_L" : "BrakeGlow_R");
+            glow.transform.SetParent(bus, false);
+            glow.transform.SetPositionAndRotation(lampFace + back * 0.08f, Quaternion.LookRotation(back - bus.up * 0.6f, bus.up));
+            Light red = glow.AddComponent<Light>();
+            red.type = LightType.Spot;
+            red.spotAngle = 120f;
+            red.innerSpotAngle = 60f;
+            red.range = 6f;
+            red.color = new Color(1f, 0.1f, 0.06f);
+            red.shadows = LightShadows.None;
+            red.enabled = false;
+            brakeGlows.Add(red);
+
+            GameObject white = new GameObject(side < 0f ? "ReverseLight_L" : "ReverseLight_R");
+            white.transform.SetParent(bus, false);
+            white.transform.SetPositionAndRotation(new Vector3(cluster.max.x + 0.08f, cluster.min.y + 0.1f, z),
+                Quaternion.LookRotation(back, bus.up) * Quaternion.Euler(8f, 0f, 0f)); // a little down
+            Light reversing = white.AddComponent<Light>();
+            reversing.type = LightType.Spot;
+            reversing.spotAngle = 80f;
+            reversing.innerSpotAngle = 30f;
+            reversing.range = 18f;
+            reversing.color = new Color(1f, 0.97f, 0.92f);
+            reversing.shadows = LightShadows.None;
+            reversing.enabled = false;
+            reverseLights.Add(reversing);
+        }
+        var type = typeof(BusExteriorLights);
+        type.GetField("tailLamps", PrivateInstance)?.SetValue(lights, tail.ToArray());
+        type.GetField("brakeLamps", PrivateInstance)?.SetValue(lights, brake.ToArray());
+        type.GetField("reverseLamps", PrivateInstance)?.SetValue(lights, reverse.ToArray());
+        type.GetField("brakeGlows", PrivateInstance)?.SetValue(lights, brakeGlows.ToArray());
+        type.GetField("reverseLights", PrivateInstance)?.SetValue(lights, reverseLights.ToArray());
+        Debug.Log($"[Bus] rear lamps: {tail.Count} tail and {brake.Count} brake lens renderers, {reverse.Count} reverse lenses ({(modelReverse ? "model" : "stand-ins")}).");
+    }
+
+    private static Light Headlight(Transform bus, string name, Vector3 position, Quaternion rotation, float range, float angle, float innerAngle)
+    {
+        GameObject lamp = new GameObject(name);
+        lamp.transform.SetParent(bus, false);
+        lamp.transform.SetPositionAndRotation(position, rotation);
+        Light light = lamp.AddComponent<Light>();
+        light.type = LightType.Spot;
+        light.range = range;
+        light.spotAngle = angle;
+        light.innerSpotAngle = innerAngle;
+        light.color = new Color(1f, 0.96f, 0.88f);
+        light.shadows = LightShadows.None;
+        light.enabled = false;
+        return light;
+    }
+
+    // A livery sign on the body's outside facing 'outward' near 'guess': moved onto the paint or
+    // glass a ray in from outside meets, 4 mm off it, square to it.
+    private static TextMesh LiveryOnBody(Transform bus, Vector3 guess, Vector3 outward, float size, Vector3 unscale)
+    {
+        Vector3 at = guess;
+        Vector3 facing = outward;
+        if (BodySurface(bus, guess + outward * 3f, -outward, out RaycastHit hit))
+        {
+            at = hit.point + hit.normal * 0.004f;
+            facing = Vector3.ProjectOnPlane(hit.normal, Vector3.up).sqrMagnitude > 0.01f ? Vector3.ProjectOnPlane(hit.normal, Vector3.up).normalized : outward;
+        }
+        else
+        {
+            Debug.LogWarning($"[Livery] no body surface found toward {outward} - the sign stays at the hull's edge.");
+        }
+        return LiveryText(bus, at, Quaternion.LookRotation(-facing, Vector3.up), size, unscale);
+    }
+
+    // From 'preferred' down (then up) in 4 cm steps: the first height at which rays in at the
+    // back, across +-halfWidth, all meet the body's paint first (no vent, trim or lamp in front).
+    private static float ClearPaintHeight(Transform bus, Bounds hull, float preferred, float halfWidth)
+    {
+        for (int step = 0; step < 40; step++)
+        {
+            float y = preferred + (step % 2 == 0 ? -1f : 1f) * (step / 2) * 0.04f;
+            bool clear = true;
+            for (int k = -3; k <= 3 && clear; k++)
+            {
+                for (float dy = -0.06f; dy <= 0.061f && clear; dy += 0.06f)
+                {
+                    Vector3 from = new Vector3(hull.max.x + 1f, y + dy, hull.center.z + halfWidth * k / 3f);
+                    clear = NearestSkinMaterial(bus, from, Vector3.left) == "Bus_Paint";
+                }
+            }
+            if (clear)
+                return y;
+        }
+        Debug.LogWarning("[Livery] no clear paint across the back - the sign keeps its height.");
+        return preferred;
+    }
+
+    // The material of whatever outside surface of the bus a ray meets first.
+    private static string NearestSkinMaterial(Transform bus, Vector3 from, Vector3 direction)
+    {
+        float best = float.MaxValue;
+        string material = null;
+        foreach (MeshFilter filter in bus.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Renderer renderer = filter.GetComponent<Renderer>();
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null || renderer == null || !renderer.enabled || filter.name.StartsWith("CompanyName"))
+                continue;
+            if (!renderer.bounds.IntersectRay(new Ray(from, direction)))
+                continue;
+            Material[] materials = renderer.sharedMaterials;
+            Vector3[] vertices = mesh.vertices;
+            for (int i = 0; i < vertices.Length; i++)
+                vertices[i] = filter.transform.TransformPoint(vertices[i]);
+            for (int sub = 0; sub < mesh.subMeshCount && sub < materials.Length; sub++)
+            {
+                int[] triangles = mesh.GetTriangles(sub);
+                for (int t = 0; t < triangles.Length; t += 3)
+                {
+                    if (RayTriangle(from, direction, vertices[triangles[t]], vertices[triangles[t + 1]], vertices[triangles[t + 2]], out float d) && d < best)
+                    {
+                        best = d;
+                        material = materials[sub] != null ? materials[sub].name : null;
+                    }
+                }
+            }
+        }
+        return material;
+    }
+
+    // The nearest of the bus's outer skin (paint and window glass) along a ray, against the
+    // meshes' own triangles (the paint and glass submeshes).
+    private static bool BodySurface(Transform bus, Vector3 from, Vector3 direction, out RaycastHit hit)
+    {
+        hit = default;
+        float best = float.MaxValue;
+        Vector3 bestNormal = Vector3.zero;
+        foreach (MeshFilter filter in bus.GetComponentsInChildren<MeshFilter>(true))
+        {
+            Renderer renderer = filter.GetComponent<Renderer>();
+            Mesh mesh = filter.sharedMesh;
+            if (mesh == null || renderer == null)
+                continue;
+            Material[] materials = renderer.sharedMaterials;
+            Vector3[] vertices = null;
+            for (int sub = 0; sub < mesh.subMeshCount && sub < materials.Length; sub++)
+            {
+                Material m = materials[sub];
+                if (m == null || !(m.name.StartsWith("Bus_Paint") || m.name.StartsWith("Bus_Glass")))
+                    continue;
+                if (vertices == null)
+                {
+                    vertices = mesh.vertices;
+                    for (int i = 0; i < vertices.Length; i++)
+                        vertices[i] = filter.transform.TransformPoint(vertices[i]);
+                }
+                int[] triangles = mesh.GetTriangles(sub);
+                for (int t = 0; t < triangles.Length; t += 3)
+                {
+                    Vector3 a = vertices[triangles[t]], b = vertices[triangles[t + 1]], c = vertices[triangles[t + 2]];
+                    if (RayTriangle(from, direction, a, b, c, out float distance) && distance < best)
+                    {
+                        best = distance;
+                        bestNormal = Vector3.Cross(b - a, c - a).normalized;
+                    }
+                }
+            }
+        }
+        if (best == float.MaxValue)
+            return false;
+        if (Vector3.Dot(bestNormal, direction) > 0f)
+            bestNormal = -bestNormal; // facing back along the ray, out of the body
+        hit.point = from + direction * best;
+        hit.normal = bestNormal;
+        return true;
+    }
+
+    // Moller-Trumbore, both sides.
+    private static bool RayTriangle(Vector3 origin, Vector3 direction, Vector3 a, Vector3 b, Vector3 c, out float distance)
+    {
+        distance = 0f;
+        Vector3 ab = b - a, ac = c - a;
+        Vector3 p = Vector3.Cross(direction, ac);
+        float det = Vector3.Dot(ab, p);
+        if (Mathf.Abs(det) < 1e-9f)
+            return false;
+        float inv = 1f / det;
+        Vector3 s = origin - a;
+        float u = Vector3.Dot(s, p) * inv;
+        if (u < 0f || u > 1f)
+            return false;
+        Vector3 q = Vector3.Cross(s, ab);
+        float v = Vector3.Dot(direction, q) * inv;
+        if (v < 0f || u + v > 1f)
+            return false;
+        distance = Vector3.Dot(ac, q) * inv;
+        return distance > 0f;
+    }
+
+    // The world's surfaces (Assets/Shaders, Assets/Textures/Ground): the route's ground in
+    // textured materials projected in world space (MuavinSim/Ground - the route model has no
+    // UVs), its trees in the wind (MuavinSim/Foliage), both swapped in at startup by
+    // RouteSurfaces; grass clumps scattered along the road (RoadsideGrass, GrassClumps.glb); a
+    // cone of light under the street lamps; plaster facades; the bus's paint under a clear coat,
+    // its chrome polished, and a reflection probe riding along for them to mirror the
+    // surroundings. The materials are made once in Assets/Materials/Environment - edits to them
+    // are kept (delete one to have it made again).
+    private const string GroundTextureFolder = "Assets/Textures/Ground";
+    public const string GrassClumpsModelPath = "Assets/Models/environment/GrassClumps.glb";
+
+    private static void SetupWorldLook()
+    {
+        ImportGroundTextures();
+
+        Material asphalt = GroundMaterial("Ground_Asphalt", "Asphalt", 2.5f, Linear(2.3f, 2.3f, 2.2f), m =>
+        {
+            m.SetFloat("_PuddleAmount", 0.6f);
+            m.SetFloat("_MacroStrength", 0.1f);
+        });
+        Material shoulder = GroundMaterial("Ground_Shoulder", "Asphalt", 2.5f, Linear(3.2f, 3.2f, 3.1f), m =>
+        {
+            m.SetFloat("_PuddleAmount", 0.4f);
+            GroundLayer(m, "Gravel", 1.5f, Color.white, 0.3f, 0.1f, 2f);
+        });
+        Material line = GroundMaterial("Ground_RoadLine", null, 2.5f, new Color(0.9f, 0.9f, 0.88f), m =>
+        {
+            GroundTextures(m, "Asphalt", albedo: false);
+            m.SetFloat("_NormalStrength", 0.6f);
+            m.SetFloat("_SmoothnessBias", 0.1f);
+            m.SetFloat("_MacroStrength", 0.05f);
+            GroundLayer(m, "Asphalt", 2.5f, Linear(2.3f, 2.3f, 2.2f), 0.2f, 0.06f, 1f); // worn through
+        });
+        Material grass = GroundMaterial("Ground_Grass", "Grass", 3f, Linear(0.9f, 0.92f, 0.9f), m =>
+        {
+            m.SetColor("_VariationColor", new Color(1.15f, 1.05f, 0.75f)); // drier patches
+            m.SetFloat("_VariationStrength", 0.35f);
+            m.SetFloat("_MacroStrength", 0.12f);
+            m.SetFloat("_WetResponse", 0.35f);
+        });
+        Material median = GroundMaterial("Ground_Median", "Grass", 3f, Linear(0.95f, 0.95f, 0.95f), m =>
+        {
+            m.SetFloat("_WetResponse", 0.35f);
+            GroundLayer(m, "Gravel", 1.5f, Color.white, 0.25f, 0.1f, 2f);
+        });
+        Material concrete = GroundMaterial("Ground_Concrete", "Concrete", 2f, Linear(1.6f, 1.6f, 1.6f), m =>
+        {
+            GroundTriplanar(m);
+            m.SetFloat("_WetResponse", 0.6f);
+            m.SetFloat("_MacroStrength", 0.08f);
+        });
+        Material forecourt = GroundMaterial("Ground_Forecourt", "Concrete", 2f, Linear(0.9f, 0.9f, 0.9f), m =>
+        {
+            m.SetFloat("_PuddleAmount", 0.3f);
+            m.SetFloat("_WetResponse", 0.8f);
+        });
+        Material ballast = GroundMaterial("Ground_Ballast", "Gravel", 1.2f, Linear(2f, 2.4f, 3f), m =>
+        {
+            GroundTriplanar(m);
+            m.SetFloat("_WetResponse", 0.5f);
+        });
+        Material plaster = GroundMaterial("Bld_Plaster", "Plaster", 2f, Color.white, m =>
+        {
+            GroundTriplanar(m);
+            m.SetFloat("_WetResponse", 0.3f);
+            m.SetFloat("_MacroStrength", 0.06f);
+        });
+
+        Material leaves = FoliageMaterial("Foliage_Leaves", Linear(0.06f, 0.22f, 0.03f), 0.18f, 7f);
+        Material pine = FoliageMaterial("Foliage_LeavesPine", Linear(0.02f, 0.08f, 0.03f), 0.12f, 9f);
+        Material poplar = FoliageMaterial("Foliage_LeavesPoplar", Linear(0.2f, 0.28f, 0.04f), 0.3f, 12f);
+        Material clumps = FoliageMaterial("Foliage_Grass", Color.white, 0.1f, 1f, m =>
+        {
+            m.SetFloat("_VertexColor", 1f);
+            m.EnableKeyword("_VERTEX_COLOR");
+            m.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off);
+            m.SetFloat("_NormalUp", 0.5f);
+            m.SetFloat("_Translucency", 0.6f);
+            m.SetFloat("_FadeStart", 90f);
+            m.SetFloat("_FadeEnd", 125f);
+        });
+
+        GameObject environment = GameObject.Find("Environment");
+        if (environment == null)
+        {
+            Debug.LogWarning("[Look] No Environment object - run after SetupEnvironment.");
+            return;
+        }
+
+        RouteSurfaces surfaces = environment.GetComponent<RouteSurfaces>() ?? environment.AddComponent<RouteSurfaces>();
+        var swaps = new List<RouteSurfaces.Swap>();
+        void Swap(string source, Material material)
+        {
+            if (material != null)
+                swaps.Add(new RouteSurfaces.Swap { source = source, material = material });
+        }
+        Swap("Asphalt", asphalt);
+        Swap("Shoulder", shoulder);
+        Swap("RoadLine", line);
+        Swap("Grass", grass);
+        Swap("Median", median);
+        Swap("Concrete", concrete);
+        Swap("Fuel_Ground", forecourt);
+        Swap("Ballast", ballast);
+        Swap("Env_Leaves", leaves);
+        Swap("Env_LeavesPine", pine);
+        Swap("Env_LeavesPoplar", poplar);
+        typeof(RouteSurfaces).GetField("swaps", PrivateInstance)?.SetValue(surfaces, swaps.ToArray());
+
+        // Grass clumps: the model's six meshes, the plain grass tufts the most common.
+        var clumpMeshes = new List<Mesh>();
+        var clumpWeights = new List<float>();
+        var meshesByName = new Dictionary<string, Mesh>();
+        foreach (Object asset in AssetDatabase.LoadAllAssetsAtPath(GrassClumpsModelPath))
+        {
+            if (asset is Mesh mesh)
+                meshesByName[mesh.name] = mesh;
+        }
+        foreach (var (name, weight) in new[] { ("Grass_ClumpA", 30f), ("Grass_ClumpB", 20f), ("Grass_DryTuft", 30f),
+                     ("Weed_Thistle", 6f), ("Weed_Poppy", 5f), ("Weed_Wild", 9f) })
+        {
+            if (meshesByName.TryGetValue(name, out Mesh mesh))
+            {
+                clumpMeshes.Add(mesh);
+                clumpWeights.Add(weight);
+            }
+        }
+        RoadsideGrass roadsideGrass = environment.GetComponent<RoadsideGrass>() ?? environment.AddComponent<RoadsideGrass>();
+        typeof(RoadsideGrass).GetField("meshes", PrivateInstance)?.SetValue(roadsideGrass, clumpMeshes.ToArray());
+        typeof(RoadsideGrass).GetField("weights", PrivateInstance)?.SetValue(roadsideGrass, clumpWeights.ToArray());
+        typeof(RoadsideGrass).GetField("material", PrivateInstance)?.SetValue(roadsideGrass, clumps);
+
+        StreetLights streetLights = environment.GetComponent<StreetLights>();
+        if (streetLights != null)
+            typeof(StreetLights).GetField("coneMaterial", PrivateInstance)?.SetValue(streetLights, LightConeMaterial());
+
+        RouteBuildings buildings = Object.FindAnyObjectByType<RouteBuildings>(FindObjectsInactive.Include);
+        if (buildings != null)
+        {
+            typeof(RouteBuildings).GetField("facadeMaterial", PrivateInstance)?.SetValue(buildings, plaster);
+            var models = (GameObject[])typeof(RouteBuildings).GetField("models", PrivateInstance)?.GetValue(buildings);
+            if (models != null)
+            {
+                Mesh[] copies = BuildingWindowMeshes(models, out Mesh[] sources);
+                typeof(RouteBuildings).GetField("windowSources", PrivateInstance)?.SetValue(buildings, sources);
+                typeof(RouteBuildings).GetField("windowMeshes", PrivateInstance)?.SetValue(buildings, copies);
+            }
+            typeof(RouteBuildings).GetField("windowMaterial", PrivateInstance)?.SetValue(buildings, WindowMaterial());
+        }
+
+        GameObject bus = GameObject.Find("Bus");
+        if (bus != null)
+            SetupBusFinish(bus);
+
+        AssetDatabase.SaveAssets();
+        Debug.Log($"[Look] {swaps.Count} surface swaps, {clumpMeshes.Count} grass meshes (of 6), " +
+                  $"street light cones {(streetLights != null ? "on" : "off")}, facades {(buildings != null ? "plastered" : "-")}, bus {(bus != null ? "finished" : "-")}.");
+    }
+
+    // The building models' window parts (Bld_Window, Bld_Shop - each its own mesh in the import),
+    // copied with every window told apart for MuavinSim/Window: the panes grouped into windows
+    // (faces sharing corners), each window a random vertex color - r which share of lit windows
+    // it turns on at, g its light's tone, b 1 for a shop front. Saved under
+    // Assets/Prefabs/BuildingMeshes, rebuilt every run. Out: the source meshes and their copies.
+    private const string BuildingMeshFolder = "Assets/Prefabs/BuildingMeshes";
+
+    private static Mesh[] BuildingWindowMeshes(GameObject[] models, out Mesh[] sources)
+    {
+        var from = new List<Mesh>();
+        var to = new List<Mesh>();
+        if (!AssetDatabase.IsValidFolder(BuildingMeshFolder))
+            AssetDatabase.CreateFolder("Assets/Prefabs", "BuildingMeshes");
+        int windows = 0;
+        for (int m = 0; m < models.Length; m++)
+        {
+            if (models[m] == null)
+                continue;
+            var random = new System.Random(m * 131 + 7);
+            foreach (MeshFilter filter in models[m].GetComponentsInChildren<MeshFilter>(true))
+            {
+                Renderer renderer = filter.GetComponent<Renderer>();
+                Mesh source = filter.sharedMesh;
+                Material material = renderer != null && renderer.sharedMaterials.Length > 0 ? renderer.sharedMaterials[0] : null;
+                string name = material != null ? material.name : "";
+                bool shop = name.StartsWith("Bld_Shop");
+                if (source == null || (!shop && !name.StartsWith("Bld_Window")) || from.Contains(source))
+                    continue;
+
+                Vector3[] vertices = source.vertices;
+                var colors = new Color[vertices.Length];
+                // Corners welded by position (a pane may not share vertices with the next).
+                var parent = new int[vertices.Length];
+                for (int v = 0; v < parent.Length; v++)
+                    parent[v] = v;
+                int Find(int v)
+                {
+                    while (parent[v] != v)
+                        v = parent[v] = parent[parent[v]];
+                    return v;
+                }
+                void Union(int a, int b)
+                {
+                    a = Find(a);
+                    b = Find(b);
+                    if (a != b)
+                        parent[a] = b;
+                }
+                var byPosition = new Dictionary<Vector3Int, int>();
+                for (int v = 0; v < vertices.Length; v++)
+                {
+                    Vector3 p = vertices[v] * 1000f;
+                    var key = new Vector3Int(Mathf.RoundToInt(p.x), Mathf.RoundToInt(p.y), Mathf.RoundToInt(p.z));
+                    if (byPosition.TryGetValue(key, out int same))
+                        Union(v, same);
+                    else
+                        byPosition[key] = v;
+                }
+                for (int s = 0; s < source.subMeshCount; s++)
+                {
+                    int[] triangles = source.GetTriangles(s);
+                    for (int t = 0; t < triangles.Length; t += 3)
+                    {
+                        Union(triangles[t], triangles[t + 1]);
+                        Union(triangles[t], triangles[t + 2]);
+                    }
+                }
+                var islandColor = new Dictionary<int, Color>();
+                for (int v = 0; v < vertices.Length; v++)
+                {
+                    int root = Find(v);
+                    if (!islandColor.TryGetValue(root, out Color color))
+                    {
+                        color = new Color((float)random.NextDouble(), (float)random.NextDouble(), shop ? 1f : 0f, 1f);
+                        islandColor[root] = color;
+                        windows++;
+                    }
+                    colors[v] = color;
+                }
+
+                Mesh copy = Object.Instantiate(source);
+                copy.name = $"{models[m].name}_{name}";
+                copy.colors = colors;
+                string path = $"{BuildingMeshFolder}/{copy.name}.asset";
+                AssetDatabase.DeleteAsset(path);
+                AssetDatabase.CreateAsset(copy, path);
+                from.Add(source);
+                to.Add(copy);
+            }
+        }
+        Debug.Log($"[Look] building windows told apart: {windows} windows in {to.Count} window parts.");
+        sources = from.ToArray();
+        return to.ToArray();
+    }
+
+    // A color given in linear values, as Unity's color properties take it (gamma).
+    private static Color Linear(float r, float g, float b) => new Color(r, g, b).gamma;
+
+    // The ground textures: albedo in sRGB, normal maps as such, roughness linear; all repeat.
+    private static void ImportGroundTextures()
+    {
+        foreach (string guid in AssetDatabase.FindAssets("t:Texture2D", new[] { GroundTextureFolder }))
+        {
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!(AssetImporter.GetAtPath(path) is TextureImporter importer))
+                continue;
+            bool normal = path.EndsWith("_Normal.png");
+            bool linear = normal || path.EndsWith("_Roughness.png");
+            TextureImporterType type = normal ? TextureImporterType.NormalMap : TextureImporterType.Default;
+            if (importer.textureType == type && importer.sRGBTexture == !linear && importer.wrapMode == TextureWrapMode.Repeat
+                && importer.anisoLevel == 8 && importer.maxTextureSize == 2048)
+                continue;
+            importer.textureType = type;
+            importer.sRGBTexture = !linear;
+            importer.wrapMode = TextureWrapMode.Repeat;
+            importer.anisoLevel = 8;
+            importer.mipmapEnabled = true;
+            importer.maxTextureSize = 2048;
+            importer.SaveAndReimport();
+        }
+    }
+
+    private static Texture2D GroundTexture(string set, string map) =>
+        AssetDatabase.LoadAssetAtPath<Texture2D>($"{GroundTextureFolder}/{set}/{set}_{map}.png");
+
+    private static void GroundTextures(Material material, string set, bool albedo = true)
+    {
+        if (albedo)
+            material.SetTexture("_BaseMap", GroundTexture(set, "Color"));
+        material.SetTexture("_BumpMap", GroundTexture(set, "Normal"));
+        material.SetTexture("_RoughnessMap", GroundTexture(set, "Roughness"));
+    }
+
+    private static Material GroundMaterial(string name, string set, float tile, Color tint, System.Action<Material> configure = null)
+    {
+        string path = $"{EnvironmentMaterialFolder}/{name}.mat";
+        Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material != null)
+            return material;
+        Shader shader = Shader.Find("MuavinSim/Ground");
+        if (shader == null)
+        {
+            Debug.LogWarning("[Look] MuavinSim/Ground shader not found.");
+            return null;
+        }
+        material = new Material(shader) { name = name };
+        if (set != null)
+            GroundTextures(material, set);
+        material.SetFloat("_TileSize", tile);
+        material.SetColor("_BaseColor", tint);
+        configure?.Invoke(material);
+        material.enableInstancing = true;
+        AssetDatabase.CreateAsset(material, path);
+        return material;
+    }
+
+    // A second texture set showing through in noise patches ('coverage' of the surface, patches
+    // 'patchTiles' base tiles across).
+    private static void GroundLayer(Material material, string set, float tile, Color tint, float coverage, float softness, float patchTiles)
+    {
+        material.SetFloat("_Layer2", 1f);
+        material.EnableKeyword("_LAYER2");
+        material.SetTexture("_Layer2Map", GroundTexture(set, "Color"));
+        material.SetTexture("_Layer2Bump", GroundTexture(set, "Normal"));
+        material.SetTexture("_Layer2Roughness", GroundTexture(set, "Roughness"));
+        material.SetColor("_Layer2Color", tint);
+        material.SetFloat("_Layer2Tile", tile);
+        material.SetFloat("_Layer2Coverage", coverage);
+        material.SetFloat("_Layer2Softness", softness);
+        material.SetFloat("_Layer2NoiseTiles", patchTiles);
+    }
+
+    private static void GroundTriplanar(Material material)
+    {
+        material.SetFloat("_Triplanar", 1f);
+        material.EnableKeyword("_TRIPLANAR");
+    }
+
+    private static Material FoliageMaterial(string name, Color color, float sway, float height, System.Action<Material> configure = null)
+    {
+        string path = $"{EnvironmentMaterialFolder}/{name}.mat";
+        Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material != null)
+            return material;
+        Shader shader = Shader.Find("MuavinSim/Foliage");
+        if (shader == null)
+        {
+            Debug.LogWarning("[Look] MuavinSim/Foliage shader not found.");
+            return null;
+        }
+        material = new Material(shader) { name = name };
+        material.SetColor("_BaseColor", color);
+        material.SetFloat("_WindStrength", sway);
+        material.SetFloat("_WindHeight", height);
+        material.SetFloat("_Translucency", 0.5f);
+        configure?.Invoke(material);
+        material.enableInstancing = true;
+        AssetDatabase.CreateAsset(material, path);
+        return material;
+    }
+
+    private static Material WindowMaterial()
+    {
+        string path = $"{EnvironmentMaterialFolder}/Window_Lit.mat";
+        Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material != null)
+            return material;
+        Shader shader = Shader.Find("MuavinSim/Window");
+        if (shader == null)
+            return null;
+        material = new Material(shader) { name = "Window_Lit", enableInstancing = true };
+        AssetDatabase.CreateAsset(material, path);
+        return material;
+    }
+
+    private static Material LightConeMaterial()
+    {
+        string path = $"{EnvironmentMaterialFolder}/Light_Cone.mat";
+        Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material != null)
+            return material;
+        Shader shader = Shader.Find("MuavinSim/LightCone");
+        if (shader == null)
+            return null;
+        material = new Material(shader) { name = "Light_Cone", enableInstancing = true };
+        AssetDatabase.CreateAsset(material, path);
+        return material;
+    }
+
+    // The bus's paint under a clear coat (URP Complex Lit), its chrome polished, and a realtime
+    // reflection probe at its middle for them to mirror the road and the sky. The probe's near
+    // clip reaches past the bus's own corners, so it sees the surroundings and not the bus.
+    private static void SetupBusFinish(GameObject bus)
+    {
+        Material paint = AssetDatabase.LoadAssetAtPath<Material>($"{BusMaterialFolder}/Bus_Paint.mat");
+        Shader complexLit = Shader.Find("Universal Render Pipeline/Complex Lit");
+        if (paint != null && complexLit != null)
+        {
+            if (paint.shader != complexLit)
+                paint.shader = complexLit;
+            paint.SetFloat("_Metallic", 0.25f);
+            paint.SetFloat("_Smoothness", 0.6f);
+            paint.SetFloat("_ClearCoat", 1f);
+            paint.EnableKeyword("_CLEARCOAT");
+            paint.SetFloat("_ClearCoatMask", 1f);
+            paint.SetFloat("_ClearCoatSmoothness", 0.95f);
+            EditorUtility.SetDirty(paint);
+        }
+        foreach (string name in new[] { "Bus_Chrome", "Gauge_Chrome" })
+        {
+            Material chrome = AssetDatabase.LoadAssetAtPath<Material>($"{BusMaterialFolder}/{name}.mat");
+            if (chrome == null)
+                continue;
+            chrome.SetFloat("_Metallic", 1f);
+            chrome.SetFloat("_Smoothness", 0.93f);
+            EditorUtility.SetDirty(chrome);
+        }
+
+        Transform old = bus.transform.Find("PaintReflections");
+        if (old != null)
+            Object.DestroyImmediate(old.gameObject);
+        BoxCollider hull = bus.GetComponent<BoxCollider>();
+        GameObject holder = new GameObject("PaintReflections");
+        holder.transform.SetParent(bus.transform, false);
+        holder.transform.localPosition = hull != null ? hull.center : Vector3.up * 1.8f;
+        ReflectionProbe probe = holder.AddComponent<ReflectionProbe>();
+        probe.mode = UnityEngine.Rendering.ReflectionProbeMode.Realtime;
+        probe.refreshMode = UnityEngine.Rendering.ReflectionProbeRefreshMode.EveryFrame;
+        probe.timeSlicingMode = UnityEngine.Rendering.ReflectionProbeTimeSlicingMode.IndividualFaces;
+        probe.resolution = 128;
+        probe.hdr = true;
+        probe.size = new Vector3(30f, 16f, 30f);
+        probe.nearClipPlane = 7.5f;
+        probe.farClipPlane = 400f;
+        probe.importance = 2;
+        probe.boxProjection = false;
+    }
+
     // The radio in the dashboard beside the tachograph (BusRadio, RadioUnit: E / R at the
     // wheel), and the company's name on the bus (BusLivery): along both sides on the lower
     // band of the windows, and across the back. The bus is unrotated here: front -X, door +Z.
+    // Working outside mirrors (BusMirrors): a glass on each mirror head - over the model's
+    // Mirror_Glass_L/R if it has them, else over the head's chrome face - 4 mm proud of it,
+    // facing the driver, showing a reflection camera's picture. The bus is unrotated here:
+    // front -X, so the glasses face +X.
+    private static void SetupMirrors(GameObject bus)
+    {
+        Transform busTransform = bus.transform;
+        foreach (Transform old in busTransform.GetComponentsInChildren<Transform>(true))
+        {
+            if (old != null && old.name.StartsWith("MirrorGlass_"))
+                Object.DestroyImmediate(old.gameObject);
+        }
+        Transform eye = FindDeep(busTransform, "Point_DriverEye");
+        Material glassMaterial = MirrorGlassMaterial();
+        var glasses = new List<Renderer>();
+        foreach (string side in new[] { "L", "R" })
+        {
+            Bounds? face = null;
+            Transform modelGlass = FindDeep(busTransform, $"Mirror_Glass_{side}");
+            if (modelGlass != null)
+            {
+                face = CombinedRendererBounds(modelGlass.gameObject, null);
+                foreach (Renderer own in modelGlass.GetComponentsInChildren<Renderer>(true))
+                    own.enabled = false; // the working glass goes over it
+            }
+            else
+            {
+                Transform head = FindDeep(busTransform, $"Mirror_Head_{side}");
+                if (head == null)
+                    continue;
+                foreach (Renderer r in head.GetComponentsInChildren<Renderer>(true))
+                {
+                    if (!System.Array.Exists(r.sharedMaterials, m => m != null && m.name.StartsWith("Bus_Chrome")))
+                        continue;
+                    Bounds rb = r.bounds;
+                    if (face.HasValue)
+                    {
+                        Bounds f = face.Value;
+                        f.Encapsulate(rb);
+                        face = f;
+                    }
+                    else
+                        face = rb;
+                }
+            }
+            if (!face.HasValue)
+                continue;
+            Bounds b = face.Value;
+            GameObject quad = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Object.DestroyImmediate(quad.GetComponent<Collider>());
+            quad.name = $"MirrorGlass_{side}";
+            quad.transform.SetParent(busTransform, false);
+            // A Quad shows its -Z side: +Z points away from the driver (forward, -X).
+            quad.transform.SetPositionAndRotation(new Vector3(b.max.x + 0.004f, b.center.y, b.center.z), Quaternion.LookRotation(-busTransform.right, busTransform.up));
+            Vector3 lossy = busTransform.lossyScale;
+            quad.transform.localScale = new Vector3(Mathf.Max(0.05f, b.size.z) / lossy.z, Mathf.Max(0.05f, b.size.y) / lossy.y, 1f);
+            Renderer renderer = quad.GetComponent<Renderer>();
+            renderer.sharedMaterial = glassMaterial;
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            glasses.Add(renderer);
+        }
+        BusMirrors mirrors = bus.GetComponent<BusMirrors>() ?? bus.AddComponent<BusMirrors>();
+        typeof(BusMirrors).GetField("glasses", PrivateInstance)?.SetValue(mirrors, glasses.ToArray());
+        typeof(BusMirrors).GetField("driverEye", PrivateInstance)?.SetValue(mirrors, eye);
+        Debug.Log($"[Mirrors] {glasses.Count} working mirrors{(glasses.Count > 0 ? $", glass {glasses[0].transform.lossyScale.x:0.00} x {glasses[0].transform.lossyScale.y:0.00} m" : "")}.");
+    }
+
+    private static Material MirrorGlassMaterial()
+    {
+        string path = $"{BusMaterialFolder}/Bus_MirrorGlass.mat";
+        Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (material != null)
+            return material;
+        material = new Material(Shader.Find("Universal Render Pipeline/Unlit")) { name = "Bus_MirrorGlass" };
+        material.SetColor("_BaseColor", new Color(0.92f, 0.94f, 0.96f));
+        AssetDatabase.CreateAsset(material, path);
+        return material;
+    }
+
     private static void SetupBusRadioAndLivery(GameObject bus)
     {
         Transform busTransform = bus.transform;
@@ -2339,15 +3278,20 @@ public static class PlayerSceneSetup
         Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windows");
         float windowBottom = glassNode != null ? CombinedRendererBounds(glassNode.gameObject, null).min.y : hull.min.y + 1.6f;
         var letters = new List<TextMesh>();
-        // Sides: just above the window line's bottom edge, the middle of the bus; read from
-        // outside (a TextMesh reads from its -Z side).
+        // Sides: just above the window line's bottom edge, the middle of the bus; across the
+        // back. Each put on the body itself - found by a ray in from outside, since the hull's
+        // bounds reach out to the mirrors - a hair off it, facing out along it (a TextMesh reads
+        // from its -Z side).
         foreach (float side in new[] { -1f, 1f })
         {
             Vector3 at = new Vector3(hull.center.x + 0.8f, windowBottom + 0.22f, side < 0f ? hull.min.z - 0.015f : hull.max.z + 0.015f);
-            letters.Add(LiveryText(busTransform, at, Quaternion.LookRotation(new Vector3(0f, 0f, -side)), 0.024f, unscale));
+            letters.Add(LiveryOnBody(busTransform, at, new Vector3(0f, 0f, side), 0.024f, unscale));
         }
-        Vector3 back = new Vector3(hull.max.x + 0.015f, windowBottom + 0.05f, hull.center.z);
-        letters.Add(LiveryText(busTransform, back, Quaternion.LookRotation(Vector3.left), 0.016f, unscale));
+        // The back: the plain paint nearest under the rear window - clear of the vents and trim
+        // the model has across it - checked across the sign's width.
+        float backY = ClearPaintHeight(busTransform, hull, windowBottom + 0.05f, 0.75f);
+        Vector3 back = new Vector3(hull.max.x + 0.015f, backY, hull.center.z);
+        letters.Add(LiveryOnBody(busTransform, back, Vector3.right, 0.016f, unscale));
         typeof(BusLivery).GetField("letters", PrivateInstance)?.SetValue(livery, letters.ToArray());
         Debug.Log($"[Livery] radio {(tachograph != null ? "beside the tachograph" : "missing")}, {letters.Count} company signs.");
     }
@@ -2541,6 +3485,7 @@ public static class PlayerSceneSetup
         SetupBusWeatherGear(bus);
         SetupBusDrivingGear(bus);
         SetupBusRadioAndLivery(bus);
+        SetupMirrors(bus);
         SetupRefreshmentDepot(bus);
 
         Transform rideCenter = CreateBusPoint(busTransform, "RideCenter",
@@ -3302,6 +4247,40 @@ public static class PlayerSceneSetup
 
     private static void ApplyBusMaterials(Transform bus) => ApplyModelMaterials(bus, BusMaterialFolder);
 
+    // The conductor's seat to sit in (CrewSeat, E): the hips on its cushion facing the road,
+    // getting up into the aisle beside it; a trigger over the seat to aim at.
+    private const string MuavinSeatName = "Seat_Muavin";
+
+    private static void SetupMuavinSeat(Transform bus, Bounds hull)
+    {
+        Transform seat = FindDeep(bus, MuavinSeatName);
+        if (seat == null)
+            return;
+        Bounds b = CombinedRendererBounds(seat.gameObject, null);
+        GameObject holder = new GameObject("MuavinSeat");
+        holder.transform.SetParent(bus, false);
+        holder.transform.SetPositionAndRotation(b.center, bus.rotation);
+        BoxCollider trigger = holder.AddComponent<BoxCollider>();
+        trigger.isTrigger = true;
+        Vector3 lossy = holder.transform.lossyScale;
+        trigger.size = new Vector3((b.size.x + 0.15f) / lossy.x, (b.size.y + 0.1f) / lossy.y, (b.size.z + 0.15f) / lossy.z);
+
+        GameObject seatPoint = new GameObject("MuavinSeatPoint");
+        seatPoint.transform.SetParent(holder.transform, false);
+        seatPoint.transform.SetPositionAndRotation(new Vector3(b.center.x, b.min.y + b.size.y * 0.35f, b.center.z),
+            Quaternion.LookRotation(-bus.right, bus.up)); // front -X
+        GameObject standPoint = new GameObject("MuavinStandPoint");
+        standPoint.transform.SetParent(holder.transform, false);
+        float aisleward = Mathf.Sign(hull.center.z - b.center.z);
+        standPoint.transform.position = new Vector3(b.center.x, b.min.y + 0.05f, b.center.z + aisleward * (b.extents.z + 0.35f));
+
+        CrewSeat crewSeat = holder.AddComponent<CrewSeat>();
+        typeof(CrewSeat).GetField("seatPoint", PrivateInstance)?.SetValue(crewSeat, seatPoint.transform);
+        typeof(CrewSeat).GetField("standPoint", PrivateInstance)?.SetValue(crewSeat, standPoint.transform);
+        SetPrompt(crewSeat, "E - Muavin koltuğuna otur");
+        Debug.Log($"[Bus] conductor seat at {seatPoint.transform.position}, getting up at {standPoint.transform.position}.");
+    }
+
     private static void ApplyModelMaterials(Transform model, string folder)
     {
         var copies = new Dictionary<Material, Material>();
@@ -3698,7 +4677,7 @@ public static class PlayerSceneSetup
 
         // P: the developer tools.
         GameObject devRoot = CreateMenuBackdrop(canvasObj.transform, "DevBackdrop");
-        Transform right = CreateMenuCard(devRoot.transform, "DevCard", new Vector2(640f, 860f));
+        Transform right = CreateMenuCard(devRoot.transform, "DevCard", new Vector2(640f, 920f));
         CreateLabel(right, "Geliştirici araçları", 28, FontStyle.Bold);
         Text fpsText = CreateLabel(right, "FPS: --", 16, FontStyle.Normal);
         Text positionText = CreateLabel(right, "Konum: -", 16, FontStyle.Normal);
@@ -3719,6 +4698,7 @@ public static class PlayerSceneSetup
         commandButtons.AddRange(CreateButtonRow(right, "StockRow", "İkramları doldur", "Başlangıca al"));
         commandButtons.AddRange(CreateButtonRow(right, "RoadRow", "Takografı sıfırla", "Polis çevirmesi"));
         commandButtons.AddRange(CreateButtonRow(right, "FuelRow", "Depoyu doldur", "Yakıtı bitir"));
+        commandButtons.AddRange(CreateButtonRow(right, "PowerRow", "Güç -%20", "Güç +%25"));
         Button devCloseButton = CreateButton(right, "Kapat (P)");
 
         canvasObj.SetActive(true);

@@ -35,8 +35,9 @@ public class WireMeshRenderer : MonoBehaviour
         meshRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         meshRenderer.receiveShadows = false;
 
-        Shader shader = Shader.Find("Universal Render Pipeline/Unlit") ?? Shader.Find("Unlit/Color") ?? Shader.Find("Sprites/Default");
-        Material material = new Material(shader);
+        Material material = RuntimeMaterials.Unlit != null
+            ? new Material(RuntimeMaterials.Unlit)
+            : new Material(Shader.Find("Universal Render Pipeline/Unlit"));
         if (material.HasProperty(BaseColorId))
             material.SetColor(BaseColorId, color);
         else

@@ -157,6 +157,9 @@ public class TripManager : NetworkBehaviour
     // text; Light_* materials flash.
     [SerializeField] private GameObject policeModel;
     [SerializeField] private float policeAfterRadar = 200f;    // meters driven past the radar first
+    // At most one checkpoint in this many meters: an offence in between waits for the next one
+    // (its fine isn't forgotten) - one at every radar caught was far too many.
+    [SerializeField] private float policeMinSpacing = 2000f;
     [SerializeField] private float policeShowsUpAhead = 500f;
     [SerializeField] private float policeShoulderOffset = 1.5f; // car center past the road's right edge
     [SerializeField] private float policeCheckSeconds = 4f;     // stopped by the officer this long
@@ -234,6 +237,7 @@ public class TripManager : NetworkBehaviour
     private int pendingFine;
     private int pendingTickets;
     private float drivenSinceOffence;
+    private float drivenSincePolice = float.MaxValue / 4f; // the first one can come any time
     private float stoppedAtPolice;
     private int policeEvasions;
     private int tachoViolations;
@@ -481,6 +485,7 @@ public class TripManager : NetworkBehaviour
                 drivenSinceLastStop += step.magnitude;
                 drivenSinceRadar += step.magnitude;
                 drivenSinceOffence += step.magnitude;
+                drivenSincePolice += step.magnitude;
                 UpdateDrivingLeg(busPosition);
                 UpdateRadar(busPosition);
                 UpdatePolice(busPosition);
@@ -1151,7 +1156,7 @@ public class TripManager : NetworkBehaviour
         Tachograph tachograph = Tachograph.Instance;
         if (!PoliceAhead)
         {
-            bool room = CurrentStop == StopKind.None && !RadarAhead
+            bool room = CurrentStop == StopKind.None && !RadarAhead && drivenSincePolice >= policeMinSpacing
                         && legLength - drivenSinceLastStop > policeShowsUpAhead + stopShowsUpAhead + 100f;
             bool radarCaught = pendingFine > 0 && drivenSinceOffence >= policeAfterRadar;
             bool tachographBroken = tachograph != null && tachograph.HasViolation;
@@ -1235,9 +1240,61 @@ public class TripManager : NetworkBehaviour
         Announce($"Polis çevirmesi {policeShowsUpAhead:0} m ileride - sağa yanaş ve polisin yanında dur.");
     }
 
+    // The checkpoint model is laid out flat, its cones up to 60 m and its warning sign 90 m back
+    // along the road: on a slope or over a crest they hung in the air or sank in. Each part (the
+    // model's top-level pieces) is set down on whatever ground is under it; the Point_* markers
+    // (the sign's text) go along with the part nearest them.
+    private static void SettleOnGround(GameObject visual)
+    {
+        var moved = new System.Collections.Generic.List<(Vector3 center, float lift)>();
+        foreach (Transform part in visual.transform)
+        {
+            if (part.name.StartsWith("Point_"))
+                continue;
+            Renderer[] renderers = part.GetComponentsInChildren<Renderer>();
+            if (renderers.Length == 0)
+                continue;
+            Bounds bounds = renderers[0].bounds;
+            foreach (Renderer r in renderers)
+                bounds.Encapsulate(r.bounds);
+            Vector3 above = new Vector3(bounds.center.x, bounds.max.y + 20f, bounds.center.z);
+            float best = float.MaxValue;
+            float groundY = 0f;
+            foreach (RaycastHit hit in Physics.RaycastAll(above, Vector3.down, 80f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                // The road and the ground, not the bus, traffic, people or bags.
+                if (hit.collider.attachedRigidbody != null || hit.collider is CharacterController || hit.transform.IsChildOf(visual.transform))
+                    continue;
+                if (hit.distance < best)
+                {
+                    best = hit.distance;
+                    groundY = hit.point.y;
+                }
+            }
+            if (best == float.MaxValue)
+                continue;
+            float lift = groundY - bounds.min.y;
+            part.position += Vector3.up * lift;
+            moved.Add((bounds.center, lift));
+        }
+        foreach (Transform marker in visual.transform)
+        {
+            if (!marker.name.StartsWith("Point_") || moved.Count == 0)
+                continue;
+            var nearest = moved[0];
+            foreach (var m in moved)
+            {
+                if (Flat(m.center - marker.position).sqrMagnitude < Flat(nearest.center - marker.position).sqrMagnitude)
+                    nearest = m;
+            }
+            marker.position += Vector3.up * nearest.lift;
+        }
+    }
+
     private void ClearPolice()
     {
         policeForward.Value = Vector3.zero;
+        drivenSincePolice = 0f;
         stoppedAtPolice = 0f;
     }
 
@@ -1313,6 +1370,7 @@ public class TripManager : NetworkBehaviour
         if (CurrentStop == StopKind.None)
         {
             RouteBuildings.Instance?.ClearArea(null);
+            RoadsideGrass.Instance?.ClearArea(null);
             return;
         }
         if (CurrentStop == StopKind.RestStop)
@@ -1537,12 +1595,23 @@ public class TripManager : NetworkBehaviour
         reach.isTrigger = true;
         FuelPump pump = fuelStation.AddComponent<FuelPump>();
         typeof(Interactable).GetField("prompt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
-            ?.SetValue(pump, "E - Yakıt al");
+            ?.SetValue(pump, "E - Tabancayı al");
+        // The model's hose outlet and resting nozzle, if it has them.
+        Transform anchor = null;
+        GameObject resting = null;
+        foreach (Transform t in fuelStation.GetComponentsInChildren<Transform>(true))
+        {
+            if (t.name == "Point_HoseAnchor")
+                anchor = t;
+            else if (resting == null && t.name.StartsWith("Nozzle"))
+                resting = t.gameObject;
+        }
+        pump.Configure(anchor, resting);
     }
 
     private static void AddPart(Transform parent, PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(parent, false);
         part.transform.localPosition = localPosition;
@@ -1569,7 +1638,7 @@ public class TripManager : NetworkBehaviour
 
     private void AddShopPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         part.transform.SetParent(tireShop.transform, false);
         part.transform.localPosition = localPosition;
         part.transform.localScale = scale;
@@ -1578,7 +1647,7 @@ public class TripManager : NetworkBehaviour
 
     private void AddMarketPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(marketStand.transform, false);
         part.transform.localPosition = localPosition;
@@ -1586,11 +1655,11 @@ public class TripManager : NetworkBehaviour
         part.GetComponent<Renderer>().material.color = color;
     }
 
-    // The route's buildings standing where the stop is (the terminal is big) are hidden while
-    // it's there.
+    // The route's buildings and roadside grass where the stop is (the terminal is big) are
+    // hidden while it's there.
     private static void ClearBuildingsUnder(GameObject stop)
     {
-        if (RouteBuildings.Instance == null || stop == null)
+        if (stop == null)
             return;
         Renderer[] renderers = stop.GetComponentsInChildren<Renderer>();
         if (renderers.Length == 0)
@@ -1602,7 +1671,8 @@ public class TripManager : NetworkBehaviour
                 area.Encapsulate(r.bounds);
         }
         area.Expand(new Vector3(4f, 200f, 4f));
-        RouteBuildings.Instance.ClearArea(area);
+        RouteBuildings.Instance?.ClearArea(area);
+        RoadsideGrass.Instance?.ClearArea(area);
     }
 
     // The stop's name on its sign, at Point_SignText. The bus stop's sign faces the road; the
@@ -1673,7 +1743,7 @@ public class TripManager : NetworkBehaviour
 
     private GameObject AddPart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         part.transform.SetParent(stopVisual.transform, false);
         part.transform.localPosition = localPosition;
         part.transform.localScale = scale;
@@ -1734,7 +1804,7 @@ public class TripManager : NetworkBehaviour
 
     private void AddRadarPart(PrimitiveType shape, Vector3 localPosition, Quaternion localRotation, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Destroy(part.GetComponent<Collider>()); // roadside dressing, not something to crash into
         part.transform.SetParent(radarVisual.transform, false);
         part.transform.SetLocalPositionAndRotation(localPosition, localRotation);
@@ -1768,6 +1838,7 @@ public class TripManager : NetworkBehaviour
                 }
             }
             AddPoliceSignText();
+            SettleOnGround(policeVisual);
             return;
         }
 
@@ -1833,7 +1904,7 @@ public class TripManager : NetworkBehaviour
 
     private GameObject AddPolicePart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(policeVisual.transform, false);
         part.transform.localPosition = localPosition;

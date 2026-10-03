@@ -96,6 +96,31 @@ public class PlayerController : NetworkBehaviour
     private float cockpitPitch;
     private Vector3 cameraRigRestLocal;
 
+    // Riding a bus (standing in it, at the wheel, in the conductor's seat): where, in the bus's
+    // own space - written by the owner, and on every other peer the figure is put there in the
+    // bus as that peer sees it. NetworkTransform alone sends world positions, which on the
+    // other machines are where the bus was on the rider's a network round trip ago: at speed
+    // the rider slid metres back, sank into the floor and jumped about.
+    private readonly NetworkVariable<NetworkBehaviourReference> netRideBus = new NetworkVariable<NetworkBehaviourReference>(
+        default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<bool> netRiding = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<Vector3> netRideLocal = new NetworkVariable<Vector3>(
+        Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly NetworkVariable<float> netRideYaw = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private Vector3 shownRideLocal;
+    private float shownRideYaw;
+    private bool shownRiding;
+
+    // Sitting in the conductor's seat (CrewSeat) - for the seated pose on every peer.
+    private readonly NetworkVariable<bool> netSeated = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private CrewSeat seatedOn;
+    private float seatedSince;
+    private const float SeatedEyeHeight = 0.78f; // over the seat point (the hips)
+    public bool IsSeated => seatedOn != null;
+
     private readonly NetworkVariable<bool> netIsCrouching = new NetworkVariable<bool>(
         false,
         NetworkVariableReadPermission.Everyone,
@@ -131,6 +156,13 @@ public class PlayerController : NetworkBehaviour
     [SerializeField] private float placementRange = 4f;
 
     private PickupInteractable heldPickup;
+    // Knocked down (a thrown bag, hard): the figure goes limp (Ragdoll) for a few seconds on
+    // every peer; its owner can't move meanwhile, watches from behind, and gets up where the
+    // body came to rest.
+    [SerializeField] private float knockedDownSeconds = 3.5f;
+    private Ragdoll ragdoll;
+    private float knockedDownUntil;
+    public bool KnockedDown => ragdoll != null && ragdoll.Active;
     private BaggagePickup heldBaggage;
     private int baggageRotationSteps;
     private BaggageCompartment aimedCompartment;
@@ -203,6 +235,8 @@ public class PlayerController : NetworkBehaviour
             visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
             humanAnimator = visualBody.GetComponentInChildren<HumanAnimator>(true);
             limbAnimator = visualBody.GetComponentInChildren<HumanoidLimbAnimator>(true);
+            if (humanAnimator != null)
+                ragdoll = humanAnimator.GetComponent<Ragdoll>() ?? humanAnimator.gameObject.AddComponent<Ragdoll>();
         }
 
         if (throwChargeBarRect != null)
@@ -263,6 +297,11 @@ public class PlayerController : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
+        if (seatedOn != null)
+        {
+            seatedOn.Release();
+            seatedOn = null;
+        }
         netIsCrouching.OnValueChanged -= HandleCrouchChanged;
         heldDrink.OnValueChanged -= HandleHeldDrinkChanged;
 
@@ -599,6 +638,17 @@ public class PlayerController : NetworkBehaviour
     private void LateUpdate()
     {
         CharacterContacts.Keep(controller);
+        SyncRide();
+        if (KnockedDown)
+        {
+            if (Time.time >= knockedDownUntil)
+                GetUp();
+            else
+            {
+                FollowFallenBody();
+                return;
+            }
+        }
         UpdateFigurePose();
         if (IsOwner && drivingVehicle != null && cockpitView && cameraRigRoot != null)
             cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition,
@@ -654,20 +704,21 @@ public class PlayerController : NetworkBehaviour
                 driven = vehicle;
         }
         bool driving = driven != null;
+        bool seated = driving || netSeated.Value;
 
         if (visualBody != null)
         {
-            visualBody.localPosition = driving ? Vector3.down * SeatedHipHeight : Vector3.zero;
+            visualBody.localPosition = seated ? Vector3.down * SeatedHipHeight : Vector3.zero;
             // Facing the windscreen: the seat point faces the bus's side, its front is local -X.
             visualBody.localRotation = driving
                 ? Quaternion.Inverse(transform.rotation) * Quaternion.LookRotation(-driven.transform.right, driven.transform.up)
                 : Quaternion.identity;
         }
         if (limbAnimator != null)
-            limbAnimator.SetSeated(driving);
+            limbAnimator.SetSeated(seated);
         if (humanAnimator != null)
         {
-            humanAnimator.SetSeated(driving);
+            humanAnimator.SetSeated(seated);
             humanAnimator.SetCarrying(HeldDrink != DrinkType.None || heldPickup != null);
         }
     }
@@ -864,6 +915,125 @@ public class PlayerController : NetworkBehaviour
         heldPickup.RequestRelease(dropDirection * 1.5f);
     }
 
+    // The bus this player rides, if any: the one they stand in, drive, or sit in.
+    private Vehicle RideVehicle()
+    {
+        if (drivingVehicle != null)
+            return drivingVehicle;
+        if (seatedOn != null)
+            return seatedOn.GetComponentInParent<Vehicle>();
+        return currentInterior != null ? currentInterior.GetComponent<Vehicle>() : null;
+    }
+
+    private void SyncRide()
+    {
+        if (!IsSpawned)
+            return;
+        if (IsOwner)
+        {
+            Vehicle bus = RideVehicle();
+            bool riding = bus != null && bus.IsSpawned;
+            if (netRiding.Value != riding)
+                netRiding.Value = riding;
+            if (!riding)
+                return;
+            if (!netRideBus.Value.TryGet(out Vehicle current) || current != bus)
+                netRideBus.Value = new NetworkBehaviourReference(bus);
+            Vector3 local = bus.transform.InverseTransformPoint(transform.position);
+            if ((netRideLocal.Value - local).sqrMagnitude > 0.0001f)
+                netRideLocal.Value = local;
+            float yawInBus = Mathf.DeltaAngle(bus.transform.eulerAngles.y, transform.eulerAngles.y);
+            if (Mathf.Abs(Mathf.DeltaAngle(netRideYaw.Value, yawInBus)) > 0.5f)
+                netRideYaw.Value = yawInBus;
+            return;
+        }
+
+        // Another player: placed in the bus as this peer shows it, eased toward the latest
+        // place in the bus's own space (so the easing never lags behind the moving bus).
+        if (!netRiding.Value || !netRideBus.Value.TryGet(out Vehicle ride) || ride == null)
+        {
+            shownRiding = false;
+            return;
+        }
+        float ease = 1f - Mathf.Exp(-15f * Time.deltaTime);
+        if (!shownRiding)
+        {
+            shownRiding = true;
+            shownRideLocal = netRideLocal.Value;
+            shownRideYaw = netRideYaw.Value;
+        }
+        else
+        {
+            shownRideLocal = Vector3.Lerp(shownRideLocal, netRideLocal.Value, ease);
+            shownRideYaw = Mathf.LerpAngle(shownRideYaw, netRideYaw.Value, ease);
+        }
+        Transform rideRoot = ride.transform;
+        transform.SetPositionAndRotation(rideRoot.TransformPoint(shownRideLocal), Quaternion.Euler(0f, rideRoot.eulerAngles.y + shownRideYaw, 0f));
+    }
+
+    // Server: a hard hit sends this person down on every peer - 'push' the hit's velocity
+    // change, at 'point'. Not while driving.
+    public void ServerKnockDown(Vector3 push, Vector3 point)
+    {
+        if (!IsServer || drivingVehicle != null || KnockedDown || netSeated.Value)
+            return;
+        KnockDownRpc(push, point);
+    }
+
+    [Rpc(SendTo.Everyone)]
+    private void KnockDownRpc(Vector3 push, Vector3 point)
+    {
+        if (ragdoll == null || drivingVehicle != null)
+            return;
+        Vector3 moving = IsOwner ? controller.velocity : Vector3.zero;
+        knockedDownUntil = Time.time + knockedDownSeconds;
+        if (visualBodyRenderers != null)
+        {
+            foreach (Renderer renderer in visualBodyRenderers)
+            {
+                if (renderer != null)
+                    renderer.enabled = true; // the owner watches their own fall
+            }
+        }
+        ragdoll.Fall(moving, push, point, controller);
+        if (IsOwner && heldPickup != null)
+            heldPickup.RequestRelease(push * 0.3f); // whatever was in the hands goes flying
+    }
+
+    // The owner's camera while down: up and behind the body, looking at it.
+    private void FollowFallenBody()
+    {
+        if (!IsOwner || cameraRigRoot == null || ragdoll.Hips == null)
+            return;
+        Vector3 hips = ragdoll.Hips.position;
+        Vector3 back = Quaternion.Euler(0f, yaw, 0f) * Vector3.back;
+        Vector3 eye = hips + back * 2.6f + Vector3.up * 1.8f;
+        cameraRigRoot.transform.SetPositionAndRotation(eye, Quaternion.LookRotation(hips - eye));
+        if (cameraTransform != null)
+            cameraTransform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+    }
+
+    // Up again where the body lies (the owner moves the capsule there; the others follow it).
+    private void GetUp()
+    {
+        Vector3 lying = ragdoll.Hips != null ? ragdoll.Hips.position : transform.position;
+        ragdoll.Recover();
+        if (!IsOwner)
+            return;
+        Vector3 standAt = new Vector3(lying.x, transform.position.y, lying.z);
+        if (Physics.Raycast(lying + Vector3.up * 0.5f, Vector3.down, out RaycastHit ground, 3f, ~0, QueryTriggerInteraction.Ignore)
+            && ground.collider != controller)
+            standAt.y = ground.point.y;
+        bool wasEnabled = controller.enabled;
+        controller.enabled = false;
+        transform.position = standAt;
+        verticalVelocity = Vector3.zero;
+        controller.enabled = wasEnabled;
+        if (cameraRigRoot != null)
+            cameraRigRoot.transform.localPosition = cameraRigRestLocal;
+        ApplyCameraMode();
+    }
+
     private void ExecuteThrow(float force)
     {
         if (heldPickup == null)
@@ -901,6 +1071,63 @@ public class PlayerController : NetworkBehaviour
     // NetworkObject.OnTransformParentChanged requires the *immediate* parent to carry a
     // NetworkObject component (it does not search up the hierarchy for one), and the seat
     // is a plain child Transform without its own NetworkObject.
+    // The conductor's seat (CrewSeat, once the server has given it to this player): sat in,
+    // riding with the bus, facing the road, the camera at a seated eye's height.
+    public void SitDown(CrewSeat seat)
+    {
+        if (!IsOwner || seat == null || seatedOn != null || drivingVehicle != null || KnockedDown)
+        {
+            seat?.Release();
+            return;
+        }
+        if (heldPickup != null)
+            heldPickup.RequestRelease(Vector3.zero);
+        seatedOn = seat;
+        seatedSince = Time.time;
+        verticalVelocity = Vector3.zero;
+        moveInput = Vector2.zero;
+        controller.enabled = false;
+        Transform point = seat.SeatPoint;
+        Vehicle bus = seat.GetComponentInParent<Vehicle>();
+        currentInterior = null;
+        transform.SetParent(bus != null ? bus.transform : point.parent, true);
+        transform.SetPositionAndRotation(point.position, Quaternion.LookRotation(Vector3.ProjectOnPlane(point.forward, point.up), point.up));
+        yaw = transform.eulerAngles.y;
+        pitch = 5f;
+        if (cameraRigRoot != null)
+            cameraRigRoot.transform.localPosition = new Vector3(cameraRigRestLocal.x, SeatedEyeHeight, cameraRigRestLocal.z);
+        if (cameraTransform != null)
+            cameraTransform.SetLocalPositionAndRotation(fpsCameraLocalPosition, Quaternion.identity);
+        inputActions.Player.Interact.Disable();
+        if (interactionPromptRoot != null)
+            interactionPromptRoot.SetActive(false);
+        netSeated.Value = true;
+        TripHud.Toast("Muavin koltuğu - kalkmak için E");
+    }
+
+    public void StandUp()
+    {
+        if (!IsOwner || seatedOn == null)
+            return;
+        CrewSeat seat = seatedOn;
+        seatedOn = null;
+        seat.Release();
+        netSeated.Value = false;
+        // On whatever floor is under the stand point (the aisle, or the steps by the door).
+        Vector3 stand = seat.StandPoint.position;
+        if (Physics.Raycast(stand + Vector3.up * 1.5f, Vector3.down, out RaycastHit floor, 3f, ~0, QueryTriggerInteraction.Ignore))
+            stand.y = floor.point.y + 0.02f;
+        transform.SetPositionAndRotation(stand, Quaternion.Euler(0f, transform.eulerAngles.y, 0f));
+        if (cameraRigRoot != null)
+            cameraRigRoot.transform.localPosition = cameraRigRestLocal;
+        controller.enabled = false;
+        Invoke(nameof(EnableControllerAfterExit), 0.3f);
+        inputActions.Player.Interact.Enable();
+        yaw = transform.eulerAngles.y;
+        UpdateBusInterior();
+        ApplyCameraMode();
+    }
+
     public void EnterVehicle(Vehicle vehicle, Transform seat)
     {
         if (!IsOwner || drivingVehicle != null || vehicle == null)
@@ -1107,10 +1334,24 @@ public class PlayerController : NetworkBehaviour
         // would otherwise keep reading whatever moveInput/lookInput was captured right
         // before the input map got disabled.
         // The settings / developer panels and the main menu hold the mouse too.
-        if (uiFocusLocked || SettingsMenu.AnyOpen || MainMenu.Visible)
+        if (uiFocusLocked || SettingsMenu.AnyOpen || MainMenu.Visible || KnockedDown)
         {
             moveInput = Vector2.zero;
             lookInput = Vector2.zero;
+            jumpQueued = false;
+            return;
+        }
+
+        if (seatedOn != null)
+        {
+            // Seated: looking around, no walking; E (a moment after sitting) gets up.
+            yaw += lookInput.x * mouseSensitivity;
+            pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
+            if (cameraRigRoot != null)
+                cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
+            Keyboard keyboard = Keyboard.current;
+            if (keyboard != null && keyboard.eKey.wasPressedThisFrame && Time.time - seatedSince > 0.3f)
+                StandUp();
             return;
         }
 
@@ -1462,18 +1703,35 @@ public class PlayerController : NetworkBehaviour
                 BusRadio radio = FindAnyObjectByType<BusRadio>();
                 return radio != null ? $"E - Radyo ({radio.ChannelName}): kanal değiştir" : target.Prompt;
             }
-            case FuelPump:
+            case FuelPump pump:
             {
                 BusFuel fuel = FindAnyObjectByType<BusFuel>();
                 if (fuel == null)
                     return target.Prompt;
-                if (fuel.Filling)
-                    return $"Yakıt alınıyor... {fuel.FillSecondsLeft:0} sn";
-                if (!fuel.InReach(target.transform.position))
+                if (fuel.Nozzle == BusFuel.NozzleState.InHand)
+                    return fuel.HeldByLocalPlayer ? "E - Tabancayı yerine as" : "Pompa - tabanca başkasında";
+                if (fuel.Nozzle == BusFuel.NozzleState.InTank)
+                    return "Pompa - tabanca depoda";
+                if (fuel.DeliveryComing)
+                    return "Pompa - yakıt yardımı yolda";
+                if (!fuel.InReach(pump.AnchorPosition))
                     return "Pompa - otobüsü yanına getir";
                 if (fuel.LitersToFill < 1f)
                     return "Pompa - depo dolu";
-                return $"E - Yakıt al ({fuel.LitersToFill:0} L, {fuel.LitersToFill * fuel.PricePerLiter:0} TL)";
+                return $"E - Tabancayı al ({fuel.LitersToFill:0} L, {fuel.LitersToFill * fuel.PricePerLiter:0} TL)";
+            }
+            case FuelInlet:
+            {
+                BusFuel fuel = FindAnyObjectByType<BusFuel>();
+                if (fuel == null)
+                    return target.Prompt;
+                if (fuel.Nozzle == BusFuel.NozzleState.InTank)
+                    return fuel.Filling
+                        ? $"Dolduruluyor... {fuel.Liters:0}/{fuel.Capacity:0} L - E: tabancayı çıkar"
+                        : $"Depo dolu ({fuel.Capacity:0} L) - E: tabancayı çıkar";
+                if (fuel.HeldByLocalPlayer)
+                    return fuel.LitersToFill < 1f ? "Yakıt kapağı - depo dolu" : $"E - Tabancayı depoya tak ({fuel.LitersToFill:0} L)";
+                return $"Yakıt kapağı ({fuel.Liters:0}/{fuel.Capacity:0} L) - tabancayı pompadan al";
             }
             case EngineAccess:
             {

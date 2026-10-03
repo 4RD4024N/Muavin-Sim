@@ -417,7 +417,7 @@ public class TireSystem : NetworkBehaviour
 
     private static void Part(Transform parent, PrimitiveType shape, Vector3 position, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(parent, false);
         part.transform.localPosition = position;

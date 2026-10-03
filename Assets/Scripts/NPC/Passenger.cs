@@ -16,6 +16,8 @@ public class Passenger : NetworkBehaviour
 {
     // Hip pivot height of the humanoid rig above its feet (PlayerSceneSetup.HumanFigureScale).
     private const float HipHeight = 0.85f;
+    private const float LabelHeight = 2.05f; // standing: over the head
+    private const float IconHeight = 2.2f;
 
     public static readonly List<Passenger> All = new List<Passenger>();
 
@@ -385,9 +387,30 @@ public class Passenger : NetworkBehaviour
             Transform seat = interior != null ? interior.GetSeat(seatIndex.Value) : null;
             if (seat != null)
                 transform.SetPositionAndRotation(seat.position - seat.up * HipHeight, seat.rotation);
+            PlaceOverAisle(seat);
+        }
+        else if (label != null && label.transform.localPosition.y != LabelHeight)
+        {
+            label.transform.localPosition = new Vector3(0f, LabelHeight, 0f);
+            if (icon != null)
+                icon.transform.localPosition = new Vector3(0f, IconHeight, 0f);
         }
 
         UpdateLabel();
+    }
+
+    // Seated, the window seats are under the luggage racks: the words and the icon go just over
+    // the head and out toward the aisle, under the open ceiling, instead of up into the rack.
+    private void PlaceOverAisle(Transform seat)
+    {
+        if (label == null || seat == null || interior == null)
+            return;
+        Transform bus = interior.transform;
+        Vector3 hip = bus.InverseTransformPoint(seat.position);
+        float aisleward = Mathf.Lerp(hip.z, interior.AisleZ, 0.7f);
+        label.transform.position = bus.TransformPoint(new Vector3(hip.x, hip.y + 0.8f, aisleward));
+        if (icon != null)
+            icon.transform.position = bus.TransformPoint(new Vector3(hip.x, hip.y + 0.95f, aisleward));
     }
 
     private void UpdateLabel()
@@ -463,7 +486,7 @@ public class Passenger : NetworkBehaviour
     {
         GameObject iconObj = new GameObject("PassengerIcon");
         iconObj.transform.SetParent(parent, false);
-        iconObj.transform.localPosition = new Vector3(0f, 2.2f, 0f);
+        iconObj.transform.localPosition = new Vector3(0f, IconHeight, 0f);
         iconObj.transform.localScale = Vector3.one * 0.3f;
         SpriteRenderer renderer = iconObj.AddComponent<SpriteRenderer>();
         renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
@@ -476,7 +499,7 @@ public class Passenger : NetworkBehaviour
     {
         GameObject labelObj = new GameObject("PassengerLabel");
         labelObj.transform.SetParent(parent, false);
-        labelObj.transform.localPosition = new Vector3(0f, 2.05f, 0f);
+        labelObj.transform.localPosition = new Vector3(0f, LabelHeight, 0f);
 
         Font font = UiTheme.Font;
         TextMesh text = labelObj.AddComponent<TextMesh>();

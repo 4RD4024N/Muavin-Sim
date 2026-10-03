@@ -212,8 +212,7 @@ public class WindscreenRain : MonoBehaviour
         }
         texture.Apply();
 
-        Shader lit = Shader.Find("Universal Render Pipeline/Lit");
-        var material = new Material(lit) { name = "RainDrop" };
+        var material = new Material(RuntimeMaterials.LitTransparent) { name = "RainDrop" };
         material.SetTexture("_BaseMap", texture);
         material.SetColor("_BaseColor", new Color(0.9f, 0.93f, 0.97f, 0.85f));
         material.SetFloat("_Smoothness", 0.95f);

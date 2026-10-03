@@ -87,7 +87,7 @@ public static class DrinkVisual
 
     private static GameObject Part(PrimitiveType shape, Transform parent, Vector3 position, Vector3 scale, Color color)
     {
-        GameObject part = GameObject.CreatePrimitive(shape);
+        GameObject part = RuntimeMaterials.Primitive(shape);
         Object.Destroy(part.GetComponent<Collider>());
         part.transform.SetParent(parent, false);
         part.transform.localPosition = position;
