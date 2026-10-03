@@ -47,6 +47,11 @@ public class BusInterior : MonoBehaviour
     private Vector3[] doorOutLocal;   // step out from the body
     private Vector3[] doorSlideLocal; // then along it
     private AudioSource[] doorSounds;
+    // The door drive's rumble while a leaf moves (louder the faster it slides), and the warning
+    // beeps as the doors close.
+    private AudioSource[] doorMechanisms;
+    private AudioClip closingBeeps;
+    private float lastPose;
     private Vector3[] bayClosedPosition;
     private Quaternion[] bayClosedRotation;
     private Vector3[] bayHinge;   // top outer edge, in bus space
@@ -60,14 +65,20 @@ public class BusInterior : MonoBehaviour
     private TextMesh[] seatLabels;
 
     private Vector3 lastRidePosition;
-    private Vector3 lastRideVelocity;
     private bool hasRideSample;
 
     public int SeatCount => seats != null ? seats.Length : 0;
     public float AisleZ => aisleZ; // the aisle's middle, across the bus (local z)
     public float Speed { get; private set; }
-    // Horizontal acceleration passengers feel (braking, cornering, crashes), smoothed.
+    // Horizontal acceleration passengers feel (braking, cornering, crashes), smoothed - and its
+    // parts: along the bus (+ speeding up) and across it (+ pushed to the right, i.e. turning left).
     public float RideAcceleration { get; private set; }
+    public float RideLongitudinal { get; private set; }
+    public float RideLateral { get; private set; }
+    private Vehicle rideVehicle;
+    private float lastRideSpeed;
+    private float lastRideYaw;
+    private bool hasRideHeading;
     // Kinematic on peers that don't drive it (moved by NetworkTransform in Update).
     public bool IsKinematic => body != null && body.isKinematic;
 
@@ -93,6 +104,7 @@ public class BusInterior : MonoBehaviour
         if (first)
         {
             doorAmount = open ? 1f : 0f; // the state we joined in: no animation, no sound
+            lastPose = doorAmount;
             PoseDoors();
             return;
         }
@@ -104,6 +116,8 @@ public class BusInterior : MonoBehaviour
             sound.pitch = open ? 1f : 0.9f;
             sound.Play();
         }
+        if (!open && doorSounds.Length > 0 && doorSounds[0] != null)
+            doorSounds[0].PlayOneShot(closingBeeps, 0.55f);
     }
 
     private void PrepareDoors()
@@ -118,7 +132,10 @@ public class BusInterior : MonoBehaviour
         doorOutLocal = new Vector3[count];
         doorSlideLocal = new Vector3[count];
         doorSounds = new AudioSource[count];
+        doorMechanisms = new AudioSource[count];
         AudioClip hiss = ProceduralAudio.AirHiss("DoorHiss", 0.9f, 0.25f, 600f, 6000f, 1357);
+        AudioClip drive = BuildDoorDrive();
+        closingBeeps = BuildClosingBeeps();
         float scale = Mathf.Max(0.0001f, Mathf.Abs(transform.lossyScale.x));
 
         for (int i = 0; i < count; i++)
@@ -161,18 +178,85 @@ public class BusInterior : MonoBehaviour
             sound.loop = false;
             sound.volume = 0.5f;
             doorSounds[i] = sound;
+
+            GameObject mechanism = new GameObject("DoorDrive");
+            mechanism.transform.SetParent(panel.transform, false);
+            doorMechanisms[i] = ProceduralAudio.AddLoopSource(mechanism, drive, 1.5f, 30f);
+            doorMechanisms[i].volume = 0f;
         }
+    }
+
+    // The drive: a low motor hum with the rollers' rattle in the rails. One seamless second.
+    private static AudioClip BuildDoorDrive()
+    {
+        int rate = ProceduralAudio.SampleRate;
+        float[] samples = ProceduralAudio.BandNoise(rate, 150f, 1400f, new System.Random(9182));
+        float[] rattle = ProceduralAudio.BandNoise(rate, 1800f, 5000f, new System.Random(9183));
+        for (int i = 0; i < rate; i++)
+        {
+            float t = (float)i / rate;
+            float hum = Mathf.Sin(2f * Mathf.PI * 100f * t) * 0.5f + Mathf.Sin(2f * Mathf.PI * 200f * t) * 0.25f;
+            float tick = Mathf.Pow(Mathf.Max(0f, Mathf.Sin(2f * Mathf.PI * 23f * t)), 12f); // roller over rail joints
+            samples[i] = samples[i] * 0.6f + hum * 0.35f + rattle[i] * tick * 0.8f;
+        }
+        return ProceduralAudio.ToClip("DoorDrive", samples, 0.7f);
+    }
+
+    // "Kapı kapanıyor": three short high beeps.
+    private static AudioClip BuildClosingBeeps()
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(0.9f * rate);
+        float[] samples = new float[length];
+        for (int b = 0; b < 3; b++)
+        {
+            int start = Mathf.RoundToInt(b * 0.3f * rate);
+            int count = Mathf.RoundToInt(0.16f * rate);
+            for (int i = 0; i < count && start + i < length; i++)
+            {
+                float t = (float)i / rate;
+                float edge = Mathf.Clamp01(t / 0.004f) * Mathf.Clamp01((0.16f - t) / 0.01f);
+                samples[start + i] = (Mathf.Sin(2f * Mathf.PI * 2350f * t) * 0.8f + Mathf.Sin(2f * Mathf.PI * 4700f * t) * 0.15f) * edge;
+            }
+        }
+        return ProceduralAudio.ToClip("DoorBeeps", samples, 0.6f);
     }
 
     private void Update()
     {
+        UpdateRideAcceleration(Time.deltaTime);
         if (doorAmount < 0f || doorClosedLocal == null)
             return;
         float target = doorTargetOpen ? 1f : 0f;
         if (Mathf.Approximately(doorAmount, target))
+        {
+            DriveSound(0f);
             return;
+        }
         doorAmount = Mathf.MoveTowards(doorAmount, target, Time.deltaTime / Mathf.Max(0.05f, doorSeconds));
         PoseDoors();
+        // How fast the leaves move now (the plug-out then slide curve), 1 at full speed.
+        float pose = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(doorAmount / 0.3f)) * 0.3f + Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((doorAmount - 0.3f) / 0.7f)) * 0.7f;
+        float rate = Mathf.Abs(pose - lastPose) / Mathf.Max(0.0001f, Time.deltaTime) * doorSeconds;
+        lastPose = pose;
+        DriveSound(Mathf.Clamp01(rate / 1.5f));
+    }
+
+    private void DriveSound(float level)
+    {
+        if (doorMechanisms == null)
+            return;
+        foreach (AudioSource drive in doorMechanisms)
+        {
+            if (drive == null)
+                continue;
+            drive.volume = Mathf.MoveTowards(drive.volume, level * 0.4f, Time.deltaTime * 6f);
+            drive.pitch = 0.85f + level * 0.3f;
+            if (drive.volume > 0.001f && !drive.isPlaying)
+                drive.Play();
+            else if (drive.volume <= 0.001f && drive.isPlaying)
+                drive.Stop();
+        }
     }
 
     private void PrepareBayDoors()
@@ -478,14 +562,38 @@ public class BusInterior : MonoBehaviour
         }
 
         Vector3 velocity = (position - lastRidePosition) / dt;
-        Vector3 acceleration = (velocity - lastRideVelocity) / dt;
-        acceleration.y = 0f;
         lastRidePosition = position;
-        lastRideVelocity = velocity;
 
         Speed = new Vector3(velocity.x, 0f, velocity.z).magnitude;
-        // Heavy smoothing: network updates arrive in steps, which would otherwise read as
-        // constant jolts.
-        RideAcceleration = Mathf.Lerp(RideAcceleration, acceleration.magnitude, 0.1f);
+    }
+
+    // From the bus's speed (synced and smoothed on every peer) and how fast it turns, not from
+    // positions: on a peer where the bus is moved over the network, the fixed steps see it move
+    // in uneven hops (two frames' worth, then one, then none), and differentiating that twice
+    // read a gentle 1-2 m/s² as hundreds - a drink in hand emptied the moment the bus moved.
+    private void UpdateRideAcceleration(float dt)
+    {
+        if (rideVehicle == null)
+            rideVehicle = GetComponentInParent<Vehicle>();
+        if (rideVehicle == null || dt <= 0f)
+            return;
+        float speed = rideVehicle.ForwardSpeed;
+        float yaw = transform.eulerAngles.y;
+        if (!hasRideHeading)
+        {
+            hasRideHeading = true;
+            lastRideSpeed = speed;
+            lastRideYaw = yaw;
+            return;
+        }
+        float along = Mathf.Clamp((speed - lastRideSpeed) / dt, -40f, 40f);
+        float turn = Mathf.DeltaAngle(lastRideYaw, yaw) * Mathf.Deg2Rad / dt;
+        float across = Mathf.Clamp(-speed * turn, -40f, 40f); // turning right throws you left
+        lastRideSpeed = speed;
+        lastRideYaw = yaw;
+        float k = 1f - Mathf.Exp(-dt / 0.2f);
+        RideLongitudinal = Mathf.Lerp(RideLongitudinal, along, k);
+        RideLateral = Mathf.Lerp(RideLateral, across, k);
+        RideAcceleration = new Vector2(RideLongitudinal, RideLateral).magnitude;
     }
 }

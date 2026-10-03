@@ -30,6 +30,8 @@ public class BusEngine : NetworkBehaviour
 
     private Vehicle vehicle;
     private float health = 1f; // server
+    // How much less often this bus breaks down than Bus_Big (BusCatalog).
+    private float Reliability => vehicle != null ? vehicle.Spec.reliability : 1f;
 
     public Fault CurrentFault => (Fault)fault.Value;
     public bool Stalled => CurrentFault == Fault.Stalled;
@@ -66,7 +68,7 @@ public class BusEngine : NetworkBehaviour
         if (CurrentFault != Fault.None)
             return;
         float worn = 1f - health;
-        float perKm = Mathf.Lerp(freshFaultPerKm, wornFaultPerKm, worn * worn) * strain;
+        float perKm = Mathf.Lerp(freshFaultPerKm, wornFaultPerKm, worn * worn) * strain / Mathf.Max(0.2f, Reliability);
         if (Random.value < perKm * km)
             Break(Random.value < 0.55f ? Fault.LowPower : Fault.Stalled);
     }

@@ -12,8 +12,13 @@ using UnityEngine;
 // km of the route). Only the stretch around the bus has cars: one gone far behind (or too
 // far ahead) comes back somewhere ahead or behind.
 //
+// Drivers differ: each keeps its own following gap and lets its speed wander a little, slows
+// for curves, signals a second or two before changing lanes and then eases across. Brake lamps
+// light when they slow (day or night), the indicator on the side they're moving to blinks, and
+// the body dips under braking, squats pulling away and leans in curves.
+//
 // Every peer gets the cars as a short list of states (model, color, direction, distance along
-// the route, sideways offset, speed) a few times a second and moves them in between itself.
+// the route, sideways offset, speed, lamps) a few times a second and moves them in between.
 // Each car is a kinematic body with a box collider, so the bus hits them. The models are
 // Assets/Models/vehicles/traffic/Traffic_*.glb (front +Z, origin at the bottom center,
 // Wheel_* parts spin, "Car_Paint" takes the car's color); boxes without them.
@@ -29,6 +34,7 @@ public class TrafficManager : NetworkBehaviour
         public float distance;  // along the route (its center line distances)
         public float lateral;   // + right of our carriageway's center line
         public float speed;     // m/s
+        public byte flags;      // FlagBrake / FlagSignalLeft / FlagSignalRight
 
         public bool Active => model != 255;
 
@@ -40,9 +46,10 @@ public class TrafficManager : NetworkBehaviour
             serializer.SerializeValue(ref distance);
             serializer.SerializeValue(ref lateral);
             serializer.SerializeValue(ref speed);
+            serializer.SerializeValue(ref flags);
         }
 
-        public bool Equals(Car other) => model == other.model && distance == other.distance && lateral == other.lateral && speed == other.speed;
+        public bool Equals(Car other) => model == other.model && distance == other.distance && lateral == other.lateral && speed == other.speed && flags == other.flags;
     }
 
     // Length, width, height (m) of each model, for spacing and the placeholder boxes.
@@ -58,6 +65,8 @@ public class TrafficManager : NetworkBehaviour
         new Color(0.92f, 0.92f, 0.92f), new Color(0.7f, 0.71f, 0.73f), new Color(0.38f, 0.39f, 0.41f), new Color(0.08f, 0.08f, 0.09f),
         new Color(0.12f, 0.2f, 0.42f), new Color(0.55f, 0.08f, 0.07f), new Color(0.78f, 0.72f, 0.6f), new Color(0.18f, 0.32f, 0.22f),
     };
+
+    public const byte FlagBrake = 1, FlagSignalLeft = 2, FlagSignalRight = 4;
 
     // Lanes, sideways from our carriageway's center line (+ right).
     private const float OurSlowLane = 3f, OurFastLane = -3f, OncomingFastLane = -17f, OncomingSlowLane = -23f;
@@ -79,6 +88,13 @@ public class TrafficManager : NetworkBehaviour
     private float[] desiredSpeed;
     private float[] targetLateral;
     private float[] stoppedFor; // seconds at a standstill: one stuck too long goes elsewhere
+    // Each driver: their following gap (seconds), a slow drift in speed, the lane they're
+    // signalling for and how long until they go, and how fast they're moving across.
+    private float[] headway;
+    private float[] drift;
+    private float[] pendingLane;
+    private float[] signalFor;
+    private float[] lateralSpeed;
     private const float GiveUpAfter = 40f;
     private float nextSync;
 
@@ -86,15 +102,26 @@ public class TrafficManager : NetworkBehaviour
     private class Shown
     {
         public GameObject root;
-        // The model's head and tail lamps (renderer, material slot), lit at night and in rain.
-        public List<(Renderer renderer, int slot, bool head)> lamps = new List<(Renderer, int, bool)>();
+        // The model's lamps (renderer, material slot, which): head and tail lit at night and in
+        // rain, the tail brighter braking, the indicators (split left/right) blinking.
+        public List<(Renderer renderer, int slot, Lamp kind)> lamps = new List<(Renderer, int, Lamp)>();
+        public Transform tilt;     // the model under the root, pitched and rolled with the ride
+        public float pitch, roll;  // degrees, eased
+        public float lastSpeed;
+        public Vector3 lastHeading;
+        public float lastLateral;
+        public byte litFlags = 255; // what the lamps last showed (brake, signals, blink phase)
         public Rigidbody body;
         public Transform[] wheels;
         public float wheelRadius = 0.33f;
         public byte model, color;
         public float distance, lateral;
     }
+    private enum Lamp { Head, Tail, IndicatorLeft, IndicatorRight }
     private readonly List<Shown> shown = new List<Shown>();
+    // Model meshes with their lamp faces pulled out a few mm (they sat flush on the trim and
+    // flickered) and the indicators split into left and right: made once per source mesh.
+    private static readonly Dictionary<Mesh, (Mesh mesh, int leftSlot, int rightSlot)> lampMeshes = new Dictionary<Mesh, (Mesh, int, int)>();
     private Vehicle bus;
     private static readonly int GltfBaseColor = Shader.PropertyToID("baseColorFactor");
     private static readonly int UrpBaseColor = Shader.PropertyToID("_BaseColor");
@@ -146,7 +173,10 @@ public class TrafficManager : NetworkBehaviour
                 continue;
             float other = Mathf.Approximately(targetLateral[i], OurSlowLane) ? OurFastLane : OurSlowLane;
             if (LaneFree(road, i, other, car, 30f, 15f, busProgress, busLateral))
+            {
                 targetLateral[i] = other;
+                signalFor[i] = 0f;
+            }
             desiredSpeed[i] = Mathf.Min(desiredSpeed[i] + 3f, 34f);
         }
     }
@@ -158,6 +188,11 @@ public class TrafficManager : NetworkBehaviour
             desiredSpeed = new float[carCount];
             targetLateral = new float[carCount];
             stoppedFor = new float[carCount];
+            headway = new float[carCount];
+            drift = new float[carCount];
+            pendingLane = new float[carCount];
+            signalFor = new float[carCount];
+            lateralSpeed = new float[carCount];
             sim = new Car[carCount];
             for (int i = 0; i < carCount; i++)
                 sim[i] = new Car { model = 255 };
@@ -248,7 +283,11 @@ public class TrafficManager : NetworkBehaviour
             }
 
             float halfLength = Sizes[car.model].x * 0.5f;
-            float wanted = desiredSpeed[i];
+            bool isTruck = car.model >= (byte)Model.BoxTruck;
+            // Their own pace, wandering a few km/h over a minute or so, and no faster than the
+            // curve ahead allows (about 2.5 m/s² sideways; trucks 2).
+            float wanted = desiredSpeed[i] * (1f + 0.035f * Mathf.Sin(Time.time * 0.09f + drift[i]));
+            wanted = Mathf.Min(wanted, CurveSpeed(road, car, isTruck ? 2f : 2.6f));
 
             // What's ahead in this lane: other cars, and the bus.
             float gap = float.MaxValue, leaderSpeed = wanted;
@@ -280,31 +319,71 @@ public class TrafficManager : NetworkBehaviour
                 leaderSpeed = 0f;
             }
 
-            // Keep a safe gap (a couple of seconds, at least 6 m), easing in behind.
-            float safeGap = 6f + car.speed * 1.6f;
+            // Keep their gap (their own seconds behind, at least 6 m), easing in behind.
+            float safeGap = 6f + car.speed * headway[i];
             float target = wanted;
             if (gap < safeGap * 2.5f)
                 target = Mathf.Min(wanted, Mathf.Lerp(0f, leaderSpeed, Mathf.InverseLerp(4f, safeGap, gap)) + Mathf.Max(0f, gap - safeGap) * 0.3f);
             if (gap < 4f)
                 target = 0f;
-            float accel = target > car.speed ? 2f : 7f;
+            // Pulling away gently (less as they get going; trucks slower), braking as hard as
+            // the gap needs: a gentle 2 m/s² letting off, up to 7 closing on something.
+            float accel;
+            if (target > car.speed)
+                accel = (isTruck ? 0.8f : 1.8f) * Mathf.Lerp(1f, 0.45f, car.speed / 33f);
+            else
+                accel = gap < safeGap ? Mathf.Lerp(7f, 3f, Mathf.InverseLerp(4f, safeGap, gap)) : 2f;
+            float before = car.speed;
             car.speed = Mathf.MoveTowards(car.speed, target, accel * dt);
+            bool braking = car.speed < 0.3f || before - car.speed > 1.2f * dt;
 
             // Pass slower traffic, then move back over.
             bool forward = car.direction > 0;
             float slowLane = forward ? OurSlowLane : OncomingSlowLane, fastLane = forward ? OurFastLane : OncomingFastLane;
             bool settled = Mathf.Abs(car.lateral - targetLateral[i]) < 0.05f;
-            bool isTruck = car.model >= (byte)Model.BoxTruck;
-            if (settled)
+            if (signalFor[i] < 0f)
             {
+                // Just moved over, or gave up on it: a few seconds before thinking of it again.
+                signalFor[i] = Mathf.Min(0f, signalFor[i] + dt);
+            }
+            else if (settled && signalFor[i] == 0f)
+            {
+                // Decide to move over: signal first.
                 if (Mathf.Approximately(targetLateral[i], slowLane) && gap < 70f && leaderSpeed < wanted - 2.5f
                     && LaneFree(road, i, fastLane, car, 35f, 25f, busProgress, busLateral))
-                    targetLateral[i] = fastLane;
-                else if (Mathf.Approximately(targetLateral[i], fastLane) && (isTruck || Random.value < 0.01f || (gap < 40f && leaderSpeed < 1f))
+                    StartLaneChange(i, fastLane);
+                else if (Mathf.Approximately(targetLateral[i], fastLane) && (isTruck || Random.value < 0.004f || (gap < 40f && leaderSpeed < 1f))
                          && LaneFree(road, i, slowLane, car, 60f, 20f, busProgress, busLateral))
-                    targetLateral[i] = slowLane;
+                    StartLaneChange(i, slowLane);
             }
-            car.lateral = Mathf.MoveTowards(car.lateral, targetLateral[i], 1.1f * dt);
+            else if (signalFor[i] > 0f)
+            {
+                // Signalling: go when the time's up if it's still clear, else think again.
+                signalFor[i] -= dt;
+                if (signalFor[i] <= 0f)
+                {
+                    bool back = Mathf.Approximately(pendingLane[i], slowLane);
+                    if (LaneFree(road, i, pendingLane[i], car, back ? 45f : 30f, 18f, busProgress, busLateral))
+                        targetLateral[i] = pendingLane[i];
+                    signalFor[i] = -Random.Range(4f, 8f);
+                }
+            }
+            // Across with an S: speeding up to 1.4 m/s sideways, slowing to arrive.
+            float across = targetLateral[i] - car.lateral;
+            float wantedAcross = Mathf.Sign(across) * Mathf.Min(1.4f, Mathf.Sqrt(2f * 1.1f * Mathf.Abs(across)));
+            lateralSpeed[i] = Mathf.MoveTowards(lateralSpeed[i], wantedAcross, 1.1f * dt);
+            car.lateral += lateralSpeed[i] * dt;
+            if (Mathf.Abs(targetLateral[i] - car.lateral) < 0.06f && Mathf.Abs(lateralSpeed[i]) < 0.35f)
+            {
+                car.lateral = targetLateral[i];
+                lateralSpeed[i] = 0f;
+            }
+
+            // The lamps: brake, and the indicator while signalling or crossing (+ lateral is
+            // right of our carriageway - for oncoming cars their right is our left).
+            float signalSide = signalFor[i] > 0f ? pendingLane[i] - car.lateral : Mathf.Abs(across) > 0.3f ? across : 0f;
+            signalSide *= car.direction;
+            car.flags = (byte)((braking ? FlagBrake : 0) | (signalSide < -0.1f ? FlagSignalLeft : 0) | (signalSide > 0.1f ? FlagSignalRight : 0));
             car.distance += car.speed * car.direction * dt;
             sim[i] = car;
         }
@@ -319,6 +398,30 @@ public class TrafficManager : NetworkBehaviour
                     cars[i] = sim[i];
             }
         }
+    }
+
+    private void StartLaneChange(int i, float lane)
+    {
+        pendingLane[i] = lane;
+        signalFor[i] = Random.Range(1.2f, 2.4f);
+    }
+
+    // The highest speed for the bend 25-60 m ahead (its heading change over the distance),
+    // keeping the sideways pull under 'grip' m/s².
+    private static float CurveSpeed(RoadGenerator road, Car car, float grip)
+    {
+        float tightest = 0f;
+        if (!road.SampleRoute(car.distance, out _, out Vector3 here))
+            return float.MaxValue;
+        for (int step = 1; step <= 3; step++)
+        {
+            float along = 20f * step;
+            if (!road.SampleRoute(car.distance + along * car.direction, out _, out Vector3 there))
+                break;
+            float curvature = Vector3.Angle(here, there) * Mathf.Deg2Rad / along;
+            tightest = Mathf.Max(tightest, curvature);
+        }
+        return tightest < 1e-4f ? float.MaxValue : Mathf.Max(6f, Mathf.Sqrt(grip / tightest));
     }
 
     // How far this car can go before its lane runs into the bus where it really stands (any
@@ -401,6 +504,11 @@ public class TrafficManager : NetworkBehaviour
             : Random.Range(80f, 97f);
         desiredSpeed[index] = kmh / 3.6f;
         targetLateral[index] = lane;
+        headway[index] = isTruck ? Random.Range(1.8f, 2.4f) : Random.Range(1.1f, 2.1f);
+        drift[index] = Random.Range(0f, 100f);
+        signalFor[index] = 0f;
+        pendingLane[index] = lane;
+        lateralSpeed[index] = 0f;
         car = new Car
         {
             model = (byte)model,
@@ -423,7 +531,21 @@ public class TrafficManager : NetworkBehaviour
         {
             lightsOn = on;
             foreach (Shown view in shown)
-                SetLamps(view, on);
+                view.litFlags = 255; // redo
+        }
+        bool blink = Mathf.Repeat(Time.time, 0.7f) < 0.38f;
+        for (int i = 0; i < shown.Count && i < cars.Count; i++)
+        {
+            Shown view = shown[i];
+            if (view.root == null || !view.root.activeSelf)
+                continue;
+            byte flags = cars[i].flags;
+            byte wantLit = (byte)((flags & FlagBrake) | (blink ? flags & (FlagSignalLeft | FlagSignalRight) : 0));
+            if (wantLit != view.litFlags)
+            {
+                view.litFlags = wantLit;
+                SetLamps(view, on, wantLit);
+            }
         }
 
         if (closing)
@@ -561,15 +683,22 @@ public class TrafficManager : NetworkBehaviour
         return ProceduralAudio.ToClip(name, samples, 0.7f);
     }
 
-    private static void SetLamps(Shown view, bool on)
+    private static void SetLamps(Shown view, bool on, byte lit)
     {
         var block = new MaterialPropertyBlock();
+        bool brake = (lit & FlagBrake) != 0;
         foreach (var lamp in view.lamps)
         {
             if (lamp.renderer == null)
                 continue;
             lamp.renderer.GetPropertyBlock(block, lamp.slot);
-            Color glow = lamp.head ? new Color(1f, 0.97f, 0.88f) * (on ? 4f : 0.4f) : new Color(1f, 0.05f, 0.03f) * (on ? 2.5f : 0.5f);
+            Color glow = lamp.kind switch
+            {
+                Lamp.Head => new Color(1f, 0.97f, 0.88f) * (on ? 4f : 0.4f),
+                Lamp.Tail => new Color(1f, 0.05f, 0.03f) * (brake ? 6f : on ? 2.5f : 0.5f),
+                Lamp.IndicatorLeft => new Color(1f, 0.5f, 0.05f) * ((lit & FlagSignalLeft) != 0 ? 6f : 0.3f),
+                _ => new Color(1f, 0.5f, 0.05f) * ((lit & FlagSignalRight) != 0 ? 6f : 0.3f),
+            };
             block.SetColor(GltfEmissive, glow);
             block.SetColor("_EmissionColor", glow);
             lamp.renderer.SetPropertyBlock(block, lamp.slot);
@@ -641,6 +770,8 @@ public class TrafficManager : NetworkBehaviour
                 view.distance += error * Mathf.Min(1f, 3f * dt);
             }
             view.lateral = Mathf.MoveTowards(view.lateral, car.lateral, 2f * dt);
+            float lateralRate = dt > 0f ? (view.lateral - view.lastLateral) / dt : 0f;
+            view.lastLateral = view.lateral;
 
             if (!road.SampleRoute(view.distance, out Vector3 center, out Vector3 direction))
                 continue;
@@ -649,7 +780,27 @@ public class TrafficManager : NetworkBehaviour
             if (road.SampleRoute(view.distance + 3f * car.direction, out Vector3 ahead, out _))
                 heading = (ahead + right * view.lateral) - (center + right * view.lateral); // follows the climb
             Vector3 position = center + right * view.lateral + Vector3.up * 0.02f;
+            // Nose turned a little into a lane change (the sideways rate over the speed).
+            if (car.speed > 1f && heading.sqrMagnitude > 0.01f)
+                heading = heading.normalized + right * (lateralRate / car.speed);
             Quaternion rotation = Quaternion.LookRotation(heading.sqrMagnitude > 0.01f ? heading : direction * car.direction, Vector3.up);
+
+            // The ride: dips braking, squats pulling away, leans out of curves.
+            if (view.tilt != null && dt > 0f)
+            {
+                float accel = (car.speed - view.lastSpeed) / dt;
+                Vector3 flat = new Vector3(heading.x, 0f, heading.z).normalized;
+                float turn = view.lastHeading.sqrMagnitude > 0.5f ? Vector3.SignedAngle(view.lastHeading, flat, Vector3.up) * Mathf.Deg2Rad / dt : 0f;
+                view.lastSpeed = car.speed;
+                view.lastHeading = flat;
+                float soft = car.model >= (byte)Model.Minibus ? 1.5f : 1f;
+                float pitchTarget = Mathf.Clamp(-accel * 0.55f * soft, -1.5f, 2.5f);
+                float rollTarget = Mathf.Clamp(-car.speed * turn * 0.45f * soft, -3f, 3f);
+                float k = 1f - Mathf.Exp(-5f * dt);
+                view.pitch = Mathf.Lerp(view.pitch, pitchTarget, k);
+                view.roll = Mathf.Lerp(view.roll, rollTarget, k);
+                view.tilt.localRotation = Quaternion.Euler(view.pitch, 0f, view.roll);
+            }
             if (teleport)
             {
                 view.body.position = position;
@@ -678,9 +829,20 @@ public class TrafficManager : NetworkBehaviour
         view.root.transform.position = new Vector3(0f, -1000f, 0f); // out of the way until Show puts it in place
 
         GameObject model = car.model < models.Length ? models[car.model] : null;
+        // The body tilts on a pivot at its middle (wheels and all - a degree or two).
+        GameObject pivot = new GameObject("Tilt");
+        pivot.transform.SetParent(view.root.transform, false);
+        pivot.transform.localPosition = new Vector3(0f, size.z * 0.4f, 0f);
+        view.tilt = pivot.transform;
+        view.pitch = view.roll = 0f;
+        view.lastHeading = Vector3.zero;
+        view.lastSpeed = car.speed;
+        view.lastLateral = car.lateral;
+        view.litFlags = 255;
         if (model != null)
         {
-            Instantiate(model, view.root.transform, false);
+            GameObject instance = Instantiate(model, pivot.transform, false);
+            instance.transform.localPosition = new Vector3(0f, -size.z * 0.4f, 0f);
         }
         else
         {
@@ -717,24 +879,32 @@ public class TrafficManager : NetworkBehaviour
             view.wheelRadius = Mathf.Max(0.1f, radius > 0f ? radius : view.wheelRadius);
         }
 
-        // The head and tail lamps, by their materials.
+        // The lamps, by their materials (on the meshes with the lamp faces pulled out).
         view.lamps.Clear();
         if (model != null)
         {
-            foreach (Renderer renderer in view.root.GetComponentsInChildren<Renderer>(true))
+            foreach (MeshRenderer renderer in view.root.GetComponentsInChildren<MeshRenderer>(true))
             {
+                MeshFilter filter = renderer.GetComponent<MeshFilter>();
+                int leftSlot = -1, rightSlot = -1;
+                if (filter != null && filter.sharedMesh != null)
+                    leftSlot = LampMesh(filter, renderer, view.root.transform, out rightSlot);
                 Material[] slots = renderer.sharedMaterials;
                 for (int m = 0; m < slots.Length; m++)
                 {
                     string name = slots[m] != null ? slots[m].name : "";
                     if (name.StartsWith("Car_Headlight"))
-                        view.lamps.Add((renderer, m, true));
+                        view.lamps.Add((renderer, m, Lamp.Head));
                     else if (name.StartsWith("Car_Taillight"))
-                        view.lamps.Add((renderer, m, false));
+                        view.lamps.Add((renderer, m, Lamp.Tail));
+                    else if (m == leftSlot)
+                        view.lamps.Add((renderer, m, Lamp.IndicatorLeft));
+                    else if (m == rightSlot)
+                        view.lamps.Add((renderer, m, Lamp.IndicatorRight));
                 }
             }
         }
-        SetLamps(view, lightsOn);
+        SetLamps(view, lightsOn, 0);
 
         // The paint: the model's "Car_Paint" material, or the placeholder's body.
         var block = new MaterialPropertyBlock();
@@ -759,6 +929,96 @@ public class TrafficManager : NetworkBehaviour
         view.body = view.root.AddComponent<Rigidbody>();
         view.body.isKinematic = true;
         view.body.interpolation = RigidbodyInterpolation.Interpolate;
+    }
+
+    // Swaps the renderer's mesh for a copy with its lamp faces (Car_Headlight, Car_Taillight,
+    // Car_Indicator) pulled 8 mm out along their normals - they lay flush on the trim and
+    // paint and flickered with it - and its indicator triangles split by side into two slots
+    // (the left keeps the indicator's slot, the right gets a new one at the end). Returns the
+    // left indicator's slot (-1: none) and the right's.
+    private static int LampMesh(MeshFilter filter, MeshRenderer renderer, Transform car, out int rightSlot)
+    {
+        rightSlot = -1;
+        Mesh source = filter.sharedMesh;
+        Material[] materials = renderer.sharedMaterials;
+        int indicator = -1;
+        bool anyLamp = false;
+        for (int m = 0; m < materials.Length && m < source.subMeshCount; m++)
+        {
+            string name = materials[m] != null ? materials[m].name : "";
+            if (name.StartsWith("Car_Indicator"))
+                indicator = m;
+            anyLamp |= name.StartsWith("Car_Headlight") || name.StartsWith("Car_Taillight") || name.StartsWith("Car_Indicator");
+        }
+        if (!anyLamp)
+            return -1;
+
+        if (!lampMeshes.TryGetValue(source, out var made))
+        {
+            Mesh mesh = Instantiate(source);
+            mesh.name = source.name + " (lamps)";
+            Vector3[] vertices = mesh.vertices;
+            Vector3[] normals = mesh.normals;
+            // Vertices used by anything that isn't a lamp stay put.
+            var lampVerts = new HashSet<int>();
+            var otherVerts = new HashSet<int>();
+            for (int m = 0; m < mesh.subMeshCount && m < materials.Length; m++)
+            {
+                string name = materials[m] != null ? materials[m].name : "";
+                bool lamp = name.StartsWith("Car_Headlight") || name.StartsWith("Car_Taillight") || name.StartsWith("Car_Indicator");
+                foreach (int v in mesh.GetTriangles(m))
+                    (lamp ? lampVerts : otherVerts).Add(v);
+            }
+            float scale = Mathf.Max(0.0001f, filter.transform.lossyScale.x);
+            if (normals.Length == vertices.Length)
+            {
+                foreach (int v in lampVerts)
+                {
+                    if (!otherVerts.Contains(v))
+                        vertices[v] += normals[v] * (0.008f / scale);
+                }
+                mesh.vertices = vertices;
+            }
+
+            int left = -1, right = -1;
+            if (indicator >= 0)
+            {
+                // By side in the car's space (front +Z, right +X), from each triangle's middle.
+                int[] tris = mesh.GetTriangles(indicator);
+                var leftTris = new List<int>();
+                var rightTris = new List<int>();
+                for (int t = 0; t + 2 < tris.Length; t += 3)
+                {
+                    Vector3 middle = (vertices[tris[t]] + vertices[tris[t + 1]] + vertices[tris[t + 2]]) / 3f;
+                    float x = car.InverseTransformPoint(filter.transform.TransformPoint(middle)).x;
+                    List<int> into = x < 0f ? leftTris : rightTris;
+                    into.Add(tris[t]);
+                    into.Add(tris[t + 1]);
+                    into.Add(tris[t + 2]);
+                }
+                if (leftTris.Count > 0 && rightTris.Count > 0)
+                {
+                    mesh.subMeshCount += 1;
+                    mesh.SetTriangles(leftTris, indicator);
+                    mesh.SetTriangles(rightTris, mesh.subMeshCount - 1);
+                    left = indicator;
+                    right = mesh.subMeshCount - 1;
+                }
+            }
+            mesh.RecalculateBounds();
+            made = (mesh, left, right);
+            lampMeshes[source] = made;
+        }
+        filter.sharedMesh = made.mesh;
+        if (made.rightSlot >= 0 && materials.Length == made.rightSlot)
+        {
+            var more = new Material[materials.Length + 1];
+            materials.CopyTo(more, 0);
+            more[made.rightSlot] = materials[made.leftSlot];
+            renderer.sharedMaterials = more;
+        }
+        rightSlot = made.rightSlot;
+        return made.leftSlot;
     }
 
     private static GameObject Part(PrimitiveType shape, Transform parent, Vector3 position, Vector3 scale, Color color, string name)

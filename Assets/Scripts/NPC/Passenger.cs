@@ -114,6 +114,11 @@ public class Passenger : NetworkBehaviour
         limbAnimator = GetComponentInChildren<HumanoidLimbAnimator>();
         humanAnimator = GetComponentInChildren<HumanAnimator>();
         ticketHolder = GetComponent<PassengerTicketHolder>();
+        if (!TryGetComponent(out Footsteps steps))
+            steps = gameObject.AddComponent<Footsteps>();
+        steps.Configure(0.3f);
+        if (!TryGetComponent(out PassengerLife _))
+            gameObject.AddComponent<PassengerLife>();
         label = CreateLabel(transform);
         icon = CreateIcon(transform);
     }
@@ -251,6 +256,13 @@ public class Passenger : NetworkBehaviour
         nextRequestTime = Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y);
         PushSatisfaction(force: true);
         SayClientRpc(fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
+        // A small tip for the service (less for a half-spilled cup), paid with the trip.
+        int tip = Mathf.RoundToInt(drinkTip * fill / 5f) * 5;
+        if (tip > 0 && TripManager.Instance != null)
+        {
+            TripManager.Instance.ServerAddDrinkTip(tip);
+            MoneyPopClientRpc(tip);
+        }
         return true;
     }
 
@@ -264,9 +276,28 @@ public class Passenger : NetworkBehaviour
         if (!IsSeated || ticketChecked.Value)
             return;
         ticketChecked.Value = true;
+        MoneyPopClientRpc(TripManager.Instance != null ? TripManager.Instance.FarePerTicket : 0);
         bool rightSeat = seatIndex.Value == TicketSeat;
         SayClientRpc(rightSeat ? "Buyrun, biletim." : $"Buyrun... benim koltuğum {TicketSeat + 1} numaraymış.");
     }
+
+    [SerializeField] private int drinkTip = 25;
+
+    // The bus's comfort (BusCatalog): a better bus wears its passengers' patience down slower.
+    private static Vehicle comfortBus;
+    private static float Comfort
+    {
+        get
+        {
+            if (comfortBus == null)
+                comfortBus = FindAnyObjectByType<Vehicle>();
+            return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort) : 1f;
+        }
+    }
+
+    // Money made off this passenger, over their head on every peer.
+    [Rpc(SendTo.ClientsAndHost)]
+    private void MoneyPopClientRpc(int amount) => MoneyPop.Show(transform.position + Vector3.up * (IsSeated ? 1.55f : 2f), amount);
 
     // Server only: a line said out loud (shown above the head on every peer).
     public void Say(string text) => SayClientRpc(text);
@@ -289,7 +320,7 @@ public class Passenger : NetworkBehaviour
         if (!IsSeated)
         {
             if (ticketHolder != null && !ticketHolder.AllBagsDelivered)
-                serverSatisfaction -= waitingDecay * (Skills.Has(Skills.TidyHold) ? 0.3f : 1f) * dt;
+                serverSatisfaction -= waitingDecay * (Skills.Has(Skills.TidyHold) ? 0.3f : 1f) / Comfort * dt;
         }
         else
         {
@@ -317,7 +348,7 @@ public class Passenger : NetworkBehaviour
             }
 
             if (ride > comfortableAcceleration)
-                serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * roughness * dt;
+                serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * roughness / Comfort * dt;
             else if (wantedDrink.Value == 0 && overSpeed <= 0f)
                 serverSatisfaction += calmRecovery * dt;
 
@@ -329,7 +360,7 @@ public class Passenger : NetworkBehaviour
             }
             else if (wantedDrink.Value != 0)
             {
-                serverSatisfaction -= thirstDecay * dt;
+                serverSatisfaction -= thirstDecay / Comfort * dt;
                 if (ServerNow >= requestExpiresAt.Value)
                 {
                     // Waited too long: gives up on it, clearly unhappy.

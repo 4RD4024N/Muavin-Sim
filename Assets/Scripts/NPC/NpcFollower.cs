@@ -94,6 +94,15 @@ public class NpcFollower : MonoBehaviour
 
     // Fires on every peer from the replicated ticket, but the state is only acted on in the
     // server-only FixedUpdate below, so flipping it on clients has no effect.
+    // The bus they board: the one in service now (it's swapped for another between trips).
+    private void RefreshBus()
+    {
+        if (bus != null && bus.isActiveAndEnabled)
+            return;
+        bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+        vehicle = bus != null ? bus.GetComponentInParent<Vehicle>() : null;
+    }
+
     private void HandleTicketChanged()
     {
         if (CurrentState == State.Waiting && ticketHolder != null && ticketHolder.AllBagsDelivered)
@@ -184,6 +193,7 @@ public class NpcFollower : MonoBehaviour
     private void FixedUpdate()
     {
         CharacterContacts.Keep(controller);
+        RefreshBus();
         NetworkManager networkManager = NetworkManager.Singleton;
         if (networkManager == null || !networkManager.IsServer)
             return;

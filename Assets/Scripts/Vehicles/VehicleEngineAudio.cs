@@ -103,6 +103,12 @@ public class VehicleEngineAudio : MonoBehaviour
     private AudioLowPassFilter exhaustLowPass;
     private AudioSource shiftSource;
     private AudioClip shiftHiss;
+    // The starter cranking the engine over when it's switched on; the engine's own sound comes
+    // in as it catches.
+    private AudioClip starter;
+    private bool wasRunning;
+    private float crankUntil;
+    private const float CrankSeconds = 0.85f;
     private int lastGear;
     private AudioLowPassFilter lowPass;
     private float smoothedRpm;
@@ -163,6 +169,7 @@ public class VehicleEngineAudio : MonoBehaviour
         shiftSource.loop = false;
         shiftSource.volume = 1f;
         shiftHiss = BuildShiftHiss();
+        starter = BuildStarter();
         if (vehicle != null)
             lastGear = vehicle.Gear;
     }
@@ -172,7 +179,16 @@ public class VehicleEngineAudio : MonoBehaviour
         if (vehicle == null)
             return;
 
-        float targetRpm = vehicle.EngineRunning || vehicle.EngineRpm > 1f ? vehicle.EngineRpm : 0f;
+        bool engineOn = vehicle.EngineRunning;
+        if (engineOn && !wasRunning && smoothedRpm < 50f)
+        {
+            crankUntil = Time.time + CrankSeconds;
+            shiftSource.pitch = Random.Range(0.96f, 1.04f);
+            shiftSource.PlayOneShot(starter, 0.9f);
+        }
+        wasRunning = engineOn;
+        float targetRpm = Time.time < crankUntil ? 0f
+            : vehicle.EngineRunning || vehicle.EngineRpm > 1f ? vehicle.EngineRpm : 0f;
         smoothedRpm = Mathf.Lerp(smoothedRpm, targetRpm, 1f - Mathf.Exp(-12f * Time.deltaTime));
         smoothedLoad = Mathf.Lerp(smoothedLoad, vehicle.Accelerator, 1f - Mathf.Exp(-6f * Time.deltaTime));
 
@@ -402,6 +418,36 @@ public class VehicleEngineAudio : MonoBehaviour
     }
 
     // A short burst of compressed air with a ~0.3 s tail, kept below the sharpest hiss.
+    // A starter motor: an electric whine climbing as it spins up, the engine's compression
+    // strokes pulling it down in a "rur-rur-rur" (and a thump each), then the catch - a quick
+    // cough - with the whine fading out under it.
+    private static AudioClip BuildStarter()
+    {
+        int rate = ProceduralAudio.SampleRate;
+        float seconds = CrankSeconds + 0.35f;
+        int length = Mathf.RoundToInt(seconds * rate);
+        float[] samples = new float[length];
+        float[] grind = ProceduralAudio.BandNoise(length, 300f, 2500f, new System.Random(77));
+        double phase = 0;
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float cranking = Mathf.Clamp01((CrankSeconds + 0.12f - t) / 0.15f);
+            float strokes = 4.5f + t * 3f; // compressions per second, speeding up
+            float stroke = Mathf.Repeat(t * strokes, 1f);
+            float load = 1f - 0.35f * Mathf.Exp(-stroke * 6f); // slowed at each compression
+            float hz = (140f + 90f * Mathf.Clamp01(t / 0.4f)) * load;
+            phase += 2.0 * System.Math.PI * hz / rate;
+            float whine = Mathf.Sin((float)phase) * 0.5f + Mathf.Sin((float)phase * 2f) * 0.3f + Mathf.Sin((float)phase * 3f) * 0.15f;
+            float thump = Mathf.Sin(2f * Mathf.PI * 55f * t) * Mathf.Exp(-stroke / 0.08f);
+            float body = (whine * 0.6f + grind[i] * 0.5f) * (0.55f + 0.45f * (1f - Mathf.Exp(-stroke * 4f))) + thump * 0.9f;
+            float catchT = t - CrankSeconds;
+            float cough = catchT > 0f ? grind[(i * 7) % length] * Mathf.Exp(-catchT / 0.07f) * 1.4f + Mathf.Sin(2f * Mathf.PI * 40f * catchT) * Mathf.Exp(-catchT / 0.12f) * 1.2f : 0f;
+            samples[i] = body * cranking * Mathf.Clamp01(t / 0.02f) + cough * Mathf.Clamp01((seconds - t) / 0.05f);
+        }
+        return ProceduralAudio.ToClip("Starter", samples, 0.8f);
+    }
+
     private static AudioClip BuildShiftHiss() => ProceduralAudio.AirHiss("ShiftHiss", 0.45f, 0.12f, 1200f, 4500f, 2468);
 
     // One second of turbo whistle: one clean tone with a faint octave and a breath of air -

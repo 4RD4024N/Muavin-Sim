@@ -30,7 +30,9 @@ public class TripHud : MonoBehaviour
     private Text lineButtonLabel;
     private int chosenLine = -1;
     private readonly Queue<(string text, WorldIcons.Kind kind)> toasts = new Queue<(string, WorldIcons.Kind)>();
-    private float toastUntil;
+    private CanvasGroup toastFade;
+    private RectTransform toastRect;
+    private float toastShownAt;
     private float refreshTimer;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -68,6 +70,8 @@ public class TripHud : MonoBehaviour
         return WorldIcons.Kind.Info;
     }
 
+    public static bool ReportOpen => instance != null && instance.reportPanel != null && instance.reportPanel.activeSelf;
+
     public static void ShowReport(TripReport report)
     {
         if (instance != null)
@@ -99,7 +103,9 @@ public class TripHud : MonoBehaviour
         // Notices: a pill with the kind's icon, sized to the text.
         toastPanel = new GameObject("Toast", typeof(RectTransform), typeof(Image));
         toastPanel.transform.SetParent(transform, false);
-        RectTransform toastRect = (RectTransform)toastPanel.transform;
+        toastRect = (RectTransform)toastPanel.transform;
+        toastFade = toastPanel.AddComponent<CanvasGroup>();
+        toastFade.blocksRaycasts = toastFade.interactable = false;
         toastRect.anchorMin = toastRect.anchorMax = toastRect.pivot = new Vector2(0.5f, 1f);
         toastRect.anchoredPosition = new Vector2(0f, -104f);
         toastBack = UiTheme.ApplyPanelStyle(toastPanel.GetComponent<Image>(), UiTheme.Panel);
@@ -179,6 +185,17 @@ public class TripHud : MonoBehaviour
         lineButton.GetComponent<Button>().onClick.AddListener(OnLineButton);
         lineButtonLabel = CreateText(lineButton.transform, 22, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(520f, 46f));
 
+        // The garage (GarageMenu): buy a better bus, or change the one in service, between trips.
+        GameObject garage = new GameObject("Garage", typeof(RectTransform), typeof(Image), typeof(Button));
+        garage.transform.SetParent(reportPanel.transform, false);
+        RectTransform garageRect = (RectTransform)garage.transform;
+        garageRect.anchorMin = garageRect.anchorMax = garageRect.pivot = new Vector2(1f, 0f);
+        garageRect.anchoredPosition = new Vector2(-24f, 24f);
+        garageRect.sizeDelta = new Vector2(150f, 54f);
+        UiTheme.ApplyButtonStyle(garage.GetComponent<Button>(), garage.GetComponent<Image>()).GetComponent<Image>().color = UiTheme.SurfaceRaised;
+        garage.GetComponent<Button>().onClick.AddListener(GarageMenu.Open);
+        CreateText(garage.transform, 24, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(150f, 54f)).text = "Garaj";
+
         reportPanel.SetActive(false);
     }
 
@@ -191,7 +208,10 @@ public class TripHud : MonoBehaviour
             Invoke(nameof(PlayLevelUp), 1.4f);
 
         TripManager trip = TripManager.Instance;
+        Vehicle serviceBus = FindAnyObjectByType<Vehicle>();
         string route = trip != null ? $"{trip.OriginName} → {trip.DestinationName}" : "";
+        if (serviceBus != null)
+            route += $"  ·  {serviceBus.Spec.name}";
         string Money(int amount) => amount >= 0 ? $"<color=#7CE07C>+{amount} TL</color>" : $"<color=#F07070>{amount} TL</color>";
         int level = CareerProgress.Level;
         string career =
@@ -199,11 +219,11 @@ public class TripHud : MonoBehaviour
             $"Kasa: {CareerProgress.Money} TL   Sefer: {CareerProgress.TripsCompleted}\n" +
             (levelsGained > 0 ? $"<color=#F2D24B><b>Seviye atladın! +{levelsGained} yetenek puanı (T)</b></color>\n" : "");
 
-        reportText.text =
-            $"<size=34><b>Sefer {r.tripNumber} Raporu</b></size>\n<size=20>{route}</size>\n\n" +
+        string header = $"<size=34><b>Sefer {r.tripNumber} Raporu</b></size>\n<size=20>{route}</size>\n\n";
+        string body =
             $"Tahsil edilen biletler: {Money(r.fares)}\n" +
             (r.uncheckedTickets > 0 ? $"Kontrol edilmeyen bilet: {r.uncheckedTickets} ({Money(-r.lostFares)} kayıp)\n" : "") +
-            $"Bahşiş (memnun yolcular): {Money(r.tips)}\n" +
+            $"Bahşiş (memnun yolcular, ikram): {Money(r.tips)}\n" +
             (r.lateMinutes > 0 ? $"Gecikme ({r.lateMinutes} dk): {Money(-r.latePenalty)}\n" : "Zamanında kalkış\n") +
             (r.leftBehind > 0 ? $"Yolda bırakılan yolcu ({r.leftBehind}): {Money(-r.leftBehindPenalty)}\n" : "") +
             (r.missedStops > 0 ? $"Kaçırılan durak ({r.missedStops}): {Money(-r.missedStopPenalty)}\n" : "") +
@@ -217,8 +237,8 @@ public class TripHud : MonoBehaviour
             (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
             $"Teslim edilen bagaj: {r.bagsDelivered}" + (r.bagBonus > 0 ? $" ({Money(r.bagBonus)})" : "") + "\n" +
             (r.undeliveredBags > 0 ? $"Teslim edilmeyen bagaj ({r.undeliveredBags}): {Money(-r.undeliveredPenalty)}\n" : "") +
-            $"\nOrtalama memnuniyet: %{r.averageSatisfaction:0}\n" +
-            $"\n<size=32><b>Toplam: {Money(r.total)}</b></size>\n" + career;
+            $"\nOrtalama memnuniyet: %{r.averageSatisfaction:0}\n";
+        string after = career;
 
         // The host starts the next trip; the others just close the report and wait for it.
         bool host = NetworkManager.Singleton != null && NetworkManager.Singleton.IsServer;
@@ -229,12 +249,52 @@ public class TripHud : MonoBehaviour
             if (chosenLine < 0 || chosenLine >= trip.Lines.Length || !TripManager.LineUnlocked(trip.Lines[chosenLine]))
                 chosenLine = HighestOpenLine(trip);
             UpdateLineButton(trip);
-            reportText.text += LinesSummary(trip);
+            after += LinesSummary(trip);
         }
         reportPanel.SetActive(true);
+        if (reveal != null)
+            StopCoroutine(reveal);
+        reveal = StartCoroutine(RevealReport(header, body.TrimEnd('\n').Split('\n'), r.total, after));
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         LocalPlayer()?.SetUiFocusLocked(true);
+    }
+
+    private Coroutine reveal;
+
+    // The report written out line by line, then the total counted up (ticking) and the career.
+    private System.Collections.IEnumerator RevealReport(string header, string[] lines, int total, string after)
+    {
+        var shown = new System.Text.StringBuilder(header);
+        string Total(int value) => value >= 0 ? $"<color=#7CE07C>+{value} TL</color>" : $"<color=#F07070>{value} TL</color>";
+        reportText.text = header;
+        foreach (string line in lines)
+        {
+            yield return new WaitForSecondsRealtime(0.09f);
+            shown.Append(line).Append('\n');
+            reportText.text = shown.ToString();
+            if (line.Length > 0)
+                GameAudio.Tick();
+        }
+        string before = shown.ToString() + "\n<size=32><b>Toplam: ";
+        float t = 0f;
+        float lastTick = 0f;
+        while (t < 1.2f)
+        {
+            yield return null;
+            t += Time.unscaledDeltaTime;
+            float k = 1f - Mathf.Pow(1f - Mathf.Clamp01(t / 1.2f), 3f); // fast, then settling
+            reportText.text = before + Total(Mathf.RoundToInt(total * k)) + "</b></size>\n";
+            if (t - lastTick > 0.06f && k < 0.98f)
+            {
+                lastTick = t;
+                GameAudio.Tick();
+            }
+        }
+        reportText.text = before + Total(total) + "</b></size>\n" + after;
+        if (total > 0)
+            GameAudio.Coin();
+        reveal = null;
     }
 
     private void OnReportButton()
@@ -312,23 +372,7 @@ public class TripHud : MonoBehaviour
 
     private void Update()
     {
-        if (Time.time >= toastUntil)
-        {
-            bool any = toasts.Count > 0;
-            if (any)
-            {
-                var (text, kind) = toasts.Dequeue();
-                toastText.text = text;
-                toastText.color = UiTheme.TextPrimary;
-                toastIcon.sprite = WorldIcons.Get(kind);
-                Color edge = WorldIcons.ColorOf(kind);
-                toastBack.color = new Color(edge.r * 0.25f, edge.g * 0.25f, edge.b * 0.25f, 0.88f);
-                // Long notices wrap at 1100 px.
-                toastText.GetComponent<LayoutElement>().preferredWidth = Mathf.Min(1100f, toastText.preferredWidth);
-            }
-            toastPanel.SetActive(any);
-            toastUntil = Time.time + (any ? 4.5f : 0.1f);
-        }
+        UpdateToast();
 
         refreshTimer -= Time.unscaledDeltaTime;
         if (refreshTimer > 0f)
@@ -348,6 +392,46 @@ public class TripHud : MonoBehaviour
 
         statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + TireLine() + EngineLine() + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();
+    }
+
+    // A notice drops in and fades up (with its kind's chime), stays 4.5 s - less when more
+    // are waiting - and fades out before the next.
+    private const float ToastIn = 0.22f, ToastOut = 0.3f;
+
+    private void UpdateToast()
+    {
+        float now = Time.unscaledTime;
+        if (toastPanel.activeSelf)
+        {
+            float age = now - toastShownAt;
+            float hold = toasts.Count > 0 ? 2.6f : 4.5f;
+            if (age >= hold + ToastOut)
+                toastPanel.SetActive(false);
+            else
+            {
+                float enter = Mathf.SmoothStep(0f, 1f, age / ToastIn);
+                float leave = 1f - Mathf.Clamp01((age - hold) / ToastOut);
+                toastFade.alpha = enter * leave;
+                toastRect.anchoredPosition = new Vector2(0f, -104f + (1f - enter) * 22f + (1f - leave) * 10f);
+                float pop = 1f + Mathf.Sin(Mathf.Clamp01(age / (ToastIn * 1.6f)) * Mathf.PI) * 0.04f;
+                toastRect.localScale = new Vector3(pop, pop, 1f);
+                return;
+            }
+        }
+        if (toasts.Count == 0)
+            return;
+        var (text, kind) = toasts.Dequeue();
+        toastText.text = text;
+        toastText.color = UiTheme.TextPrimary;
+        toastIcon.sprite = WorldIcons.Get(kind);
+        Color edge = WorldIcons.ColorOf(kind);
+        toastBack.color = new Color(edge.r * 0.25f, edge.g * 0.25f, edge.b * 0.25f, 0.88f);
+        // Long notices wrap at 1100 px.
+        toastText.GetComponent<LayoutElement>().preferredWidth = Mathf.Min(1100f, toastText.preferredWidth);
+        toastFade.alpha = 0f;
+        toastPanel.SetActive(true);
+        toastShownAt = now;
+        GameAudio.Notify(kind);
     }
 
     private static string Clock(float seconds)

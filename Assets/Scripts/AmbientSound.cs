@@ -1,18 +1,16 @@
 using UnityEngine;
 
-// The world's background sound, on every peer: the murmur of a crowd at the current stop (a
-// terminal or a rest stop) with its loudspeaker announcements (Resources/Audio/Announcements,
+// The world's background sound, on every peer: the loudspeaker announcements at the current
+// stop (a terminal or a rest stop) (Resources/Audio/Announcements,
 // each after a two-tone chime, through a PA's narrow band), and birds by day - chirps around
 // the listener, none at night or in the rain, quieter from inside the bus.
 public class AmbientSound : MonoBehaviour
 {
-    [SerializeField] private float crowdVolume = 0.45f;
     [SerializeField] private float announcementVolume = 0.9f;
     [SerializeField] private Vector2 announcementGap = new Vector2(35f, 75f);
     [SerializeField] private float birdVolume = 0.25f;
     [SerializeField] private Vector2 birdGap = new Vector2(1.5f, 6f);
 
-    private AudioSource crowd;
     private AudioSource speaker;
     private AudioSource birds;
     private AudioClip chime;
@@ -25,12 +23,6 @@ public class AmbientSound : MonoBehaviour
 
     private void Start()
     {
-        GameObject crowdObject = new GameObject("CrowdMurmur");
-        crowdObject.transform.SetParent(transform, false);
-        crowd = ProceduralAudio.AddLoopSource(crowdObject, BuildCrowd(), 6f, 70f);
-        crowd.volume = 0f;
-        crowd.Play();
-
         GameObject speakerObject = new GameObject("TerminalSpeaker");
         speakerObject.transform.SetParent(transform, false);
         speaker = ProceduralAudio.AddLoopSource(speakerObject, null, 12f, 140f);
@@ -69,18 +61,12 @@ public class AmbientSound : MonoBehaviour
         Camera camera = Camera.main;
         Vector3 listener = camera != null ? camera.transform.position : Vector3.zero;
         bool inBus = camera != null && BusInterior.FindContaining(listener) != null;
-        float dt = Time.deltaTime;
 
-        // The crowd and the speakers at a stop with people.
+        // The speakers at a stop with people. (The synthesized crowd murmur that played here
+        // was a hiss of filtered noise - dropped.)
         bool atStop = trip != null && trip.IsSpawned && trip.CurrentStop != TripManager.StopKind.None;
         if (atStop)
-        {
-            crowd.transform.position = trip.StopPosition + Vector3.up * 1.5f;
             speaker.transform.position = trip.StopPosition + Vector3.up * 6f;
-        }
-        float night = world != null ? world.Darkness : 0f;
-        float crowdTarget = atStop ? crowdVolume * Mathf.Lerp(1f, 0.45f, night) * (inBus ? 0.5f : 1f) : 0f;
-        crowd.volume = Mathf.MoveTowards(crowd.volume, crowdTarget, dt * 0.3f);
 
         if (atStop && Time.time >= nextAnnouncement && !speaker.isPlaying)
         {
@@ -114,48 +100,6 @@ public class AmbientSound : MonoBehaviour
     {
         yield return new WaitForSeconds(delay);
         speaker.PlayOneShot(line, announcementVolume);
-    }
-
-    // A crowd: many voices' syllables - formant-band noise bursts at random - with footsteps
-    // and a low room rumble. Six seconds that loop.
-    private static AudioClip BuildCrowd()
-    {
-        int rate = ProceduralAudio.SampleRate;
-        int length = rate * 6;
-        var random = new System.Random(321);
-        float[] samples = new float[length];
-        float[] bands = { 420f, 750f, 1150f, 1700f };
-        foreach (float centre in bands)
-        {
-            float[] voice = ProceduralAudio.BandNoise(length, centre * 0.7f, centre * 1.3f, random);
-            // Syllables: a smooth random envelope at 3-7 Hz, several voices overlapping.
-            float[] envelope = new float[length];
-            for (int v = 0; v < 6; v++)
-            {
-                float rateHz = 3f + (float)random.NextDouble() * 4f;
-                float phase = (float)random.NextDouble() * 6.28f;
-                float speakerGain = 0.4f + (float)random.NextDouble() * 0.6f;
-                int pauseStart = random.Next(length);
-                int pauseLength = random.Next(rate / 2, rate * 2);
-                for (int i = 0; i < length; i++)
-                {
-                    int sinceStart = (i - pauseStart + length) % length;
-                    if (sinceStart < pauseLength)
-                        continue;
-                    float t = (float)i / rate;
-                    // Whole cycles over the loop so it wraps cleanly.
-                    float cycles = Mathf.Round(rateHz * 6f) / 6f;
-                    float syllable = Mathf.Max(0f, Mathf.Sin(2f * Mathf.PI * cycles * t + phase));
-                    envelope[i] += syllable * syllable * speakerGain;
-                }
-            }
-            for (int i = 0; i < length; i++)
-                samples[i] += voice[i] * envelope[i] * 0.5f;
-        }
-        float[] rumble = ProceduralAudio.BandNoise(length, 60f, 300f, random);
-        for (int i = 0; i < length; i++)
-            samples[i] += rumble[i] * 0.4f;
-        return ProceduralAudio.ToClip("CrowdMurmur", samples, 0.7f);
     }
 
     // The terminal PA's "ding-dong".

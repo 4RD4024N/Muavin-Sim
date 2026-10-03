@@ -133,8 +133,22 @@ public class BaggageCompartment : MonoBehaviour
 
     // --- Occupancy (kept in step with the bags' replicated state on every peer) ---
 
+    // This bay exists on the bus in service (BusCatalog.bays - a smaller bus has fewer).
+    public bool InService
+    {
+        get
+        {
+            if (serviceBus == null)
+                serviceBus = FindAnyObjectByType<Vehicle>();
+            return serviceBus == null || index < serviceBus.Spec.bays;
+        }
+    }
+    private static Vehicle serviceBus;
+
     public bool CanPlace(Vector3Int origin, Vector3Int itemSize)
     {
+        if (!InService)
+            return false;
         EnsureGrid();
         return grid != null && grid.CanPlace(origin, itemSize);
     }

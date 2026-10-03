@@ -91,6 +91,24 @@ public static class PlayerSceneSetup
         // The police checkpoint model when there is one (placeholder shapes otherwise).
         typeof(TripManager).GetField("policeModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(PoliceCheckpointModelPath));
+        typeof(TripManager).GetField("terminalPropsModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/stops/TerminalProps.glb"));
+        // Things passengers hold (PassengerLife copies them from here).
+        DestroyIfExists("PropKit");
+        GameObject propKit = new GameObject("PropKit");
+        PropKit kitComponent = propKit.AddComponent<PropKit>();
+        typeof(PropKit).GetField("passengerProps", PrivateInstance)?.SetValue(kitComponent,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/equipments/PassengerProps.glb"));
+        typeof(TripManager).GetField("teaGlassModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/equipments/Tea_Glass.glb"));
+        typeof(TripManager).GetField("radarModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/environment/SpeedRadar.glb"));
+        // The checkpoint's officer: a person to copy (inactive here), walked by PoliceOfficer.
+        GameObject officerTemplate = new GameObject("PoliceOfficerTemplate");
+        officerTemplate.transform.SetParent(trip.transform, false);
+        BuildHumanoid(officerTemplate.transform, officerTemplate.transform);
+        officerTemplate.SetActive(false);
+        typeof(TripManager).GetField("officerTemplate", PrivateInstance)?.SetValue(tripManager, officerTemplate);
         // The terminals' tire shop when there is a model for it.
         typeof(TripManager).GetField("tireShopModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(TireShopModelPath));
@@ -115,9 +133,12 @@ public static class PlayerSceneSetup
             trafficModels[i] = AssetDatabase.LoadAssetAtPath<GameObject>($"{TrafficModelFolder}/Traffic_{(TrafficManager.Model)i}.glb");
         typeof(TrafficManager).GetField("models", PrivateInstance)?.SetValue(trafficManager, trafficModels);
 
+        GameObject[] busPrefabs = BuildBusPrefabs();
+        typeof(TripManager).GetField("busPrefabs", PrivateInstance)?.SetValue(tripManager, busPrefabs);
+
         GameObject playerPrefab = BuildPlayerPrefab();
         Transform[] spawnPoints = SetupSpawnPoints();
-        SetupNetworkManager(playerPrefab, spawnPoints);
+        SetupNetworkManager(playerPrefab, spawnPoints, busPrefabs);
 
         SetupEventSystem();
         SetupSettingsMenu();
@@ -433,7 +454,7 @@ public static class PlayerSceneSetup
     // of them on every trip with a fresh name and ticket; the rest stay hidden. Each reuses
     // BuildHumanoidVisual/HumanoidLimbAnimator for the same low-poly look as the player, and
     // NpcFollower walks them through the trip (server-authoritative).
-    private const int PassengerPoolSize = 32; // a full coach: as many people as seats
+    private const int PassengerPoolSize = 44; // the biggest bus full (BusCatalog: the flagship seats 44)
     private static readonly Vector3 PassengerPoolPosition = new Vector3(-100f, 0f, -80f);
 
     private static void SetupNpcFollowers(Transform busBoardingPoint)
@@ -578,15 +599,15 @@ public static class PlayerSceneSetup
     private const string PassengerDoorName = "Door_Middle";
     private const string CrewDoorMarker = "Trigger_FrontDoor"; // on the ground outside the front door
     private const string FrontDoorName = "Door_Front";
-    // Luggage bays under the deck: the model's BayVolume_* boxes. C is left out - the middle
-    // stairwell takes up its door side. Bay doors: the BayDoor_* parts.
-    private static readonly string[] LuggageBayNames = { "BayVolume_A", "BayVolume_B", "BayVolume_C" };
+    // Luggage bays under the deck: the model's BayVolume_* boxes, front to back by their letter
+    // (A, B, C, D... - as many as the model has). Bay doors: the BayDoor_* parts.
+    private const string LuggageBayPrefix = "BayVolume_";
     private const string BayDoorPrefix = "BayDoor_";
     private const float BayCellSize = 0.14f;
     private const string SteeringWheelName = "Steering_Wheel";
     // Solid inside the cabin: as one box each, or one box per separate piece of the mesh
     // (their combined bounds would fill the cabin).
-    private static readonly string[] SolidParts = { "Seat_Driver", "Seat_Muavin" };
+    private static readonly string[] SolidParts = { "Seat_Driver", "Seat_Muavin", "Platform_Muavin" };
     private static readonly string[] SolidPieceParts = { "Int_Dashboard", "Int_Partitions" };
 
     // The front pair steers; the drive and tag axles behind it don't.
@@ -600,14 +621,14 @@ public static class PlayerSceneSetup
 
     // Returns the passenger boarding point (outside the passenger door) so SetupNpcFollowers
     // can send fully-delivered passengers there to board - null if the bus model wasn't found.
-    private static Transform SetupBusModel()
+    private static Transform SetupBusModel(string modelPath = BusModelPath)
     {
         DestroyIfExists("Bus");
 
-        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>(BusModelPath);
+        GameObject busAsset = AssetDatabase.LoadAssetAtPath<GameObject>(modelPath);
         if (busAsset == null)
         {
-            Debug.LogWarning($"Bus model not found at {BusModelPath} - skipping placement.");
+            Debug.LogWarning($"Bus model not found at {modelPath} - skipping placement.");
             return null;
         }
 
@@ -751,6 +772,7 @@ public static class PlayerSceneSetup
 
         Vehicle vehicle = bus.AddComponent<Vehicle>();
         SetPrompt(vehicle, "E - Direksiyona geç");
+        typeof(Vehicle).GetField("bodyModel", PrivateInstance)?.SetValue(vehicle, Path.GetFileNameWithoutExtension(modelPath));
         typeof(Vehicle).GetField("driverSeat", PrivateInstance)?.SetValue(vehicle, driverSeatObj.transform);
         typeof(Vehicle).GetField("exitPoint", PrivateInstance)?.SetValue(vehicle, exitPointObj.transform);
         typeof(Vehicle).GetField("steerableWheels", PrivateInstance)?.SetValue(vehicle, steerableWheels.ToArray());
@@ -801,6 +823,8 @@ public static class PlayerSceneSetup
         "Road_Shoulder_Opp_out", "Road_Median", "Median_Barrier", "Ground", "Ground_Fill",
     };
 
+    public const string RoadSignsModelPath = "Assets/Models/environment/RoadSigns.glb";
+
     private static void SetupFixedRoute()
     {
         GameObject bus = GameObject.Find("Bus");
@@ -837,6 +861,12 @@ public static class PlayerSceneSetup
         }
 
         SetupRouteBuildings(route, centerLine);
+
+        // Road signs along it (RouteSigns, built at run time from the center line).
+        DestroyIfExists("RouteSigns");
+        GameObject signs = new GameObject("RouteSigns");
+        RouteSigns routeSigns = signs.AddComponent<RouteSigns>();
+        typeof(RouteSigns).GetField("signsModel", PrivateInstance)?.SetValue(routeSigns, AssetDatabase.LoadAssetAtPath<GameObject>(RoadSignsModelPath));
 
         typeof(RoadGenerator).GetField("fixedRoute", PrivateInstance)?.SetValue(road, centerLine);
         typeof(RoadGenerator).GetField("fixedRouteRoot", PrivateInstance)?.SetValue(road, route);
@@ -1352,7 +1382,9 @@ public static class PlayerSceneSetup
     // hatch up. Their triangles lying on a hatch's outer face are cut out of the body mesh into a
     // piece riding on the hatch. The meshes go to HatchDetailsAssetPath (rebuilt every setup).
     // A model whose details are already children of their hatch has nothing to move.
-    private const string HatchDetailsAssetPath = "Assets/Models/busses/Generated/BusHatchDetails.asset";
+    private static string HatchDetailsAssetPath => CurrentBusModel == "Bus_Big"
+        ? "Assets/Models/busses/Generated/BusHatchDetails.asset"
+        : $"Assets/Models/busses/Generated/{CurrentBusModel}_HatchDetails.asset";
     private static readonly string[] BodyFixedPrefixes =
     {
         "Bus_Body", "Bus_Glass", "Int_", "Engine_", "WheelWells", "Door_", "Seat", "Steering", "Gauge", "BayDoor", EngineHatchName,
@@ -1923,7 +1955,9 @@ public static class PlayerSceneSetup
     // Headlights at the model's lamps (Lights_Head), and the wipers: the model's Wiper_L /
     // Wiper_R arms (origin at the pivot), or the one-piece "Wipers" mesh cut in two, each half
     // pivoting at its outer end. The bus is unrotated here: front -X, width along Z.
-    private const string WipersAssetPath = "Assets/Models/busses/Generated/BusWipers.asset";
+    private static string WipersAssetPath => CurrentBusModel == "Bus_Big"
+        ? "Assets/Models/busses/Generated/BusWipers.asset"
+        : $"Assets/Models/busses/Generated/{CurrentBusModel}_Wipers.asset";
 
     private static void SetupBusWeatherGear(GameObject bus)
     {
@@ -3445,14 +3479,17 @@ public static class PlayerSceneSetup
 
         // Luggage bays (a Blender empty's box spans -1..1 on each axis).
         var bays = new List<Bounds>();
-        foreach (string bayName in LuggageBayNames)
+        var bayMarkers = new List<Transform>();
+        foreach (Transform child in busTransform)
         {
-            Transform marker = busTransform.Find(bayName);
-            if (marker == null)
-            {
-                Debug.LogWarning($"[BusInterior] No '{bayName}' in the model - that luggage bay is left out.");
-                continue;
-            }
+            if (child.name.StartsWith(LuggageBayPrefix))
+                bayMarkers.Add(child);
+        }
+        bayMarkers.Sort((x, y) => string.CompareOrdinal(x.name, y.name));
+        if (bayMarkers.Count == 0)
+            Debug.LogWarning($"[BusInterior] No '{LuggageBayPrefix}*' in the model - the bus has no luggage bays.");
+        foreach (Transform marker in bayMarkers)
+        {
             Bounds bay = new Bounds(marker.TransformPoint(new Vector3(-1f, -1f, -1f)), Vector3.zero);
             for (int corner = 1; corner < 8; corner++)
                 bay.Encapsulate(marker.TransformPoint(new Vector3((corner & 1) != 0 ? 1f : -1f, (corner & 2) != 0 ? 1f : -1f, (corner & 4) != 0 ? 1f : -1f)));
@@ -4242,7 +4279,11 @@ public static class PlayerSceneSetup
     // glTFast's own live inside the .glb import, which re-exporting the model can regenerate
     // or break (pink bus). Each copy is made once from the model's color, metalness and
     // roughness; edits made to it afterwards are kept.
-    private const string BusMaterialFolder = "Assets/Materials/Bus";
+    // Each bus model's materials in their own folder (they share names - Bus_Paint, ... - but
+    // not colors): the scene's Bus_Big in Assets/Materials/Bus, the others in a subfolder.
+    private const string DefaultBusMaterialFolder = "Assets/Materials/Bus";
+    private static string BusMaterialFolder = DefaultBusMaterialFolder;
+    private static string CurrentBusModel = "Bus_Big";
     private const string StopMaterialFolder = "Assets/Materials/Stop";
 
     private static void ApplyBusMaterials(Transform bus) => ApplyModelMaterials(bus, BusMaterialFolder);
@@ -4265,10 +4306,17 @@ public static class PlayerSceneSetup
         Vector3 lossy = holder.transform.lossyScale;
         trigger.size = new Vector3((b.size.x + 0.15f) / lossy.x, (b.size.y + 0.1f) / lossy.y, (b.size.z + 0.15f) / lossy.z);
 
+        // The model's Point_MuavinSeat (5 cm over the cushion, +Z the way it faces), or the
+        // cushion's height in the seat's bounds, facing the road.
         GameObject seatPoint = new GameObject("MuavinSeatPoint");
         seatPoint.transform.SetParent(holder.transform, false);
-        seatPoint.transform.SetPositionAndRotation(new Vector3(b.center.x, b.min.y + b.size.y * 0.35f, b.center.z),
-            Quaternion.LookRotation(-bus.right, bus.up)); // front -X
+        Transform marker = FindDeep(bus, "Point_MuavinSeat");
+        if (marker != null)
+            seatPoint.transform.SetPositionAndRotation(marker.position - bus.up * 0.05f,
+                Quaternion.LookRotation(Vector3.ProjectOnPlane(marker.forward, bus.up), bus.up));
+        else
+            seatPoint.transform.SetPositionAndRotation(new Vector3(b.center.x, b.min.y + b.size.y * 0.35f, b.center.z),
+                Quaternion.LookRotation(-bus.right, bus.up)); // front -X
         GameObject standPoint = new GameObject("MuavinStandPoint");
         standPoint.transform.SetParent(holder.transform, false);
         float aisleward = Mathf.Sign(hull.center.z - b.center.z);
@@ -4378,8 +4426,9 @@ public static class PlayerSceneSetup
         material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
     }
 
-    private static Material GetOrCreateLitMaterial(string name, Color color, string folder = BusMaterialFolder)
+    private static Material GetOrCreateLitMaterial(string name, Color color, string folder = null)
     {
+        folder ??= BusMaterialFolder;
         string path = $"{folder}/{name}.mat";
         Material material = AssetDatabase.LoadAssetAtPath<Material>(path);
         if (material != null)
@@ -4475,9 +4524,90 @@ public static class PlayerSceneSetup
             AddWorldBox(instance.transform, $"{partName}_Collider", b.min, b.max);
         }
 
+        if (name == "RestStop")
+            AddSeatMarkers(instance.transform);
+
         GameObject prefab = PrefabUtility.SaveAsPrefabAsset(instance, prefabPath);
         Object.DestroyImmediate(instance);
         return prefab;
+    }
+
+    // Where people can sit at the rest stop, read off the model's pieces (no colliders there):
+    // the tea garden's tables (flat tops ~0.9 m square) with stools around them, and the
+    // benches (long flat seats with a backrest behind). Each seat gets a Point_Seat_* on its
+    // top facing the way a sitter looks (at the table; away from the backrest), each table a
+    // Point_Table_* on its top - RestStopCrowd seats people there.
+    private static void AddSeatMarkers(Transform stop)
+    {
+        var tables = new List<Bounds>();
+        var stools = new List<Bounds>();
+        var benchSeats = new List<Bounds>();
+        var backrests = new List<Bounds>();
+        foreach (string partName in new[] { "TeaGarden", "Benches" })
+        {
+            Transform part = stop.Find(partName);
+            if (part == null)
+                continue;
+            foreach (Bounds b in MeshPieces(part))
+            {
+                Vector3 size = b.size;
+                if (size.y < 0.08f && size.x > 0.6f && size.x < 1.4f && size.z > 0.6f && size.z < 1.4f && b.max.y > 0.8f && b.max.y < 1.1f)
+                    tables.Add(b);
+                else if (size.x < 0.5f && size.z < 0.5f && size.y > 0.25f && b.max.y > 0.5f && b.max.y < 0.75f)
+                    stools.Add(b);
+                else if (size.y < 0.1f && Mathf.Max(size.x, size.z) > 1.2f && b.max.y > 0.55f && b.max.y < 0.8f)
+                    benchSeats.Add(b);
+                else if (size.y > 0.2f && size.y < 0.5f && Mathf.Min(size.x, size.z) < 0.12f && Mathf.Max(size.x, size.z) > 1.2f)
+                    backrests.Add(b);
+            }
+        }
+
+        void Marker(string markerName, Vector3 at, Vector3 facing)
+        {
+            GameObject marker = new GameObject(markerName);
+            marker.transform.SetParent(stop, false);
+            facing.y = 0f;
+            marker.transform.SetPositionAndRotation(at, Quaternion.LookRotation(facing.sqrMagnitude > 0.001f ? facing.normalized : Vector3.forward, Vector3.up));
+        }
+
+        int seat = 0;
+        for (int t = 0; t < tables.Count; t++)
+            Marker($"Point_Table_{t + 1}", new Vector3(tables[t].center.x, tables[t].max.y, tables[t].center.z), Vector3.forward);
+        foreach (Bounds stool in stools)
+        {
+            // Facing the nearest table.
+            Vector3 best = Vector3.zero;
+            float bestDistance = float.MaxValue;
+            foreach (Bounds table in tables)
+            {
+                float d = Vector3.Distance(new Vector3(stool.center.x, 0f, stool.center.z), new Vector3(table.center.x, 0f, table.center.z));
+                if (d < bestDistance)
+                {
+                    bestDistance = d;
+                    best = table.center;
+                }
+            }
+            if (bestDistance > 1.5f)
+                continue;
+            Marker($"Point_Seat_{++seat}", new Vector3(stool.center.x, stool.max.y, stool.center.z), best - stool.center);
+        }
+        foreach (Bounds bench in benchSeats)
+        {
+            // Two places along it, facing away from its backrest.
+            Vector3 away = Vector3.back;
+            foreach (Bounds back in backrests)
+            {
+                Vector3 off = bench.center - back.center;
+                off.y = 0f;
+                if (off.magnitude < 0.6f)
+                    away = off;
+            }
+            Vector3 along = bench.size.x > bench.size.z ? Vector3.right : Vector3.forward;
+            float half = Mathf.Max(bench.size.x, bench.size.z) * 0.25f;
+            foreach (float side in new[] { -1f, 1f })
+                Marker($"Point_Seat_{++seat}", new Vector3(bench.center.x, bench.max.y, bench.center.z) + along * (half * side), away);
+        }
+        Debug.Log($"[RestStop] {tables.Count} tables, {seat} seats marked ({stools.Count} stools, {benchSeats.Count} benches).");
     }
 
     // The roadside props (Assets/Models/environment/RoadsideProps.glb) as a prefab with
@@ -4607,7 +4737,66 @@ public static class PlayerSceneSetup
         return spawnPoints;
     }
 
-    private static void SetupNetworkManager(GameObject playerPrefab, Transform[] spawnPoints)
+    // Every bus of the catalog (BusCatalog), built from its model the same way as the scene's
+    // ("Bus", Bus_Big - which stays in the scene) and saved as a network prefab: TripManager
+    // swaps the bus in service for one of these (index = catalog index; null without a model).
+    // Each gets the route the scene's bus carries (RoadGenerator) and its own materials.
+    private const string BusPrefabFolder = "Assets/Prefabs/Buses";
+
+    private static GameObject[] BuildBusPrefabs()
+    {
+        var prefabs = new GameObject[BusCatalog.All.Length];
+        GameObject sceneBus = GameObject.Find("Bus");
+        if (sceneBus == null)
+            return prefabs;
+        if (!AssetDatabase.IsValidFolder(BusPrefabFolder))
+            AssetDatabase.CreateFolder("Assets/Prefabs", "Buses");
+        RoadGenerator sceneRoad = sceneBus.GetComponent<RoadGenerator>();
+        sceneBus.name = "Bus__scene"; // out of SetupBusModel's way (it replaces "Bus")
+        try
+        {
+            for (int i = 0; i < BusCatalog.All.Length; i++)
+            {
+                string model = BusCatalog.All[i].model;
+                string path = $"Assets/Models/busses/{model}.glb";
+                if (AssetDatabase.LoadAssetAtPath<GameObject>(path) == null)
+                {
+                    Debug.Log($"[Buses] {model}: no model yet - it borrows the scene's bus body.");
+                    continue;
+                }
+                // Generated meshes (hatch details, wipers) per model - the scene's Bus_Big keeps its own.
+                CurrentBusModel = model == "Bus_Big" ? "Bus_BigPrefab" : model;
+                BusMaterialFolder = model == "Bus_Big" ? DefaultBusMaterialFolder : $"{DefaultBusMaterialFolder}/{model}";
+                if (!AssetDatabase.IsValidFolder(BusMaterialFolder))
+                    AssetDatabase.CreateFolder(DefaultBusMaterialFolder, model);
+
+                SetupBusModel(path);
+                GameObject variant = GameObject.Find("Bus");
+                if (variant == null)
+                    continue;
+                RoadGenerator road = variant.GetComponent<RoadGenerator>();
+                if (sceneRoad != null && road != null)
+                    EditorUtility.CopySerialized(sceneRoad, road); // the route (its model is found by name at run time)
+                SetupBusFinish(variant);
+                variant.name = model;
+                prefabs[i] = PrefabUtility.SaveAsPrefabAsset(variant, $"{BusPrefabFolder}/{model}.prefab");
+                Object.DestroyImmediate(variant);
+                Debug.Log($"[Buses] {model}: prefab built.");
+            }
+        }
+        finally
+        {
+            CurrentBusModel = "Bus_Big";
+            BusMaterialFolder = DefaultBusMaterialFolder;
+            sceneBus.name = "Bus";
+        }
+        AssetDatabase.SaveAssets();
+        return prefabs;
+    }
+
+    private const string BusNetworkPrefabsPath = "Assets/Prefabs/Buses/BusNetworkPrefabs.asset";
+
+    private static void SetupNetworkManager(GameObject playerPrefab, Transform[] spawnPoints, GameObject[] busPrefabs = null)
     {
         DestroyIfExists("NetworkManager");
 
@@ -4622,6 +4811,19 @@ public static class PlayerSceneSetup
             ConnectionApproval = true,
             NetworkTransport = transport,
         };
+        // The buses TripManager spawns.
+        if (busPrefabs != null)
+        {
+            AssetDatabase.DeleteAsset(BusNetworkPrefabsPath);
+            NetworkPrefabsList list = ScriptableObject.CreateInstance<NetworkPrefabsList>();
+            foreach (GameObject prefab in busPrefabs)
+            {
+                if (prefab != null)
+                    list.Add(new NetworkPrefab { Prefab = prefab });
+            }
+            AssetDatabase.CreateAsset(list, BusNetworkPrefabsPath);
+            networkManager.NetworkConfig.Prefabs.NetworkPrefabsLists.Add(list);
+        }
 
         NetworkGameManager gameManager = nmObj.AddComponent<NetworkGameManager>();
         typeof(NetworkGameManager).GetField("spawnPoints", PrivateInstance)?.SetValue(gameManager, spawnPoints);
@@ -4655,7 +4857,7 @@ public static class PlayerSceneSetup
 
         // ESC: the settings.
         GameObject settingsRoot = CreateMenuBackdrop(canvasObj.transform, "SettingsBackdrop");
-        Transform settings = CreateMenuCard(settingsRoot.transform, "SettingsCard", new Vector2(560f, 820f));
+        Transform settings = CreateMenuCard(settingsRoot.transform, "SettingsCard", new Vector2(560f, 880f));
         CreateLabel(settings, "Ayarlar", 30, FontStyle.Bold);
         Text sensitivityLabel = CreateLabel(settings, "Fare hassasiyeti", 16, FontStyle.Normal);
         Slider sensitivitySlider = CreateSlider(settings, "SensitivitySlider", 0.5f, 10f, 3f);
@@ -4663,12 +4865,13 @@ public static class PlayerSceneSetup
         Slider volumeSlider = CreateSlider(settings, "VolumeSlider", 0f, 1f, 1f);
         Text musicLabel = CreateLabel(settings, "Müzik ve radyo", 16, FontStyle.Normal);
         Slider musicSlider = CreateSlider(settings, "MusicSlider", 0f, 1f, 0.6f);
-        Text effectsLabel = CreateLabel(settings, "Arayüz efektleri", 16, FontStyle.Normal);
+        Text effectsLabel = CreateLabel(settings, "Efekt sesleri", 16, FontStyle.Normal);
         Slider effectsSlider = CreateSlider(settings, "EffectsSlider", 0f, 1f, 0.8f);
         Text fovLabel = CreateLabel(settings, "Görüş açısı (FPS)", 16, FontStyle.Normal);
         Slider fovSlider = CreateSlider(settings, "FovSlider", 50f, 100f, 60f);
         Text distanceLabel = CreateLabel(settings, "Kamera uzaklığı (TPS)", 16, FontStyle.Normal);
         Slider distanceSlider = CreateSlider(settings, "DistanceSlider", 0.6f, 2f, 1f);
+        Button headBobButton = CreateButton(settings, "Kafa sallanması: Açık");
         CreateMenuSpacer(settings, 10f);
         Button resumeButton = CreateButton(settings, "Devam");
         Button controlsButton = CreateButton(settings, "Kontroller");
@@ -4677,7 +4880,7 @@ public static class PlayerSceneSetup
 
         // P: the developer tools.
         GameObject devRoot = CreateMenuBackdrop(canvasObj.transform, "DevBackdrop");
-        Transform right = CreateMenuCard(devRoot.transform, "DevCard", new Vector2(640f, 920f));
+        Transform right = CreateMenuCard(devRoot.transform, "DevCard", new Vector2(640f, 1010f));
         CreateLabel(right, "Geliştirici araçları", 28, FontStyle.Bold);
         Text fpsText = CreateLabel(right, "FPS: --", 16, FontStyle.Normal);
         Text positionText = CreateLabel(right, "Konum: -", 16, FontStyle.Normal);
@@ -4690,7 +4893,9 @@ public static class PlayerSceneSetup
         CreateLabel(right, "Kariyer", 18, FontStyle.Bold);
         Text careerText = CreateLabel(right, "Seviye - Kasa -", 16, FontStyle.Normal);
         Button[] moneyButtons = CreateButtonRow(right, "MoneyRow", "+1.000 TL", "+10.000 TL", "-1.000 TL");
-        Button[] levelButtons = CreateButtonRow(right, "LevelRow", "Seviye +1", "Seviye -1", "Kariyeri sıfırla");
+        Button[] levelButtons = CreateButtonRow(right, "LevelRow", "Seviye +1", "Seviye -1", "Oyunu sıfırla");
+        Text busText = CreateLabel(right, "Otobüs: -", 16, FontStyle.Normal);
+        Button[] busButtons = CreateButtonRow(right, "BusRow", "Önceki otobüs", "Sonraki otobüs");
         CreateLabel(right, "Otobüs ve yol", 18, FontStyle.Bold);
         var commandButtons = new List<Button>(); // in DevCommands.Command order
         commandButtons.AddRange(CreateButtonRow(right, "EngineRow", "Motoru onar", "Motoru boz"));
@@ -4721,6 +4926,7 @@ public static class PlayerSceneSetup
         Set("distanceValueText", distanceLabel);
         Set("resumeButton", resumeButton);
         Set("controlsButton", controlsButton);
+        Set("headBobButton", headBobButton);
         Set("mainMenuButton", mainMenuButton);
         Set("quitButton", quitButton);
         Set("devRoot", devRoot);
@@ -4735,6 +4941,8 @@ public static class PlayerSceneSetup
         Set("careerText", careerText);
         Set("moneyButtons", moneyButtons);
         Set("levelButtons", levelButtons);
+        Set("busText", busText);
+        Set("busButtons", busButtons);
         Set("commandButtons", commandButtons.ToArray());
     }
 

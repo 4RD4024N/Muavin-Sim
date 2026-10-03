@@ -120,8 +120,8 @@ public class Vehicle : Interactable
     private BusFuel fuel;
     public VehicleWheel[] AllWheels => allWheels;
     private bool EngineDead => (engine != null && engine.Stalled) || (fuel != null && fuel.Empty);
-    private float TopSpeed => Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : maxSpeed,
-                                        engine != null ? engine.TopSpeedCap : maxSpeed);
+    private float TopSpeed => Mathf.Min(Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : maxSpeed,
+                                        engine != null ? engine.TopSpeedCap : maxSpeed), Spec.topKmh / 3.6f);
 
     private readonly NetworkVariable<ulong> driverClientId = new NetworkVariable<ulong>(
         UnoccupiedSentinel,
@@ -180,6 +180,40 @@ public class Vehicle : Interactable
     private readonly NetworkVariable<float> netPowerScale = new NetworkVariable<float>(
         1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     public float PowerScale => netPowerScale.Value;
+
+    // The bus in service (a BusCatalog index): the host's pick (Fleet.Active), on every peer -
+    // its power, top speed, seats, tank, comfort, reliability and luggage room are the game's.
+    private readonly NetworkVariable<byte> netBusModel = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    public int BusModel => netBusModel.Value;
+    // The model this bus body is built from (Assets/Models/busses/<bodyModel>.glb): a catalog
+    // bus with another model borrows this body in its own paint (BusLook) until TripManager
+    // swaps in its own (the bus prefabs).
+    [SerializeField] private string bodyModel = "Bus_Big";
+    public string BodyModel => bodyModel;
+
+    // Server: nobody at the wheel any more (before the bus is swapped for another).
+    public void ServerForceExit()
+    {
+        if (!IsServer || driverClientId.Value == UnoccupiedSentinel)
+            return;
+        driverClientId.Value = UnoccupiedSentinel;
+        NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+    }
+    public BusCatalog.Spec Spec => BusCatalog.Get(netBusModel.Value);
+    public static event System.Action<Vehicle> SpecChanged;
+
+    public void ServerSetBusModel(int index)
+    {
+        if (IsServer)
+            netBusModel.Value = (byte)Mathf.Clamp(index, 0, BusCatalog.All.Length - 1);
+    }
+
+    private void HandleBusModelChanged(byte previous, byte current)
+    {
+        BusLook.Apply(this, BusCatalog.Get(current));
+        SpecChanged?.Invoke(this);
+    }
 
     public void ServerDevScalePower(float factor)
     {
@@ -301,6 +335,7 @@ public class Vehicle : Interactable
 
     private void Awake()
     {
+        BusExhaust.AddExtras(gameObject); // also on a bus spawned after the scene loaded
         body = GetComponent<Rigidbody>();
         interior = GetComponent<BusInterior>();
         emptyMass = body.mass;
@@ -341,6 +376,10 @@ public class Vehicle : Interactable
     {
         doorsOpen.OnValueChanged += HandleDoorsChanged;
         HandleDoorsChanged(doorsOpen.Value, doorsOpen.Value);
+        netBusModel.OnValueChanged += HandleBusModelChanged;
+        if (IsServer)
+            netBusModel.Value = (byte)Fleet.Active; // the host's bus
+        HandleBusModelChanged(netBusModel.Value, netBusModel.Value);
         driverClientId.OnValueChanged += HandleDriverChanged;
         ApplyDriverState(driverClientId.Value);
     }
@@ -349,6 +388,7 @@ public class Vehicle : Interactable
     {
         doorsOpen.OnValueChanged -= HandleDoorsChanged;
         driverClientId.OnValueChanged -= HandleDriverChanged;
+        netBusModel.OnValueChanged -= HandleBusModelChanged;
         DisableLocalDrivingInput();
     }
 
@@ -836,7 +876,7 @@ public class Vehicle : Interactable
 
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
             forwardSpeed, DriveWheelRadius, dt);
-        drive *= netPowerScale.Value;
+        drive *= netPowerScale.Value * Spec.PowerFactor;
 
         // Retarder: holds the bus back through the driveline while off the throttle.
         // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).

@@ -33,11 +33,32 @@ public static class CareerProgress
     // What a finished trip is worth: a base for completing it plus a share of what it made.
     public static int XpForTrip(int tripTotal) => 150 + Mathf.Max(0, tripTotal) / 5;
 
+    public const int StartingMoney = 5000;
+
+    // Money out of the till (a bus bought; negative: money in, a bus sold).
+    public static void Spend(int amount)
+    {
+        PlayerPrefs.SetInt(MoneyKey, Money - amount);
+        SaveVault.Commit();
+        Changed?.Invoke();
+    }
+
+    // A new career: level 1, no skills, the starting cash and the old midibus.
+    public static void NewCareer()
+    {
+        DevReset();
+        PlayerPrefs.SetInt(MoneyKey, StartingMoney);
+        Fleet.Reset();
+        FirstTripGuide.Reset();
+        SaveVault.Commit();
+        Changed?.Invoke();
+    }
+
     // Dev tools (P): money added (or taken), a level up or down, or a fresh career.
     public static void DevAddMoney(int amount)
     {
         PlayerPrefs.SetInt(MoneyKey, Money + amount);
-        PlayerPrefs.Save();
+        SaveVault.Commit();
         Changed?.Invoke();
     }
 
@@ -49,7 +70,7 @@ public static class CareerProgress
         if (target < Level)
             Skills.Save(new string[0]);
         PlayerPrefs.SetInt(XpKey, XpForLevel(target));
-        PlayerPrefs.Save();
+        SaveVault.Commit();
         Changed?.Invoke();
     }
 
@@ -59,7 +80,7 @@ public static class CareerProgress
         PlayerPrefs.DeleteKey(XpKey);
         PlayerPrefs.DeleteKey(TripsKey);
         Skills.Save(new string[0]); // a fresh career has no skills
-        PlayerPrefs.Save();
+        SaveVault.Commit();
         Changed?.Invoke();
     }
 
@@ -70,7 +91,7 @@ public static class CareerProgress
         PlayerPrefs.SetInt(MoneyKey, Money + report.total);
         PlayerPrefs.SetInt(XpKey, Xp + report.xp);
         PlayerPrefs.SetInt(TripsKey, TripsCompleted + 1);
-        PlayerPrefs.Save();
+        SaveVault.Commit();
         Changed?.Invoke();
         return Level - before;
     }
@@ -119,7 +140,7 @@ public static class Skills
     {
         unlocked = new HashSet<string>(ids);
         PlayerPrefs.SetString(UnlockedPrefKey, string.Join(",", unlocked));
-        PlayerPrefs.Save();
+        SaveVault.Commit();
     }
 
     public static void Reload()

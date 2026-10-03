@@ -52,9 +52,12 @@ public class BusFuel : NetworkBehaviour
     private bool delivery;         // server: this fill is the roadside van, not a pump
     private TireSystem tires;
 
-    public float Capacity => capacityLiters;
+    public float Capacity => TankLiters;
+    // The tank of the bus in service (BusCatalog), or this one's own.
+    private Vehicle owner;
+    private float TankLiters => (owner != null || TryGetComponent(out owner)) ? owner.Spec.tankLiters : capacityLiters;
     public float Liters => Mathf.Max(0f, liters.Value);
-    public float Share => liters.Value < 0f ? startShare : Liters / capacityLiters;
+    public float Share => liters.Value < 0f ? startShare : Liters / TankLiters;
     public bool Empty => liters.Value >= 0f && liters.Value <= 0.01f;
     public bool Filling => fillingUntil.Value > Now || pumping.Value;
     public NozzleState Nozzle => (NozzleState)nozzle.Value;
@@ -65,7 +68,7 @@ public class BusFuel : NetworkBehaviour
     public bool HeldByLocalPlayer => Nozzle == NozzleState.InHand && NetworkManager != null && nozzleHolder.Value == NetworkManager.LocalClientId;
     public float FillSecondsLeft => Mathf.Max(0f, (float)(fillingUntil.Value - Now));
     public float PricePerLiter => pricePerLiter;
-    public float LitersToFill => capacityLiters - Liters;
+    public float LitersToFill => Mathf.Max(0f, TankLiters - Liters);
     public bool DeliveryComing => Filling && deliveryFlag.Value;
     // Live consumption, L/100 km (the driver's machine only; -1 elsewhere or standing).
     public float LitersPer100 => IsOwner && Mathf.Abs(vehicle.ForwardSpeed) > 2f ? smoothedPer100 : -1f;
@@ -102,7 +105,7 @@ public class BusFuel : NetworkBehaviour
     public override void OnNetworkSpawn()
     {
         if (IsOwner && liters.Value < 0f)
-            liters.Value = capacityLiters * startShare;
+            liters.Value = TankLiters * startShare;
         exact = Mathf.Max(0f, liters.Value);
     }
 
@@ -140,7 +143,7 @@ public class BusFuel : NetworkBehaviour
 
         if (Mathf.Abs(liters.Value - exact) > 0.05f || (exact <= 0.01f && liters.Value > 0.01f))
             liters.Value = exact;
-        if (!warnedLow && exact < capacityLiters * 0.15f)
+        if (!warnedLow && exact < TankLiters * 0.15f)
         {
             warnedLow = true;
             TripHud.Toast("Yakıt azaldı! Otogarda ya da mola tesisinde pompadan yakıt al (E).");
@@ -253,14 +256,14 @@ public class BusFuel : NetworkBehaviour
         }
         if (!pumping.Value)
             return;
-        float room = capacityLiters - pumpedFrom - pumped;
+        float room = TankLiters - pumpedFrom - pumped;
         pumped += Mathf.Min(room, pumpLitersPerSecond * Time.fixedDeltaTime);
         pushTimer -= Time.fixedDeltaTime;
-        bool full = capacityLiters - pumpedFrom - pumped < 0.05f;
+        bool full = TankLiters - pumpedFrom - pumped < 0.05f;
         if (pushTimer <= 0f || full)
         {
             pushTimer = 0.25f;
-            SetOwnerRpc(Mathf.Min(capacityLiters, pumpedFrom + pumped));
+            SetOwnerRpc(Mathf.Min(TankLiters, pumpedFrom + pumped));
         }
         if (full)
         {
@@ -285,7 +288,7 @@ public class BusFuel : NetworkBehaviour
     {
         fillingUntil.Value = 0;
         deliveryFlag.Value = false;
-        SetOwnerRpc(Mathf.Clamp(value, 0f, capacityLiters));
+        SetOwnerRpc(Mathf.Clamp(value, 0f, TankLiters));
     }
 
     private void UpdateFilling()
@@ -299,7 +302,7 @@ public class BusFuel : NetworkBehaviour
             deliveryFlag.Value = false;
             int fee = deliveryFee + Mathf.RoundToInt(deliveryLiters * pricePerLiter * deliveryPriceFactor);
             TripManager.Instance?.ServerAddFuelCost(fee);
-            SetOwnerRpc(Mathf.Min(capacityLiters, Liters + deliveryLiters));
+            SetOwnerRpc(Mathf.Min(TankLiters, Liters + deliveryLiters));
             ToastClientRpc($"Yakıt yardımı geldi: {deliveryLiters:0} L - {fee} TL. En yakın pompada depoyu doldur.");
             return;
         }
@@ -311,7 +314,7 @@ public class BusFuel : NetworkBehaviour
     {
         exact = value;
         liters.Value = value;
-        warnedLow = value < capacityLiters * 0.15f;
+        warnedLow = value < TankLiters * 0.15f;
     }
 
     [Rpc(SendTo.ClientsAndHost)]

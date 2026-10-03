@@ -30,6 +30,8 @@ public class MainMenu : MonoBehaviour
         "Molada yolcu sayımı yapmadan yola çıkarsan birini geride bırakabilirsin.",
         "Yakıt otogarda ve mola tesisinde, otobüsün arkasındaki pompadan alınır.",
         "ESC ayarlar, H kontroller, T yetenek ağacı.",
+        "Otogardaki OTOBÜS GALERİSİ'nden daha büyük ve güçlü otobüsler alabilirsin - büyük otobüs, uzun hatta daha çok bilet.",
+        "Küçük otobüsün tek bagaj bölmesi var: bavulları öndeki bölmeye yerleştir.",
     };
 
     private Canvas canvas;
@@ -117,7 +119,7 @@ public class MainMenu : MonoBehaviour
         {
             continueButton.gameObject.SetActive(PlayerProfile.Exists);
             profileLine.text = PlayerProfile.Exists
-                ? $"Muavin <b>{PlayerProfile.Name}</b>  ·  {PlayerProfile.Company}  ·  Seviye {CareerProgress.Level}  ·  Kasa {CareerProgress.Money} TL"
+                ? $"Muavin <b>{PlayerProfile.Name}</b>  ·  {PlayerProfile.Company}  ·  Seviye {CareerProgress.Level}  ·  Kasa {CareerProgress.Money} TL  ·  {BusCatalog.Get(Fleet.Active).name}"
                 : "Yeni bir kariyere başla";
         }
     }
@@ -272,8 +274,7 @@ public class MainMenu : MonoBehaviour
         float py = -440f;
         Button start = MenuButton(card.transform, "Kariyere başla", ref py, () =>
         {
-            if (PlayerProfile.Exists)
-                CareerProgress.DevReset(); // a new career: money, level and skills from scratch
+            CareerProgress.NewCareer(); // money, level, skills and buses from scratch
             PlayerProfile.Save(nameField.text, companyField.text);
             StartGame();
         }, centered: true);

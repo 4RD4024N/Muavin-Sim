@@ -64,13 +64,13 @@ public class PlayerController : NetworkBehaviour
     public static float FieldOfView
     {
         get => PlayerPrefs.GetFloat("Settings.FieldOfView", 60f);
-        set { PlayerPrefs.SetFloat("Settings.FieldOfView", Mathf.Clamp(value, 50f, 100f)); PlayerPrefs.Save(); }
+        set { PlayerPrefs.SetFloat("Settings.FieldOfView", Mathf.Clamp(value, 50f, 100f)); SaveVault.Commit(soon: true); }
     }
 
     public static float CameraDistance
     {
         get => PlayerPrefs.GetFloat("Settings.CameraDistance", 1f);
-        set { PlayerPrefs.SetFloat("Settings.CameraDistance", Mathf.Clamp(value, 0.6f, 2f)); PlayerPrefs.Save(); }
+        set { PlayerPrefs.SetFloat("Settings.CameraDistance", Mathf.Clamp(value, 0.6f, 2f)); SaveVault.Commit(soon: true); }
     }
 
     // Re-applies the camera for the current mode (after a view setting changed).
@@ -163,6 +163,16 @@ public class PlayerController : NetworkBehaviour
     private Ragdoll ragdoll;
     private float knockedDownUntil;
     public bool KnockedDown => ragdoll != null && ragdoll.Active;
+
+    // Walking in first person: the camera bobs a little with each step (Settings: off).
+    public static bool HeadBob
+    {
+        get => PlayerPrefs.GetInt("Settings.HeadBob", 1) == 1;
+        set { PlayerPrefs.SetInt("Settings.HeadBob", value ? 1 : 0); SaveVault.Commit(soon: true); }
+    }
+    private Footsteps footsteps;
+    private float bobPhase;
+    private float bobWeight;
     private BaggagePickup heldBaggage;
     private int baggageRotationSteps;
     private BaggageCompartment aimedCompartment;
@@ -236,11 +246,14 @@ public class PlayerController : NetworkBehaviour
             humanAnimator = visualBody.GetComponentInChildren<HumanAnimator>(true);
             limbAnimator = visualBody.GetComponentInChildren<HumanoidLimbAnimator>(true);
             if (humanAnimator != null)
-                ragdoll = humanAnimator.GetComponent<Ragdoll>() ?? humanAnimator.gameObject.AddComponent<Ragdoll>();
+                if (!humanAnimator.TryGetComponent(out ragdoll))
+                    ragdoll = humanAnimator.gameObject.AddComponent<Ragdoll>();
         }
 
         if (throwChargeBarRect != null)
             chargeBarRestPosition = throwChargeBarRect.anchoredPosition;
+        if (!TryGetComponent(out footsteps))
+            footsteps = gameObject.AddComponent<Footsteps>();
 
         yaw = transform.eulerAngles.y;
     }
@@ -272,6 +285,9 @@ public class PlayerController : NetworkBehaviour
             cameraRigRoot.SetActive(true);
 
         ApplyCameraMode();
+        if (!TryGetComponent(out AimHud aimHud))
+            aimHud = gameObject.AddComponent<AimHud>();
+        aimHud.Init(this, interactionPromptRoot, interactionPromptText);
 
         inputActions.Player.Enable();
         inputActions.Player.Move.performed += OnMove;
@@ -333,6 +349,24 @@ public class PlayerController : NetworkBehaviour
 
     // From the server: to 'position' (a new trip back at the start terminal). Whoever rides in
     // the bus (parented to it) or drives it goes along with the bus instead.
+    // From the server: off the bus (it's about to be swapped for another), up from the
+    // conductor's seat if sitting, and onto the curb at 'position'. The wheel is let go of by
+    // the server first (Vehicle.ServerForceExit).
+    [Rpc(SendTo.Owner)]
+    public void LeaveBusOwnerRpc(Vector3 position)
+    {
+        if (seatedOn != null)
+            StandUp();
+        if (drivingVehicle != null)
+            return; // the exit is on its way; asked again in a moment
+        LeaveBusInterior();
+        transform.SetParent(null, true);
+        controller.enabled = false;
+        transform.position = position;
+        verticalVelocity = Vector3.zero;
+        controller.enabled = true;
+    }
+
     [Rpc(SendTo.Owner)]
     public void TeleportOwnerRpc(Vector3 position)
     {
@@ -348,6 +382,8 @@ public class PlayerController : NetworkBehaviour
     private void HandleCrouchChanged(bool previous, bool current)
     {
         isCrouching = current;
+        if (footsteps != null)
+            footsteps.Quiet = current;
 
         float targetHeight = isCrouching ? crouchHeight : standingHeight;
         controller.height = targetHeight;
@@ -650,9 +686,28 @@ public class PlayerController : NetworkBehaviour
             }
         }
         UpdateFigurePose();
-        if (IsOwner && drivingVehicle != null && cockpitView && cameraRigRoot != null)
-            cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition,
-                drivingVehicle.FrontRotation * Quaternion.Euler(cockpitPitch, cockpitYaw, 0f));
+        if (IsOwner && drivingVehicle != null)
+            UpdateDriveCameraFeel();
+    }
+
+    // At the wheel: the view widens a little with speed (more in the chase view), and in the
+    // cockpit the road comes up through the seat - a faint shake growing with speed.
+    private void UpdateDriveCameraFeel()
+    {
+        float kmh = Mathf.Abs(drivingVehicle.ForwardSpeed) * 3.6f;
+        if (cameraTransform != null && cameraTransform.TryGetComponent(out Camera view))
+        {
+            float target = FieldOfView + Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(40f, 110f, kmh)) * (cockpitView ? 4f : 7f);
+            view.fieldOfView = Mathf.Lerp(view.fieldOfView, target, 1f - Mathf.Exp(-3f * Time.deltaTime));
+        }
+        if (!cockpitView || cameraRigRoot == null)
+            return;
+        float rumble = Mathf.InverseLerp(5f, 100f, kmh);
+        float t = Time.time * 11f;
+        Vector3 shake = new Vector3(Mathf.PerlinNoise(t, 0.3f) - 0.5f, Mathf.PerlinNoise(0.7f, t) - 0.5f, 0f) * (0.007f * rumble);
+        float roll = (Mathf.PerlinNoise(t * 0.5f, 5.1f) - 0.5f) * 0.25f * rumble;
+        Quaternion look = drivingVehicle.FrontRotation * Quaternion.Euler(cockpitPitch, cockpitYaw, roll);
+        cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition + look * shake, look);
     }
 
     // The driving camera: the cockpit (at the driver's eyes, own body hidden) or the chase
@@ -1447,10 +1502,28 @@ public class PlayerController : NetworkBehaviour
         if (controller.enabled)
             controller.Move(verticalVelocity * Time.deltaTime);
         UpdateDrinkSpill(Time.deltaTime, jumped);
+        UpdateHeadBob(firstPerson, isGrounded && controller.enabled && moveDirection.sqrMagnitude > 0.0001f, currentSpeed);
 
         UpdateInteractionTarget();
         UpdateThrowCharge(Time.deltaTime);
         UpdateBaggagePlacementPreview();
+    }
+
+    // A dip at each step (the footsteps' stride) and a slight sway from foot to foot, eased in
+    // and out as walking starts and stops; gentler crouched or holding a drink.
+    private void UpdateHeadBob(bool firstPerson, bool walking, float speed)
+    {
+        if (!firstPerson || cameraTransform == null)
+            return;
+        bool on = walking && HeadBob;
+        bobWeight = Mathf.MoveTowards(bobWeight, on ? 1f : 0f, Time.deltaTime * (on ? 3f : 5f));
+        if (on)
+            bobPhase += Time.deltaTime * speed * Mathf.PI / 0.75f;
+        else if (bobWeight <= 0f)
+            bobPhase = 0f;
+        float scale = bobWeight * (isCrouching ? 0.5f : 1f) * (HeldDrink != DrinkType.None ? 0.6f : 1f) * Mathf.Clamp(speed / 4f, 0.6f, 1.3f);
+        Vector3 offset = new Vector3(Mathf.Sin(bobPhase) * 0.018f, (Mathf.Cos(2f * bobPhase) - 1f) * 0.5f * 0.035f, 0f) * scale;
+        cameraTransform.localPosition = fpsCameraLocalPosition + offset;
     }
 
     // While holding a piece of baggage, aim resolves against BaggageCompartment colliders
@@ -1583,17 +1656,28 @@ public class PlayerController : NetworkBehaviour
         // request, what's in hand, inside/outside the bus).
         if (interactionPromptText == null)
             return;
+        string prompt = null;
         if (currentInteractable != null)
-            interactionPromptText.text = PromptFor(currentInteractable);
+            prompt = PromptFor(currentInteractable);
         else if (aimedStowedBag != null && aimedStowedBag.Bag != null)
-            interactionPromptText.text = $"R - Bagajı çıkar ({BagLabel(aimedStowedBag.Bag)})";
+            prompt = $"R - Bagajı çıkar ({BagLabel(aimedStowedBag.Bag)})";
         else if (bayClosedHint && heldBaggage != null && !stowing)
-            interactionPromptText.text = "Bagaj kapağı kapalı - yanına gidip E ile aç";
+            prompt = "Bagaj kapağı kapalı - yanına gidip E ile aç";
         else if (stowing)
-            interactionPromptText.text = aimedPlacementValid
+            prompt = aimedPlacementValid
                 ? "Sol tık - Bölmeye yerleştir   PgUp/PgDn - döndür"
-                : "Buraya sığmıyor - başka yere bak ya da döndür (PgUp/PgDn)";
+                : aimedCompartment != null && !aimedCompartment.InService
+                    ? "Bu otobüste bu bagaj bölmesi kullanılmıyor - öndeki bölmelere koy"
+                    : "Buraya sığmıyor - başka yere bak ya da döndür (PgUp/PgDn)";
+        if (prompt != null)
+            interactionPromptText.text = AimHud.Style(prompt);
     }
+
+    // For the crosshair (AimHud): something under it to use, and whether it's wanted at all
+    // - walking about with a free camera, no menu up.
+    public bool AimingAtSomething => currentInteractable != null || aimedStowedBag != null || (heldBaggage != null && aimedCompartment != null);
+    public bool CrosshairWanted => IsOwner && drivingVehicle == null && seatedOn == null && !KnockedDown && !uiFocusLocked
+        && !SettingsMenu.AnyOpen && !MainMenu.Visible && (cameraMode != CameraMode.LockedTps || currentInterior != null);
 
     // "Kod 123 - Ayşe Yılmaz": which passenger a bag belongs to.
     private static string BagLabel(BaggagePickup bag)

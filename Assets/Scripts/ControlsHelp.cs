@@ -15,7 +15,9 @@ public class ControlsHelp : MonoBehaviour
         "E - etkileşim: bilet kontrolü, ikram al / ver, bagaj al, direksiyona geç\n" +
         "Sol tık - bagajı bagaj bölmesine yerleştir   PgUp / PgDn - bagajı döndür\n" +
         "R - bölmedeki bagajı çıkar   E (varışta) - bagajı sahibine ver\n" +
-        "G - elindekini bırak (basılı tut: fırlat), içeceği dök";
+        "G - elindekini bırak (basılı tut: fırlat), içeceği dök\n" +
+        "N - yolculara anons (duruma göre: hoş geldiniz, ikram, mola, varış)\n" +
+        "Otogarda OTOBÜS GALERİSİ (E) ve rapordaki Garaj: otobüs al, seç, sat";
 
     private const string Loop =
         "<b>Sefer</b>\n" +

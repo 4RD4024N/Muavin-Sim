@@ -10,6 +10,7 @@
 // WorldEnvironment: how wet the ground is (0 dry .. 1 soaked), how hard the wind blows
 // (0 calm .. ~1.5 stormy) and where to (xz).
 float _MuavinWetness;
+float _MuavinRain; // how hard it's raining now, 0..1
 float _MuavinWind;
 float4 _MuavinWindDir;
 
@@ -19,6 +20,28 @@ float MuavinHash(float2 cell, float period)
 {
     cell = fmod(fmod(cell, period) + period, period);
     return frac(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+}
+
+// Raindrops on standing water: in each cell a ring spreading out from a random spot and
+// fading, two offset layers. Returns the slope (xz) to tilt the normal by; p in cells.
+float2 MuavinRipples(float2 p, float period, float time)
+{
+    float2 slope = 0;
+    [unroll] for (int layer = 0; layer < 2; layer++)
+    {
+        float2 q = p + layer * float2(0.47, 0.31);
+        float2 cell = floor(q);
+        float2 f = frac(q) - 0.5;
+        float h = MuavinHash(cell + layer * 31.0, period);
+        float2 center = (float2(h, MuavinHash(cell + 17.0 + layer * 31.0, period)) - 0.5) * 0.4;
+        float age = frac(time * 0.8 + h);
+        float2 d = f - center;
+        float r = length(d);
+        float front = age * 0.45;
+        float ring = sin((r - front) * 45.0) * (1.0 - age) * saturate(1.0 - abs(r - front) * 10.0);
+        slope += d / max(r, 1e-3) * ring;
+    }
+    return slope;
 }
 
 float MuavinNoise(float2 p, float period)

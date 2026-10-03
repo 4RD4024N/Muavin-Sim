@@ -28,6 +28,7 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Text fovValueText;
     [SerializeField] private Slider distanceSlider;
     [SerializeField] private Text distanceValueText;
+    [SerializeField] private Button headBobButton;
     [SerializeField] private Button resumeButton;
     [SerializeField] private Button controlsButton;
     [SerializeField] private Button mainMenuButton;
@@ -49,6 +50,10 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Text careerText;
     [SerializeField] private Button[] moneyButtons = new Button[0];
     [SerializeField] private Button[] levelButtons = new Button[0];
+    // The bus in service, any of the catalog (no buying, no level needed), and a whole new game.
+    [SerializeField] private Text busText;
+    [SerializeField] private Button[] busButtons = new Button[0];
+    private float resetArmedUntil = -1f;
     private static readonly int[] MoneySteps = { 1000, 10000, -1000 };
     // The bus and the road (the server's): one per DevCommands.Command, in its order.
     [SerializeField] private Button[] commandButtons = new Button[0];
@@ -88,6 +93,7 @@ public class SettingsMenu : MonoBehaviour
         if (fovSlider != null)
             fovSlider.wholeNumbers = true;
 
+        headBobButton?.onClick.AddListener(() => { PlayerController.HeadBob = !PlayerController.HeadBob; UpdateLabels(); });
         resumeButton?.onClick.AddListener(CloseAll);
         controlsButton?.onClick.AddListener(() => { CloseAll(); ControlsHelp.Show(); });
         mainMenuButton?.onClick.AddListener(() => { CloseAll(); MainMenu.ReturnToMainMenu(); });
@@ -115,7 +121,11 @@ public class SettingsMenu : MonoBehaviour
         if (levelButtons.Length > 1)
             levelButtons[1]?.onClick.AddListener(() => CareerProgress.DevChangeLevel(-1));
         if (levelButtons.Length > 2)
-            levelButtons[2]?.onClick.AddListener(CareerProgress.DevReset);
+            levelButtons[2]?.onClick.AddListener(OnResetGame);
+        if (busButtons.Length > 0)
+            busButtons[0]?.onClick.AddListener(() => DevCycleBus(-1));
+        if (busButtons.Length > 1)
+            busButtons[1]?.onClick.AddListener(() => DevCycleBus(1));
         for (int i = 0; i < commandButtons.Length; i++)
         {
             var command = (DevCommands.Command)i;
@@ -156,7 +166,7 @@ public class SettingsMenu : MonoBehaviour
         {
             if (devRoot.activeSelf || settingsRoot.activeSelf)
                 CloseAll();
-            else if (!MainMenu.Visible)
+            else if (!MainMenu.Visible && !GarageMenu.Visible && GarageMenu.ClosedFrame != Time.frameCount)
                 OpenSettings();
         }
         if (keyboard != null && keyboard.pKey.wasPressedThisFrame && InGame && !MainMenu.Visible)
@@ -208,6 +218,7 @@ public class SettingsMenu : MonoBehaviour
     private void OnSensitivityChanged(float value)
     {
         PlayerPrefs.SetFloat(SensitivityPrefKey, value);
+        SaveVault.Commit(soon: true);
         PlayerController local = GetLocalPlayer();
         if (local != null)
             local.MouseSensitivity = value;
@@ -218,6 +229,7 @@ public class SettingsMenu : MonoBehaviour
     {
         AudioListener.volume = value;
         PlayerPrefs.SetFloat(VolumePrefKey, value);
+        SaveVault.Commit(soon: true);
         UpdateLabels();
     }
 
@@ -235,15 +247,71 @@ public class SettingsMenu : MonoBehaviour
         if (musicValueText != null)
             musicValueText.text = $"Müzik ve radyo: %{Mathf.RoundToInt(GameAudio.MusicVolume * 100f)}";
         if (effectsValueText != null)
-            effectsValueText.text = $"Arayüz efektleri: %{Mathf.RoundToInt(GameAudio.EffectsVolume * 100f)}";
+            effectsValueText.text = $"Efekt sesleri: %{Mathf.RoundToInt(GameAudio.EffectsVolume * 100f)}";
         if (fovValueText != null)
             fovValueText.text = $"Görüş açısı (FPS): {PlayerController.FieldOfView:0}°";
         if (distanceValueText != null)
             distanceValueText.text = $"Kamera uzaklığı (TPS): x{PlayerController.CameraDistance:0.00}";
+        Text headBobLabel = headBobButton != null ? headBobButton.GetComponentInChildren<Text>() : null;
+        if (headBobLabel != null)
+            headBobLabel.text = $"Kafa sallanması: {(PlayerController.HeadBob ? "Açık" : "Kapalı")}";
+    }
+
+    // The previous / next bus of the catalog into service now (the host's: it's put in the
+    // fleet too). At the terminal before setting off the boarding starts over with it.
+    private static void DevCycleBus(int step)
+    {
+        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        TripManager trip = TripManager.Instance;
+        if (bus == null || !bus.IsSpawned || trip == null)
+            return;
+        if (!bus.IsServer)
+        {
+            TripHud.Toast("Otobüsü sadece oyunu kuran değiştirebilir.", WorldIcons.Kind.Info);
+            return;
+        }
+        int count = BusCatalog.All.Length;
+        int index = ((bus.BusModel + step) % count + count) % count;
+        Fleet.DevGrant(index);
+        trip.DevForceBus(index);
+    }
+
+    // Two presses within 3 s: money, level, skills, buses and the guide from scratch (the
+    // profile's name and company kept), and back to the title.
+    private void OnResetGame()
+    {
+        Text label = levelButtons.Length > 2 && levelButtons[2] != null ? levelButtons[2].GetComponentInChildren<Text>() : null;
+        if (Time.unscaledTime > resetArmedUntil)
+        {
+            resetArmedUntil = Time.unscaledTime + 3f;
+            if (label != null)
+                label.text = "Emin misin? Tekrar bas";
+            return;
+        }
+        resetArmedUntil = -1f;
+        if (label != null)
+            label.text = "Oyunu sıfırla";
+        CareerProgress.NewCareer();
+        CloseAll();
+        MainMenu.ReturnToMainMenu();
     }
 
     private void RefreshDevTools()
     {
+        if (resetArmedUntil > 0f && Time.unscaledTime > resetArmedUntil && levelButtons.Length > 2 && levelButtons[2] != null)
+        {
+            resetArmedUntil = -1f;
+            Text label = levelButtons[2].GetComponentInChildren<Text>();
+            if (label != null)
+                label.text = "Oyunu sıfırla";
+        }
+        if (busText != null)
+        {
+            Vehicle bus = FindAnyObjectByType<Vehicle>();
+            BusCatalog.Spec spec = bus != null && bus.IsSpawned ? bus.Spec : BusCatalog.Get(Fleet.Active);
+            int index = bus != null && bus.IsSpawned ? bus.BusModel : Fleet.Active;
+            busText.text = $"Otobüs: {index + 1}/{BusCatalog.All.Length} {spec.name} - {spec.seats} koltuk, {spec.horsepower:0} hp, {spec.topKmh:0} km/s";
+        }
         if (fpsText != null)
             fpsText.text = $"FPS: {fps:0}";
 

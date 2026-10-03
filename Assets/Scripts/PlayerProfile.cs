@@ -15,7 +15,7 @@ public static class PlayerProfile
     {
         PlayerPrefs.SetString(NameKey, Clean(name, "Muavin", 24));
         PlayerPrefs.SetString(CompanyKey, Clean(company, "Anadolu Turizm", 28));
-        PlayerPrefs.Save();
+        SaveVault.Commit();
     }
 
     private static string Clean(string value, string fallback, int max)

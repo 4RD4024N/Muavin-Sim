@@ -12,6 +12,7 @@ public class HumanAppearance : MonoBehaviour
     {
         "Hair_Short", "Hair_Long", "Hair_Bun", "Hair_Bald", "Headscarf", "Cap", "Glasses", "Mustache",
         "Outfit_Jacket", "Outfit_Skirt", "Outfit_MuavinVest", "Outfit_MuavinTie",
+        "Cap_Police", "Outfit_PoliceVest", "Police_Radio",
     };
 
     private static readonly Color[] SkinTones =
@@ -109,6 +110,66 @@ public class HumanAppearance : MonoBehaviour
         Color jacket = ClothColors[random.Next(ClothColors.Length)];
         Color scarf = ClothColors[random.Next(ClothColors.Length)];
         Paint(skin, hair, shirt, pants, jacket, scarf);
+    }
+
+    // A traffic officer: navy uniform, the police cap, the hi-vis vest and a radio on it.
+    public void ApplyPolice(int seed)
+    {
+        Cache();
+        var random = new System.Random(seed);
+        foreach (GameObject part in parts.Values)
+            part.SetActive(false);
+        Color skin = SkinTones[random.Next(SkinTones.Length)];
+        Color hair = HairColors[random.Next(HairColors.Length)];
+        Show("Hair_Short");
+        if (random.NextDouble() < 0.5)
+            Show("Mustache");
+        bool kit = parts.ContainsKey("Cap_Police");
+        if (kit)
+        {
+            Show("Cap_Police");
+            Show("Outfit_PoliceVest");
+            Show("Police_Radio");
+            Inflate(parts["Outfit_PoliceVest"], 0.02f);
+            if (parts.TryGetValue("Police_Radio", out GameObject radio))
+                Inflate(radio, 0.012f);
+        }
+        else
+        {
+            Show("Cap");
+            Show("Outfit_Jacket"); // an older model without the police kit: a hi-vis jacket
+        }
+        Color navy = new Color(0.1f, 0.14f, 0.3f);
+        Paint(skin, hair, new Color(0.55f, 0.68f, 0.85f), navy, new Color(0.85f, 1f, 0.12f), navy);
+    }
+
+    // A garment sitting right on the body (the shirt showed through it in patches): its mesh
+    // pushed out along its normals, once per mesh, shared.
+    private static readonly System.Collections.Generic.Dictionary<Mesh, Mesh> inflated = new System.Collections.Generic.Dictionary<Mesh, Mesh>();
+
+    private static void Inflate(GameObject part, float meters)
+    {
+        foreach (SkinnedMeshRenderer skin in part.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+        {
+            Mesh source = skin.sharedMesh;
+            if (source == null || inflated.ContainsValue(source))
+                continue;
+            if (!inflated.TryGetValue(source, out Mesh puffed))
+            {
+                puffed = Instantiate(source);
+                puffed.name = source.name + " (out)";
+                Vector3[] vertices = puffed.vertices;
+                Vector3[] normals = puffed.normals;
+                // In the mesh's own units: as many as 'meters' is, at the renderer's scale.
+                float scale = Mathf.Max(0.0001f, skin.transform.lossyScale.x);
+                for (int i = 0; i < vertices.Length && i < normals.Length; i++)
+                    vertices[i] += normals[i] * (meters / scale);
+                puffed.vertices = vertices;
+                puffed.RecalculateBounds();
+                inflated[source] = puffed;
+            }
+            skin.sharedMesh = puffed;
+        }
     }
 
     private void Show(string part)

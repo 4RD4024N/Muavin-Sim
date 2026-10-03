@@ -65,16 +65,19 @@ public class TripManager : NetworkBehaviour
         public float restStopAt;    // meters in to the rest stop; 0: no break on this line
         public int fare;            // TL a checked ticket
         public int unlockLevel;
+        // How many want to go: this many at level 1, and this many more each level after.
+        public float demandBase;
+        public float demandPerLevel;
     }
 
     [Header("Lines")]
     [SerializeField] private string originName = "Ankara";
     [SerializeField] private Line[] lines =
     {
-        new Line { destination = "Mamak", length = 8000f, restStopAt = 0f, fare = 250, unlockLevel = 1 },
-        new Line { destination = "Hasanoğlan", length = 30000f, restStopAt = 16500f, fare = 400, unlockLevel = 2 },
-        new Line { destination = "Elmadağ", length = 38000f, restStopAt = 20000f, fare = 500, unlockLevel = 4 },
-        new Line { destination = "Kırıkkale", length = 73500f, restStopAt = 40000f, fare = 800, unlockLevel = 6 },
+        new Line { destination = "Mamak", length = 8000f, restStopAt = 0f, fare = 250, unlockLevel = 1, demandBase = 6f, demandPerLevel = 1f },
+        new Line { destination = "Hasanoğlan", length = 30000f, restStopAt = 16500f, fare = 400, unlockLevel = 2, demandBase = 9f, demandPerLevel = 1.5f },
+        new Line { destination = "Elmadağ", length = 38000f, restStopAt = 20000f, fare = 500, unlockLevel = 4, demandBase = 11f, demandPerLevel = 2f },
+        new Line { destination = "Kırıkkale", length = 73500f, restStopAt = 40000f, fare = 800, unlockLevel = 6, demandBase = 14f, demandPerLevel = 2.5f },
     };
 
     [Header("Schedule")]
@@ -98,6 +101,10 @@ public class TripManager : NetworkBehaviour
     // a line (the bus stop model without it). Same Point_BusDoor / Point_SignText /
     // Point_Waiting_* markers, plus Point_TireShop where its tire shop stands.
     [SerializeField] private GameObject terminalModel;
+    // Assets/Models/stops/TerminalProps.glb: Peron_Sign (Point_Number_Front/Back), Ticket_Office
+    // (Point_SignText, its sign lit - Light_OfficeSign) and Bench_Terminal, fronts to -Z - set
+    // out on the terminal's platform (AddTerminalProps).
+    [SerializeField] private GameObject terminalPropsModel;
     // The rest stop's market counter (Assets/Models/stops/MarketStand.glb, placeholder shapes
     // without it), by the building's door: E buys a supply box for the galley. Front (the
     // customer side) toward the road, local -Z like the stop's.
@@ -156,6 +163,21 @@ public class TripManager : NetworkBehaviour
     // Point_BusStop is where the bus's front door stops, Point_SignText the warning sign's
     // text; Light_* materials flash.
     [SerializeField] private GameObject policeModel;
+    // Assets/Models/environment/SpeedRadar.glb: origin at the pole's foot on the right shoulder,
+    // +Z the way traffic goes, the camera arm out over -X (the road); its sign faces -Z, the
+    // limit at Point_SignText, the flash (Light_Flash) at Point_Flash.
+    [SerializeField] private GameObject radarModel;
+    private readonly List<(Material material, int property, Color on)> radarFlash = new List<(Material, int, Color)>();
+    private float radarFlashUntil;
+    // A person (inactive, in the scene) copied to be the checkpoint's officer (PoliceOfficer);
+    // the model's own standing Officer is hidden then.
+    [SerializeField] private GameObject officerTemplate;
+    [SerializeField] private GameObject teaGlassModel; // on the rest stop's tables (RestStopCrowd)
+    // Every catalog bus as a network prefab (BusCatalog index; null: no model yet - it borrows
+    // the body in service). The scene starts with Bus_Big; the host's bus is swapped in.
+    [SerializeField] private GameObject[] busPrefabs = new GameObject[0];
+    private bool swappingBus;
+    private PoliceOfficer officer;
     [SerializeField] private float policeAfterRadar = 200f;    // meters driven past the radar first
     // At most one checkpoint in this many meters: an offence in between waits for the next one
     // (its fine isn't forgotten) - one at every radar caught was far too many.
@@ -243,6 +265,7 @@ public class TripManager : NetworkBehaviour
     private int tachoViolations;
     private int tachoFines;
     private int supplyCosts;
+    private int drinkTips; // tips for drinks served, this trip
     private int tireCosts;
     private int fuelCosts;
     private int unsignalled;
@@ -312,6 +335,152 @@ public class TripManager : NetworkBehaviour
     public int CurrentLineIndex => lineIndex.Value;
     public static bool LineUnlocked(Line line) => CareerProgress.Level >= line.unlockLevel;
 
+    // Passengers wanting to go on a line at the host's level (a few more or less each trip).
+    // Lines from an older scene have no demand numbers: worked out from their place.
+    public static int Demand(Line line, int index)
+    {
+        float baseline = line.demandBase > 0f ? line.demandBase : 6f + index * 3f;
+        float perLevel = line.demandPerLevel > 0f ? line.demandPerLevel : 1f + index * 0.5f;
+        float wanted = baseline + perLevel * (CareerProgress.Level - 1);
+        return Mathf.Max(1, Mathf.RoundToInt(wanted * Random.Range(0.85f, 1.15f)));
+    }
+    private int lastDemand;
+    public int LastDemand => lastDemand; // the server's, for its report
+
+    private int SeatsInService => vehicle != null ? vehicle.Spec.seats : int.MaxValue;
+
+    // --- The bus in service (GarageMenu) ---
+
+    // The host puts another of their buses into service: between trips, or at the terminal
+    // before setting off (the boarding starts over with it - its seats and its bays).
+    public bool CanChangeBus(out string why)
+    {
+        why = null;
+        Phase p = CurrentPhase;
+        if (p != Phase.Finished && p != Phase.Boarding)
+            why = "Otobüs sadece otogarda, sefer başlamadan ya da seferler arasında değiştirilebilir.";
+        return why == null;
+    }
+
+    public void RequestBus(int index)
+    {
+        if (IsServer)
+            ChangeBus(index);
+        else
+            ChangeBusServerRpc(index);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void ChangeBusServerRpc(int index, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId == NetworkManager.ServerClientId)
+            ChangeBus(index);
+    }
+
+    // Dev tools: this bus now, whatever the trip's doing (at the terminal before setting off,
+    // the boarding starts over with it; on the road it just carries on in the new one).
+    public void DevForceBus(int index)
+    {
+        if (!IsServer || vehicle == null)
+            return;
+        vehicle.ServerSetBusModel(index);
+        Announce($"[Geliştirici] Seferdeki otobüs: {BusCatalog.Get(index).name}.");
+        if (CurrentPhase == Phase.Boarding && !startPending)
+        {
+            nextLine = lineIndex.Value;
+            tripNumber.Value--;
+            StartTrip(first: false);
+        }
+    }
+
+    private GameObject BusPrefab(int index) => index >= 0 && index < busPrefabs.Length ? busPrefabs[index] : null;
+
+    // This bus has a body of its own to swap in, and the one in service isn't it.
+    private bool NeedsSwap(int index) =>
+        vehicle != null && BusPrefab(index) != null && vehicle.BodyModel != BusCatalog.Get(index).model;
+
+    // Server: the bus in service replaced by another catalog bus where it stands - everyone off
+    // first (the driver's let go of the wheel, the rest put on the curb by the front door; a
+    // player parented to a bus that goes would go with it), the bags and people of the last
+    // trip back in their pools, then the old one despawned and the new one spawned in its place.
+    private System.Collections.IEnumerator SwapBus(int index, System.Action then)
+    {
+        swappingBus = true;
+        Vehicle old = vehicle;
+        BusInterior oldInterior = bus != null ? bus : old.GetComponent<BusInterior>();
+        Vector3 position = old.transform.position;
+        Quaternion rotation = old.transform.rotation;
+        Vector3 curb = oldInterior != null ? oldInterior.FrontDoorWorld + oldInterior.DoorSideWorld * 2.5f + Vector3.up * 0.4f : position + Vector3.up;
+        Vector3 along = BusForward;
+
+        old.ServerForceExit();
+        float giveUp = Time.time + 4f;
+        while (true)
+        {
+            int n = 0;
+            bool anyone = false;
+            foreach (PlayerController player in FindObjectsByType<PlayerController>())
+            {
+                bool aboard = player.transform.IsChildOf(old.transform)
+                              || (oldInterior != null && oldInterior.Contains(player.transform.position + Vector3.up * 0.1f));
+                if (!aboard)
+                    continue;
+                anyone = true;
+                player.LeaveBusOwnerRpc(curb + along * (n++ * 1.2f));
+            }
+            if (!anyone || Time.time > giveUp)
+                break;
+            yield return new WaitForSeconds(0.4f);
+        }
+        foreach (PlayerController player in FindObjectsByType<PlayerController>())
+        {
+            if (player.transform.IsChildOf(old.transform))
+                player.NetworkObject.TryRemoveParent(); // still aboard: let go of it anyway
+        }
+
+        foreach (BaggagePickup bag in BaggagePickup.All)
+            bag.ServerPark();
+        foreach (NpcFollower follower in FindObjectsByType<NpcFollower>())
+        {
+            if (follower.IsActive)
+                follower.ServerDeactivate();
+        }
+        tripFollowers.Clear();
+        arrivedFollowers.Clear();
+        yield return null;
+
+        old.NetworkObject.Despawn(true);
+        GameObject made = Instantiate(BusPrefab(index), position, rotation);
+        made.name = "Bus";
+        made.GetComponent<NetworkObject>().Spawn();
+        vehicle = made.GetComponent<Vehicle>();
+        bus = made.GetComponent<BusInterior>();
+        vehicle.ServerSetBusModel(index);
+        Physics.SyncTransforms();
+        Debug.Log($"[Buses] In service: {BusCatalog.Get(index).name} ({vehicle.BodyModel}).");
+        yield return null;
+        swappingBus = false;
+        then?.Invoke();
+    }
+
+    private void ChangeBus(int index)
+    {
+        if (vehicle == null || !CanChangeBus(out string why) || vehicle.BusModel == index)
+            return;
+        Announce($"Seferdeki otobüs: {BusCatalog.Get(index).name}.");
+        if (CurrentPhase == Phase.Boarding && !startPending)
+        {
+            // Again from the top, the same line and trip (StartTrip swaps the bus in).
+            nextLine = lineIndex.Value;
+            tripNumber.Value--;
+            StartTrip(first: false);
+        }
+        else if (NeedsSwap(index))
+            StartCoroutine(SwapBus(index, null));
+        else
+            vehicle.ServerSetBusModel(index);
+    }
+
     // Road left to the destination, for the direction signs (0 when not on the way there).
     public float RoadDistanceToDestination => CurrentPhase switch
     {
@@ -328,6 +497,10 @@ public class TripManager : NetworkBehaviour
     // Along the road from the bus's front door to where it stops for the police (+ = ahead).
     public float PoliceDistance => policeDistance.Value;
     public static float SpeedLimitKmh => Instance != null ? Instance.speedLimitKmh : 100f;
+    public int FarePerTicket => farePerTicket; // the server's (set from the line)
+
+    // Server: a passenger tipped for their drink (Passenger.TryServe).
+    public void ServerAddDrinkTip(int amount) => drinkTips += Mathf.Max(0, amount);
 
     private static double Now => NetworkManager.Singleton != null ? NetworkManager.Singleton.ServerTime.Time : Time.timeAsDouble;
 
@@ -541,6 +714,18 @@ public class TripManager : NetworkBehaviour
 
     private void StartTrip(bool first)
     {
+        if (vehicle == null)
+            vehicle = FindAnyObjectByType<Vehicle>();
+        // The host's bus in service - on its own body: swapped in first if it isn't.
+        int wanted = Fleet.Active;
+        if (swappingBus)
+            return;
+        if (NeedsSwap(wanted))
+        {
+            StartCoroutine(SwapBus(wanted, () => StartTrip(first)));
+            return;
+        }
+        vehicle?.ServerSetBusModel(wanted);
         lineIndex.Value = (byte)Mathf.Clamp(nextLine, 0, lines.Length - 1);
         Line line = CurrentLine;
         restStopDistance = line.restStopAt;
@@ -573,6 +758,8 @@ public class TripManager : NetworkBehaviour
         tachoViolations = 0;
         tachoFines = 0;
         supplyCosts = 0;
+        drinkTips = 0;
+        cabinSaid.Clear();
         tireCosts = 0;
         fuelCosts = 0;
         unsignalled = 0;
@@ -629,7 +816,9 @@ public class TripManager : NetworkBehaviour
         Vector3 side = bus.DoorSideWorld;
         PlaceStop(bus.FrontDoorWorld, forward, side, StopKind.Terminal);
         Physics.SyncTransforms(); // its platform is what they stand on
-        int count = Mathf.Min(pool.Length, Mathf.Max(minPassengers, 2 + CareerProgress.Level));
+        // As many as want to go on this line (more the higher the level), up to the bus's seats.
+        lastDemand = Demand(CurrentLine, lineIndex.Value);
+        int count = Mathf.Min(Mathf.Min(pool.Length, Mathf.Min(bus.SeatCount, SeatsInService)), Mathf.Max(minPassengers, lastDemand));
         Shuffle(pool);
 
         var seats = new List<int>();
@@ -643,6 +832,8 @@ public class TripManager : NetworkBehaviour
         var freeBags = new List<BaggagePickup>(BaggagePickup.All);
         Shuffle(freeBags);
         var usedCodes = new HashSet<short>();
+        // No more bags than the bus's bays take (about ten a bay).
+        int bagRoom = (vehicle != null ? vehicle.Spec.bays : 3) * BagsPerBay;
 
         for (int i = 0; i < count && i < seats.Count; i++)
         {
@@ -652,7 +843,8 @@ public class TripManager : NetworkBehaviour
             Vector3 standAt = Ground(WaitingPoint(i));
 
             var ticket = new PassengerTicket { seatIndex = (byte)seats[i] };
-            int bags = Mathf.Min(RollBagCount(), freeBags.Count);
+            int bags = Mathf.Min(Mathf.Min(RollBagCount(), freeBags.Count), bagRoom);
+            bagRoom -= bags;
             for (int b = 0; b < bags; b++)
             {
                 BaggagePickup bag = freeBags[freeBags.Count - 1];
@@ -680,6 +872,8 @@ public class TripManager : NetworkBehaviour
         Announce($"Sefer {tripNumber.Value}: {OriginName} → {DestinationName}. {tripFollowers.Count} yolcu bekliyor.");
         Announce("Bagajları al (E), bagaj bölmesine yerleştir (sol tık) - bagajı yüklenen yolcu biner.");
     }
+
+    private const int BagsPerBay = 10;
 
     private int RollBagCount()
     {
@@ -1014,7 +1208,7 @@ public class TripManager : NetworkBehaviour
             leftBehindPenalty = leftBehindCount.Value * leftBehindPenalty,
             missedStops = missedStops,
             missedStopPenalty = missedStops * missedStopPenalty,
-            tips = happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1),
+            tips = happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1) + drinkTips,
             speedingTickets = speedingTickets,
             speedingFines = speedingFines,
             policeEvasions = policeEvasions,
@@ -1093,6 +1287,7 @@ public class TripManager : NetworkBehaviour
                 pendingTickets++;
                 pendingFine += fine;
                 drivenSinceOffence = 0f;
+                RadarFlashClientRpc();
                 Announce($"RADAR: {kmh:0} km/h (sınır {speedLimitKmh:0}) - hız ihlali kaydedildi! İleride polis çevirmesi olabilir.");
             }
             else
@@ -1101,6 +1296,23 @@ public class TripManager : NetworkBehaviour
             }
         }
         ClearRadar();
+    }
+
+    // Caught: the camera flashes (twice, quickly), seen by everyone.
+    [Rpc(SendTo.Everyone)]
+    private void RadarFlashClientRpc() => radarFlashUntil = Time.time + 0.35f;
+
+    private void UpdateRadarFlash()
+    {
+        if (radarFlash.Count == 0)
+            return;
+        float left = radarFlashUntil - Time.time;
+        bool on = left > 0f && (left > 0.22f || left < 0.12f);
+        foreach ((Material material, int property, Color lit) in radarFlash)
+        {
+            if (material != null)
+                material.SetColor(property, on ? lit : Color.black);
+        }
     }
 
     private void PlaceRadarAhead(Vector3 busPosition)
@@ -1343,6 +1555,112 @@ public class TripManager : NetworkBehaviour
 
     private void Announce(string message) => AnnounceClientRpc(message);
 
+    // --- The conductor's announcements (N, CabinAnnouncer) ---
+
+    // What fits now, and whether it's useful enough for the passengers to like it (said once
+    // per trip each - saying it again only gets the words out).
+    private enum Cabin : byte { Welcome, Service, RestComing, AtRest, ArrivalComing, Arrived }
+    private readonly HashSet<Cabin> cabinSaid = new HashSet<Cabin>();
+    private float nextCabinAt;
+
+    private Cabin CabinNow(out string text)
+    {
+        string dest = DestinationCity;
+        switch (CurrentPhase)
+        {
+            case Phase.Boarding:
+                text = $"Hoş geldiniz! {dest} seferimiz birazdan kalkıyor. Lütfen emniyet kemerlerinizi takalım.";
+                return Cabin.Welcome;
+            case Phase.ToRestStop when DistanceToStop < 2000f:
+                text = "Birazdan mola tesisimize giriyoruz. Kısa bir mola vereceğiz.";
+                return Cabin.RestComing;
+            case Phase.RestStop:
+                text = $"Molamız {Mathf.Max(1, Mathf.CeilToInt(SecondsLeft / 60f))} dakika. Lütfen saatinde otobüste olalım.";
+                return Cabin.AtRest;
+            case Phase.ToDestination when DistanceToStop < 2500f:
+                text = $"{dest} Otogarı'na varmak üzereyiz. Lütfen eşyalarınızı unutmayın.";
+                return Cabin.ArrivalComing;
+            case Phase.Arrived:
+            case Phase.Finished:
+                text = $"{Dative(dest)} vardık. Bizi tercih ettiğiniz için teşekkür eder, iyi günler dileriz.";
+                return Cabin.Arrived;
+            default:
+                text = "İkram servisimiz başlıyor. Çay, kahve, su - ne arzu ederseniz.";
+                return Cabin.Service;
+        }
+    }
+
+    // "Mamak'a", "Kırıkkale'ye": the dative by the last vowel (a buffer y after a vowel).
+    private static string Dative(string place)
+    {
+        const string back = "aıouAIOU", front = "eiöüEİÖÜ";
+        char last = ' ';
+        foreach (char c in place)
+        {
+            if (back.IndexOf(c) >= 0 || front.IndexOf(c) >= 0)
+                last = c;
+        }
+        string vowel = front.IndexOf(last) >= 0 ? "e" : "a";
+        bool endsInVowel = place.Length > 0 && (back.IndexOf(place[place.Length - 1]) >= 0 || front.IndexOf(place[place.Length - 1]) >= 0);
+        return $"{place}'{(endsInVowel ? "y" : "")}{vowel}";
+    }
+
+    public void RequestCabinAnnouncement() => CabinAnnouncementServerRpc();
+
+    [Rpc(SendTo.Server)]
+    private void CabinAnnouncementServerRpc()
+    {
+        if (Time.time < nextCabinAt)
+            return;
+        nextCabinAt = Time.time + 8f;
+        Cabin kind = CabinNow(out string text);
+        bool fresh = cabinSaid.Add(kind);
+        CabinAnnouncementClientRpc(text);
+
+        // Seated passengers like being told (the first time each), and a couple answer.
+        var listeners = new List<Passenger>();
+        foreach (NpcFollower follower in tripFollowers)
+        {
+            Passenger p = follower != null ? follower.GetComponent<Passenger>() : null;
+            if (p != null && p.IsSeated)
+                listeners.Add(p);
+        }
+        if (fresh)
+        {
+            foreach (Passenger p in listeners)
+                p.AddSatisfaction(4f);
+        }
+        string[] replies = kind switch
+        {
+            Cabin.Service => new[] { "Bir çay alayım.", "Su olur mu?", "Kahve var mı?" },
+            Cabin.AtRest => new[] { "Tamam kaptan.", "Yetişiriz.", "Sigara içip geliyorum." },
+            Cabin.ArrivalComing or Cabin.Arrived => new[] { "Sağ olun.", "Elinize sağlık.", "İyi yolculuktu." },
+            _ => new[] { "Tamam.", "Sağ ol.", "Hadi bakalım." },
+        };
+        int answering = Mathf.Min(listeners.Count, Random.Range(1, 3));
+        for (int i = 0; i < answering; i++)
+        {
+            Passenger p = listeners[Random.Range(0, listeners.Count)];
+            StartCoroutine(ReplyLater(p, replies[Random.Range(0, replies.Length)], 1.6f + i * 1.3f + Random.value));
+        }
+    }
+
+    private System.Collections.IEnumerator ReplyLater(Passenger passenger, string line, float delay)
+    {
+        yield return new WaitForSeconds(delay);
+        if (passenger != null && passenger.IsSeated)
+            passenger.Say(line);
+    }
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void CabinAnnouncementClientRpc(string text)
+    {
+        TripHud.Toast($"Anons: \"{text}\"", WorldIcons.Kind.Info);
+        GameAudio.CabinChime(vehicle != null ? vehicle.transform.position : Vector3.zero);
+        foreach (PassengerLife life in FindObjectsByType<PassengerLife>())
+            life.Attend();
+    }
+
     [Rpc(SendTo.ClientsAndHost)]
     private void AnnounceClientRpc(string message) => TripHud.Toast(message);
 
@@ -1367,6 +1685,9 @@ public class TripManager : NetworkBehaviour
         if (fuelStation != null)
             Destroy(fuelStation);
         fuelStation = null;
+        if (garageDesk != null)
+            Destroy(garageDesk);
+        garageDesk = null;
         if (CurrentStop == StopKind.None)
         {
             RouteBuildings.Instance?.ClearArea(null);
@@ -1385,6 +1706,15 @@ public class TripManager : NetworkBehaviour
         {
             stopVisual = Instantiate(model, stopPosition.Value, StopRotation);
             stopVisual.name = $"Stop_{CurrentStop}";
+            if (UsesTerminalModel(CurrentStop))
+                AddTerminalProps();
+            if (UsesRestStopModel(CurrentStop))
+            {
+                // The model's X can come mirrored: its Point_SignText is authored at -18.
+                float side = restStopLayout.signText.x > 0f ? -1f : 1f;
+                RestStopCrowd.Build(stopVisual.transform, officerTemplate, teaGlassModel,
+                    marketStand != null ? marketStand.transform : null, side, TripNumber * 31 + 7);
+            }
             foreach (Renderer r in stopVisual.GetComponentsInChildren<Renderer>())
             {
                 Material[] materials = r.materials;
@@ -1404,19 +1734,6 @@ public class TripManager : NetworkBehaviour
         AddSignText();
         AddDoorMark();
         ClearBuildingsUnder(stopVisual);
-
-        if (CurrentStop != StopKind.Terminal)
-        {
-            // A tall light column over the stop, visible well before the stop itself.
-            GameObject beacon = AddPart(PrimitiveType.Cylinder, new Vector3(0f, 30f, 0f), new Vector3(0.5f, 30f, 0.5f),
-                CurrentStop == StopKind.RestStop ? new Color(0.35f, 0.65f, 1f) : new Color(0.4f, 1f, 0.5f));
-            beacon.name = "Beacon";
-            Destroy(beacon.GetComponent<Collider>());
-            Renderer beaconRenderer = beacon.GetComponent<Renderer>();
-            beaconRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            beaconRenderer.material.EnableKeyword("_EMISSION");
-            beaconRenderer.material.SetColor("_EmissionColor", beaconRenderer.material.color * 2f);
-        }
     }
 
     // The rest stop's market counter, by the building's door (or beside the placeholder stop's
@@ -1480,6 +1797,89 @@ public class TripManager : NetworkBehaviour
 
     // A terminal's tire shop, past the platform ahead of the bus. Its root hangs under this
     // NetworkObject (the TireShop interactable needs one above it).
+    private static readonly string[] OfficeNames = { "ANKARA TURİZM", "KIRIKKALE SEYAHAT", "ELMADAĞ EKSPRES", "BAŞKENT HUZUR" };
+
+    // The terminal's platform (model space, the road at -Z, the canopy over z 0..9.6, the kiosks
+    // from z 6.5): the bay's number sign by the curb next to the front door, benches behind the
+    // waiting spots, and a bus company's ticket office at each end of the canopy. The model's +X
+    // can come in mirrored, so its side is read off Point_TireShop (authored at +62).
+    private void AddTerminalProps()
+    {
+        if (terminalPropsModel == null || stopVisual == null)
+            return;
+        float side = terminalLayout.tireShop.HasValue && terminalLayout.tireShop.Value.x < 0f ? -1f : 1f;
+        GameObject kit = Instantiate(terminalPropsModel);
+        var pieces = new Dictionary<string, GameObject>();
+        foreach (Transform child in kit.transform)
+            pieces[child.name] = child.gameObject;
+
+        GameObject Put(string name, float x, float z, float yaw = 0f)
+        {
+            if (!pieces.TryGetValue(name, out GameObject template))
+                return null;
+            GameObject piece = Instantiate(template, stopVisual.transform);
+            piece.name = name;
+            piece.transform.SetLocalPositionAndRotation(new Vector3(x * side, 0.18f, z), Quaternion.Euler(0f, yaw, 0f));
+            foreach (Collider c in piece.GetComponentsInChildren<Collider>())
+                Destroy(c);
+            return piece;
+        }
+
+        int bay = 3 + CurrentLineIndex;
+        GameObject peron = Put("Peron_Sign", -3f, 0.6f);
+        RouteSigns.Write(peron, "Point_Number_Front", $"{bay}", 0.05f, Color.white, TextAnchor.MiddleCenter);
+        RouteSigns.Write(peron, "Point_Number_Back", $"{bay}", 0.05f, Color.white, TextAnchor.MiddleCenter);
+        foreach (float x in new[] { -21f, -13.5f, 13.5f, 21f })
+            Put("Bench_Terminal", x, 5.3f);
+        int office = TripNumber;
+        foreach (float x in new[] { -36f, 36f })
+        {
+            GameObject desk = Put("Ticket_Office", x, 4f);
+            // The one at +36 is the bus dealer (GarageDesk), the other a coach company's.
+            bool dealer = x > 0f;
+            string sign = dealer ? "OTOBÜS GALERİSİ" : OfficeNames[(office++ % OfficeNames.Length + OfficeNames.Length) % OfficeNames.Length];
+            RouteSigns.Write(desk, "Point_SignText", sign, 0.034f, dealer ? new Color(0.45f, 0.05f, 0.05f) : new Color(0.05f, 0.08f, 0.22f), TextAnchor.MiddleCenter);
+            if (dealer && desk != null)
+                BuildGarageDesk(desk.transform);
+            if (desk == null)
+                continue;
+            foreach (Renderer r in desk.GetComponentsInChildren<Renderer>())
+            {
+                foreach (Material m in r.materials)
+                {
+                    if (m == null || !m.name.StartsWith("Light_"))
+                        continue;
+                    if (m.HasProperty(GltfEmissive))
+                        m.SetColor(GltfEmissive, new Color(1f, 0.97f, 0.9f) * 1.2f);
+                    else if (m.HasProperty(EmissionColor))
+                    {
+                        m.EnableKeyword("_EMISSION");
+                        m.SetColor(EmissionColor, new Color(1f, 0.97f, 0.9f) * 1.2f);
+                    }
+                }
+            }
+        }
+        Destroy(kit);
+    }
+
+    // The dealer's counter: a trigger over the office's front to aim at, under this
+    // NetworkObject (an Interactable needs one above it), gone with the stop.
+    private GameObject garageDesk;
+
+    private void BuildGarageDesk(Transform office)
+    {
+        if (garageDesk != null)
+            Destroy(garageDesk);
+        garageDesk = new GameObject("GarageDesk");
+        garageDesk.transform.SetParent(transform, false);
+        garageDesk.transform.SetPositionAndRotation(office.position + office.rotation * new Vector3(0f, 1.2f, -0.6f), office.rotation);
+        BoxCollider reach = garageDesk.AddComponent<BoxCollider>();
+        reach.isTrigger = true;
+        reach.size = new Vector3(3f, 2.4f, 1.6f);
+        GarageDesk desk = garageDesk.AddComponent<GarageDesk>();
+        typeof(Interactable).GetField("prompt", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.SetValue(desk, "E - Otobüs galerisi");
+    }
+
     private void BuildTireShop()
     {
         // Ahead of the bus, else behind it, a little further back if need be - wherever there's
@@ -1673,6 +2073,7 @@ public class TripManager : NetworkBehaviour
         area.Expand(new Vector3(4f, 200f, 4f));
         RouteBuildings.Instance?.ClearArea(area);
         RoadsideGrass.Instance?.ClearArea(area);
+        RouteSigns.Instance?.ClearArea(area);
     }
 
     // The stop's name on its sign, at Point_SignText. The bus stop's sign faces the road; the
@@ -1757,10 +2158,44 @@ public class TripManager : NetworkBehaviour
     private void RebuildRadarVisual()
     {
         if (radarVisual != null)
-            Destroy(radarVisual);
+        {
+            // Passed: it stays a few seconds (the flash, and not vanishing beside the bus).
+            if (RadarAhead)
+                Destroy(radarVisual);
+            else
+                Destroy(radarVisual, 8f);
+        }
         radarVisual = null;
         if (!RadarAhead)
             return;
+
+        if (radarModel != null)
+        {
+            radarVisual = Instantiate(radarModel, radarPosition.Value, Quaternion.LookRotation(radarForward.Value, Vector3.up));
+            radarVisual.name = "Radar";
+            // glTF comes in mirrored on X: the camera arm would reach away from the road.
+            radarVisual.transform.localScale = new Vector3(-1f, 1f, 1f);
+            foreach (Collider c in radarVisual.GetComponentsInChildren<Collider>())
+                Destroy(c);
+            radarFlash.Clear();
+            foreach (Renderer r in radarVisual.GetComponentsInChildren<Renderer>())
+            {
+                foreach (Material material in r.materials)
+                {
+                    if (material == null || !material.name.StartsWith("Light_"))
+                        continue;
+                    if (material.HasProperty(GltfEmissive))
+                        radarFlash.Add((material, GltfEmissive, Color.white * 6f));
+                    else if (material.HasProperty(EmissionColor))
+                    {
+                        material.EnableKeyword("_EMISSION");
+                        radarFlash.Add((material, EmissionColor, Color.white * 6f));
+                    }
+                }
+            }
+            RouteSigns.Write(radarVisual, "Point_SignText", $"{speedLimitKmh:0}", 0.028f, Color.black, TextAnchor.MiddleCenter);
+            return; // one piece on one spot: radarPosition is already on the ground
+        }
 
         radarVisual = new GameObject("Radar");
         RoadGenerator road = RoadGenerator.Instance;
@@ -1817,6 +2252,15 @@ public class TripManager : NetworkBehaviour
     // for the oncoming bus. Checkpoint space: +Z the way traffic goes, +X away from the road.
     private void RebuildPoliceVisual()
     {
+        if (officer != null)
+        {
+            // Done: he says goodbye and walks off; moved: a new one with the new checkpoint.
+            if (PoliceAhead)
+                Destroy(officer.gameObject);
+            else
+                officer.Leave();
+            officer = null;
+        }
         if (policeVisual != null)
             Destroy(policeVisual);
         policeVisual = null;
@@ -1839,6 +2283,10 @@ public class TripManager : NetworkBehaviour
             }
             AddPoliceSignText();
             SettleOnGround(policeVisual);
+            Transform standing = FindPoliceChild("Officer");
+            SpawnOfficer(standing != null ? standing.position : policeVisual.transform.TransformPoint(policeBusStopLocal + new Vector3(1.9f, 0f, 1.5f)), rotation);
+            if (standing != null && officer != null)
+                standing.gameObject.SetActive(false);
             return;
         }
 
@@ -1852,9 +2300,13 @@ public class TripManager : NetworkBehaviour
         AddPoliceLight(AddPolicePart(PrimitiveType.Cube, new Vector3(0.35f, 1.8f, -0.3f), new Vector3(0.6f, 0.14f, 0.25f), new Color(1f, 0.1f, 0.1f)).GetComponent<Renderer>().material);
 
         // The officer, in a hi-vis vest, beside where the bus stops.
-        Vector3 officer = policeBusStopLocal + new Vector3(1.9f, 0f, 1.5f);
-        AddPolicePart(PrimitiveType.Capsule, officer + new Vector3(0f, 0.9f, 0f), new Vector3(0.5f, 0.9f, 0.5f), navy);
-        AddPolicePart(PrimitiveType.Cube, officer + new Vector3(0f, 1.2f, 0f), new Vector3(0.55f, 0.45f, 0.4f), new Color(0.85f, 1f, 0.1f));
+        Vector3 officerSpot = policeBusStopLocal + new Vector3(1.9f, 0f, 1.5f);
+        SpawnOfficer(policeVisual.transform.TransformPoint(officerSpot), rotation);
+        if (officer == null)
+        {
+            AddPolicePart(PrimitiveType.Capsule, officerSpot + new Vector3(0f, 0.9f, 0f), new Vector3(0.5f, 0.9f, 0.5f), navy);
+            AddPolicePart(PrimitiveType.Cube, officerSpot + new Vector3(0f, 1.2f, 0f), new Vector3(0.55f, 0.45f, 0.4f), new Color(0.85f, 1f, 0.1f));
+        }
 
         // Cones from the lane's edge out onto the shoulder, leading the bus in.
         for (int i = 0; i < 6; i++)
@@ -1902,6 +2354,28 @@ public class TripManager : NetworkBehaviour
         }
     }
 
+    private Transform FindPoliceChild(string name)
+    {
+        foreach (Transform t in policeVisual.GetComponentsInChildren<Transform>(true))
+        {
+            if (t.name == name)
+                return t;
+        }
+        return null;
+    }
+
+    private void SpawnOfficer(Vector3 at, Quaternion carFacing)
+    {
+        if (officerTemplate == null)
+            return;
+        GameObject copy = Instantiate(officerTemplate, policeVisual.transform);
+        copy.name = "PoliceOfficer";
+        copy.SetActive(true);
+        officer = copy.AddComponent<PoliceOfficer>();
+        // Facing the road (the model's -X side is the lanes).
+        officer.Place(at, Quaternion.LookRotation(carFacing * Vector3.left, Vector3.up));
+    }
+
     private GameObject AddPolicePart(PrimitiveType shape, Vector3 localPosition, Vector3 scale, Color color)
     {
         GameObject part = RuntimeMaterials.Primitive(shape);
@@ -1918,6 +2392,7 @@ public class TripManager : NetworkBehaviour
         // Clients don't know the bus until they look for it (for the stop's facing).
         if (vehicle == null)
             vehicle = FindAnyObjectByType<Vehicle>();
+        UpdateRadarFlash();
 
         // The light bar flashes, one side then the other.
         for (int i = 0; i < policeLights.Count; i++)

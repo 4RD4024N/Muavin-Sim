@@ -69,6 +69,7 @@ public class WorldEnvironment : NetworkBehaviour
 
     private static readonly int WetnessId = Shader.PropertyToID("_MuavinWetness");
     private static readonly int WindId = Shader.PropertyToID("_MuavinWind");
+    private static readonly int RainId = Shader.PropertyToID("_MuavinRain");
     private static readonly int WindDirId = Shader.PropertyToID("_MuavinWindDir");
     private static readonly int WindowsLitId = Shader.PropertyToID("_MuavinWindowsLit");
     private static readonly int ShopsLitId = Shader.PropertyToID("_MuavinShopsLit");
@@ -80,6 +81,9 @@ public class WorldEnvironment : NetworkBehaviour
     public float Darkness { get; private set; }
     public float Rain => rain;
     public float Wetness => wetness;
+    // 0..1: how thick the morning mist is now.
+    public float MorningMist { get; private set; }
+    [SerializeField, Range(0f, 1f)] private float morningMistStrength = 0.85f;
     public string ClockText => $"{Mathf.FloorToInt(hour):00}:{Mathf.FloorToInt(hour % 1f * 60f):00}";
 
     public static string WeatherName(Weather weather) => weather switch
@@ -185,13 +189,20 @@ public class WorldEnvironment : NetworkBehaviour
         float golden = Mathf.InverseLerp(-1f, 3f, elevation) * (1f - Mathf.InverseLerp(6f, 22f, elevation)) * (1f - cloudiness);
         Darkness = 1f - Mathf.InverseLerp(0.15f, 0.6f, daylight);
         float overcast = cloudiness;
+        // Twilight: the sun just under the horizon - the sky going violet-blue.
+        float twilight = Mathf.InverseLerp(-8f, -2f, elevation) * (1f - Mathf.InverseLerp(-1f, 3f, elevation)) * (1f - 0.7f * cloudiness);
+        // Morning mist: thick around sunrise, burnt off by mid-morning; thinner in rain (which
+        // brings its own murk).
+        MorningMist = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(sunriseHour - 1.2f, sunriseHour, hour))
+                      * (1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(sunriseHour + 1.8f, sunriseHour + 3.5f, hour)))
+                      * (1f - 0.6f * rain) * morningMistStrength;
 
         if (sun != null)
         {
             float lowSun = 1f - Mathf.InverseLerp(4f, 30f, elevation);
             Color sunColor = Color.Lerp(new Color(1f, 0.96f, 0.9f), new Color(1f, 0.58f, 0.32f), lowSun);
             Color moonColor = new Color(0.55f, 0.65f, 1f);
-            float sunIntensity = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-1f, 10f, elevation)) * (1f - 0.75f * overcast);
+            float sunIntensity = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-1f, 10f, elevation)) * (1f - 0.75f * overcast) * (1f - 0.45f * MorningMist);
             float moonIntensity = 0.22f * Mathf.InverseLerp(-1f, -8f, elevation) * (1f - 0.7f * overcast);
             // Light travels west in the morning, north at noon, east in the evening.
             float travel = 270f + day * 180f;
@@ -207,7 +218,7 @@ public class WorldEnvironment : NetworkBehaviour
                 sun.color = moonColor;
                 sun.intensity = moonIntensity;
             }
-            sun.shadowStrength = Mathf.Lerp(0.95f, 0.25f, overcast);
+            sun.shadowStrength = Mathf.Lerp(0.95f, 0.25f, Mathf.Max(overcast, MorningMist * 0.7f));
         }
 
         // Ambient and fog: blue-white by day, grey under clouds, dark blue at night.
@@ -215,13 +226,23 @@ public class WorldEnvironment : NetworkBehaviour
         Color night = new Color(0.075f, 0.085f, 0.13f); // moonlit, not pitch black
         float dim = Mathf.Lerp(1f, 0.7f, overcast * rain + overcast * 0.2f);
         RenderSettings.ambientSkyColor = Color.Lerp(night, skyDay * dim, daylight);
-        RenderSettings.ambientEquatorColor = Color.Lerp(night * 0.8f, skyDay * 0.75f * dim, daylight);
+        Color equator = Color.Lerp(night * 0.8f, skyDay * 0.75f * dim, daylight);
+        // Low sun: the horizon glows warm; twilight: violet.
+        equator = Color.Lerp(equator, new Color(0.95f, 0.55f, 0.38f) * 0.8f, golden * 0.55f);
+        equator = Color.Lerp(equator, new Color(0.32f, 0.26f, 0.45f), twilight * 0.5f);
+        RenderSettings.ambientEquatorColor = equator;
         RenderSettings.ambientGroundColor = Color.Lerp(night * 0.5f, new Color(0.3f, 0.28f, 0.25f) * dim, daylight);
         RenderSettings.reflectionIntensity = Mathf.Lerp(0.15f, 1f, daylight);
         Color haze = Color.Lerp(new Color(0.72f, 0.8f, 0.9f), new Color(0.6f, 0.62f, 0.65f), overcast);
-        RenderSettings.fogColor = Color.Lerp(new Color(0.03f, 0.035f, 0.06f), haze * dim, daylight);
-        // Where the fog all but hides things (~93%): far on a clear day, closer under cloud and rain.
+        Color fog = Color.Lerp(new Color(0.03f, 0.035f, 0.06f), haze * dim, daylight);
+        fog = Color.Lerp(fog, new Color(1f, 0.66f, 0.48f) * Mathf.Lerp(0.5f, 0.95f, daylight), golden * 0.6f); // sunset haze
+        fog = Color.Lerp(fog, new Color(0.24f, 0.2f, 0.36f), twilight * 0.45f);
+        fog = Color.Lerp(fog, new Color(0.82f, 0.84f, 0.86f) * Mathf.Lerp(0.35f, 1f, daylight), MorningMist * 0.85f); // pale mist
+        RenderSettings.fogColor = fog;
+        // Where the fog all but hides things (~93%): far on a clear day, closer under cloud and
+        // rain, and down to a couple of hundred meters in the morning mist.
         float fogEnd = Mathf.Lerp(Mathf.Lerp(1100f, 850f, overcast), 520f, rain);
+        fogEnd = Mathf.Lerp(fogEnd, 150f, MorningMist);
         RenderSettings.fogDensity = 1.63f / fogEnd;
         RenderSettings.fogStartDistance = 0f;
         RenderSettings.fogEndDistance = fogEnd;
@@ -229,7 +250,10 @@ public class WorldEnvironment : NetworkBehaviour
         if (sky != null)
         {
             sky.SetFloat("_Exposure", Mathf.Lerp(0.06f, Mathf.Lerp(1.3f, 0.75f, overcast), daylight));
-            sky.SetColor("_SkyTint", Color.Lerp(new Color(0.5f, 0.5f, 0.5f), new Color(0.42f, 0.43f, 0.45f), overcast));
+            sky.SetColor("_SkyTint", Color.Lerp(Color.Lerp(new Color(0.5f, 0.5f, 0.5f), new Color(0.52f, 0.42f, 0.6f), twilight),
+                new Color(0.42f, 0.43f, 0.45f), overcast));
+            // A thicker atmosphere reddens the low sun's sky (the procedural sky does the rest).
+            sky.SetFloat("_AtmosphereThickness", Mathf.Lerp(1f, 1.7f, Mathf.Max(golden, twilight * 0.8f)));
             sky.SetFloat("_SunSize", Mathf.Lerp(0.04f, 0f, overcast));
             sky.SetColor("_GroundColor", Color.Lerp(night, haze * 0.8f, daylight));
         }
@@ -250,6 +274,7 @@ public class WorldEnvironment : NetworkBehaviour
             road.material.SetFloat("_Smoothness", Mathf.Lerp(road.dry, 0.82f, wetness));
 
         Shader.SetGlobalFloat(WetnessId, wetness);
+        Shader.SetGlobalFloat(RainId, rain);
         Shader.SetGlobalFloat(WindId, Mathf.Lerp(0.35f, 0.9f, cloudiness) + rain * 0.5f);
         float windAngle = (35f + Mathf.Sin(Time.time * 0.013f) * 40f) * Mathf.Deg2Rad;
         Shader.SetGlobalVector(WindDirId, new Vector4(Mathf.Cos(windAngle), 0f, Mathf.Sin(windAngle), 0f));

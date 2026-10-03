@@ -111,6 +111,7 @@ public static class BaggageSceneSetup
 
         modelInstance.transform.SetParent(wrapper.transform, false);
         modelInstance.transform.localPosition = -localCenter;
+        ApplyBagMaterials(modelInstance);
 
         BoxCollider collider = wrapper.AddComponent<BoxCollider>();
         collider.center = Vector3.zero;
@@ -130,6 +131,62 @@ public static class BaggageSceneSetup
 
         BaggagePickup baggagePickup = wrapper.AddComponent<BaggagePickup>();
         baggagePickup.SetData(data, size, colorIndex, poolIndex);
+    }
+
+    // The bag models' materials as project-owned URP Lit copies (Assets/Materials/Bags, made
+    // once - later edits kept), like the bus's. Their handles came without any material (the
+    // glTF primitive has none; glTFast's default stood in and drew pink); they get Bag_Handle,
+    // a dark rubbery grey.
+    private const string BagMaterialFolder = "Assets/Materials/Bags";
+
+    private static void ApplyBagMaterials(GameObject model)
+    {
+        foreach (Renderer renderer in model.GetComponentsInChildren<Renderer>(true))
+        {
+            Material[] materials = renderer.sharedMaterials;
+            if (materials.Length == 0)
+                materials = new Material[1];
+            for (int i = 0; i < materials.Length; i++)
+                materials[i] = BagMaterial(materials[i]);
+            renderer.sharedMaterials = materials;
+        }
+    }
+
+    private static Material BagMaterial(Material source)
+    {
+        // No material in the model: glTFast's stand-in default (pink in URP) - the handle.
+        if (source != null && source.name.StartsWith("glTF-Default"))
+            source = null;
+        string name = source != null ? source.name : "Bag_Handle";
+        foreach (char bad in System.IO.Path.GetInvalidFileNameChars())
+            name = name.Replace(bad, '_');
+        string path = $"{BagMaterialFolder}/{name}.mat";
+        Material existing = AssetDatabase.LoadAssetAtPath<Material>(path);
+        if (existing != null)
+            return existing;
+        if (!AssetDatabase.IsValidFolder(BagMaterialFolder))
+            AssetDatabase.CreateFolder("Assets/Materials", "Bags");
+
+        Color color = new Color(0.1f, 0.1f, 0.11f); // the handle
+        float metallic = 0f, smoothness = 0.35f;
+        if (source != null)
+        {
+            if (source.HasProperty("baseColorFactor"))
+                color = source.GetColor("baseColorFactor");
+            else if (source.HasProperty("_BaseColor"))
+                color = source.GetColor("_BaseColor");
+            if (source.HasProperty("metallicFactor"))
+                metallic = source.GetFloat("metallicFactor");
+            if (source.HasProperty("roughnessFactor"))
+                smoothness = 1f - source.GetFloat("roughnessFactor");
+        }
+        Material material = new Material(Shader.Find("Universal Render Pipeline/Lit")) { name = name };
+        material.SetColor("_BaseColor", color);
+        material.SetFloat("_Metallic", metallic);
+        material.SetFloat("_Smoothness", smoothness);
+        material.SetFloat("_Cull", (float)UnityEngine.Rendering.CullMode.Off); // the models are double-sided
+        AssetDatabase.CreateAsset(material, path);
+        return material;
     }
 
     // Imported glTF roots have no collider of their own (same situation the bus model

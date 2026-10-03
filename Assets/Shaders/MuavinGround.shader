@@ -228,6 +228,13 @@ Shader "MuavinSim/Ground"
                 smoothness = lerp(smoothness, 0.86, wet);
                 smoothness = lerp(smoothness, 0.97, puddle);
                 normalWS = normalize(lerp(normalWS, n, saturate(wet * 0.5 + puddle)));
+                // While it rains the standing water ripples with the drops.
+                half rippling = puddle * saturate(_MuavinRain * 1.5);
+                if (rippling > 0.01)
+                {
+                    float2 slope = MuavinRipples(ground * 5.0, SNAP_TILES * 5.0, _Time.y);
+                    normalWS = normalize(normalWS + half3(slope.x, 0.0, slope.y) * (0.35 * rippling));
+                }
 
                 SurfaceData surface = (SurfaceData)0;
                 surface.albedo = albedo;

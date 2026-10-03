@@ -53,6 +53,13 @@ public class PickupInteractable : Interactable
     {
         if (!IsServer || IsHeld || IsPlaced || Body == null)
             return;
+        float hit = collision.relativeVelocity.magnitude;
+        if (hit > 1.8f && Time.time - lastImpactTime > 0.12f)
+        {
+            lastImpactTime = Time.time;
+            Vector3 at = collision.contactCount > 0 ? collision.GetContact(0).point : transform.position;
+            ImpactClientRpc(at, Mathf.InverseLerp(1.8f, 12f, hit));
+        }
         float speed = flightVelocity.magnitude;
         if (speed < knockDownSpeed)
             return;
@@ -62,6 +69,35 @@ public class PickupInteractable : Interactable
         float push = Mathf.Clamp(speed * 0.45f, 3f, 8f);
         Vector3 point = collision.contactCount > 0 ? collision.GetContact(0).point : collision.collider.bounds.center;
         person.ServerKnockDown(flightVelocity.normalized * push + Vector3.up * 0.8f, point);
+    }
+
+    // Landing and knocking into things (seen by the server, heard by everyone): a thud, deeper
+    // for bigger things, louder the harder it hit.
+    private static AudioClip[] impactClips;
+    private AudioSource impactSource;
+    private float lastImpactTime;
+
+    [ClientRpc]
+    private void ImpactClientRpc(Vector3 point, float strength)
+    {
+        if (impactClips == null)
+        {
+            impactClips = new AudioClip[3];
+            for (int i = 0; i < impactClips.Length; i++)
+                impactClips[i] = ProceduralAudio.Clunk($"PickupThud{i}", 0.22f, 4100 + i);
+        }
+        if (impactSource == null)
+        {
+            impactSource = gameObject.AddComponent<AudioSource>();
+            impactSource.playOnAwake = false;
+            impactSource.spatialBlend = 1f;
+            impactSource.dopplerLevel = 0f;
+            impactSource.minDistance = 1.5f;
+            impactSource.maxDistance = 30f;
+        }
+        float size = bodyCollider != null ? bodyCollider.bounds.size.magnitude : 0.6f;
+        impactSource.pitch = Mathf.Clamp(1.5f - size * 0.6f, 0.75f, 1.6f) * Random.Range(0.93f, 1.07f);
+        impactSource.PlayOneShot(impactClips[Random.Range(0, impactClips.Length)], Mathf.Lerp(0.25f, 1f, strength) * GameAudio.EffectsVolume);
     }
 
     private void Awake()

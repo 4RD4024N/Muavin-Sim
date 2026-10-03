@@ -118,6 +118,9 @@ public class RoadGenerator : NetworkBehaviour
         vehicle = GetComponent<Vehicle>();
         Instance = this;
         route = BuildRoute(fixedRoute);
+        // A bus spawned from a prefab can't point at the scene's route model: found by name.
+        if (fixedRouteRoot == null && fixedRoute != null && fixedRoute.Length > 1)
+            fixedRouteRoot = GameObject.Find("Route_AnkaraKirikkale");
 
         if (roadMaterial == null)
             roadMaterial = NewMaterial(new Color(0.12f, 0.12f, 0.13f));
