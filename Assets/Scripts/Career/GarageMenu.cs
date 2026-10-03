@@ -16,14 +16,37 @@ public class GarageMenu : MonoBehaviour
     private Text listText;
     private readonly Button[] rows = new Button[BusCatalog.All.Length];
     private readonly Text[] rowLabels = new Text[BusCatalog.All.Length];
-    private Text title, blurb, statsText, priceText, footer, notice;
-    private readonly Image[] bars = new Image[7];
+    private Text title, blurb, perk, priceText, footer, notice;
+    private readonly Image[] bars = new Image[StatCount];
+    private readonly Text[] statNames = new Text[StatCount];
+    private readonly Text[] statValues = new Text[StatCount];
     private Button buyButton, useButton, sellButton;
     private Text buyLabel, useLabel, sellLabel;
     private int selected;
     private float noticeUntil;
 
-    private static readonly string[] StatNames = { "Motor gücü", "Azami hız", "Koltuk", "Konfor", "Dayanıklılık", "Yakıt deposu", "Bagaj bölmesi" };
+    private const int StatCount = 11;
+    private static readonly string[] StatNames =
+    {
+        "Motor gücü", "Azami hız", "Koltuk", "Konfor", "Yolcu keyfi", "Dayanıklılık", "Yakıt deposu", "Yakıt verimi",
+        "Bilet ücreti", "Bahşiş", "Bagaj bölmesi",
+    };
+
+    // The stat's value as shown, and as a number where more is better (for the bar).
+    private static (string shown, float value) Stat(BusCatalog.Spec s, int i) => i switch
+    {
+        0 => ($"{s.horsepower:0} hp", s.horsepower),
+        1 => ($"{s.topKmh:0} km/s", s.topKmh),
+        2 => ($"{s.seats}", s.seats),
+        3 => ($"%{s.comfort * 100f:0}", s.comfort),
+        4 => (s.moodPerMinute > 0f ? $"+{s.moodPerMinute:0.#} / dk" : "-", s.moodPerMinute),
+        5 => ($"%{s.reliability * 100f:0}", s.reliability),
+        6 => ($"{s.tankLiters:0} L", s.tankLiters),
+        7 => ($"%{100f / Mathf.Max(0.1f, s.fuelUse):0}", 1f / Mathf.Max(0.1f, s.fuelUse)),
+        8 => ($"%{s.fareFactor * 100f:0}", s.fareFactor),
+        9 => ($"%{s.tipFactor * 100f:0}", s.tipFactor),
+        _ => ($"{s.bays}", s.bays),
+    };
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Create()
@@ -111,11 +134,13 @@ public class GarageMenu : MonoBehaviour
         title = Label(card.transform, "", 32, FontStyle.Bold, new Vector2(200f, 270f), new Vector2(780f, 46f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
         blurb = Label(card.transform, "", 20, FontStyle.Italic, new Vector2(200f, 215f), new Vector2(780f, 56f), TextAnchor.UpperLeft, UiTheme.TextMuted);
         blurb.horizontalOverflow = HorizontalWrapMode.Wrap;
-        statsText = Label(card.transform, "", 21, FontStyle.Normal, new Vector2(40f, 20f), new Vector2(460f, 330f), TextAnchor.UpperLeft, UiTheme.TextPrimary);
-        statsText.lineSpacing = 1.42f;
+        perk = Label(card.transform, "", 20, FontStyle.Bold, new Vector2(200f, 168f), new Vector2(780f, 30f), TextAnchor.MiddleLeft, new Color(1f, 0.79f, 0.29f));
         for (int b = 0; b < bars.Length; b++)
         {
-            GameObject track = Box(card.transform, $"Track{b}", new Vector2(470f, 166f - b * 39f), new Vector2(300f, 14f), new Color(1f, 1f, 1f, 0.12f), UiTheme.FieldSprite);
+            float y = 130f - b * 28f;
+            statNames[b] = Label(card.transform, StatNames[b], 19, FontStyle.Normal, new Vector2(-70f, y), new Vector2(240f, 26f), TextAnchor.MiddleLeft, UiTheme.TextMuted);
+            statValues[b] = Label(card.transform, "", 19, FontStyle.Bold, new Vector2(130f, y), new Vector2(160f, 26f), TextAnchor.MiddleRight, UiTheme.TextPrimary);
+            GameObject track = Box(card.transform, $"Track{b}", new Vector2(400f, y), new Vector2(300f, 12f), new Color(1f, 1f, 1f, 0.12f), UiTheme.FieldSprite);
             GameObject fill = Box(track.transform, "Fill", Vector2.zero, new Vector2(300f, 14f), UiTheme.Accent, UiTheme.FieldSprite);
             RectTransform fillRect = (RectTransform)fill.transform;
             fillRect.anchorMin = fillRect.anchorMax = fillRect.pivot = new Vector2(0f, 0.5f);
@@ -124,8 +149,8 @@ public class GarageMenu : MonoBehaviour
             fillRect.anchoredPosition = Vector2.zero;
             bars[b] = fill.GetComponent<Image>();
         }
-        priceText = Label(card.transform, "", 24, FontStyle.Bold, new Vector2(200f, -150f), new Vector2(780f, 40f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
-        notice = Label(card.transform, "", 20, FontStyle.Normal, new Vector2(200f, -195f), new Vector2(780f, 40f), TextAnchor.MiddleLeft, UiTheme.Warning);
+        priceText = Label(card.transform, "", 24, FontStyle.Bold, new Vector2(200f, -188f), new Vector2(780f, 40f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
+        notice = Label(card.transform, "", 20, FontStyle.Normal, new Vector2(200f, -222f), new Vector2(780f, 36f), TextAnchor.MiddleLeft, UiTheme.Warning);
 
         buyButton = Action(card.transform, new Vector2(-20f, -280f), "Satın al", OnBuy, out buyLabel);
         useButton = Action(card.transform, new Vector2(250f, -280f), "Seferde kullan", OnUse, out useLabel);
@@ -172,26 +197,22 @@ public class GarageMenu : MonoBehaviour
 
         BusCatalog.Spec spec = BusCatalog.Get(selected);
         title.text = spec.name;
-        blurb.text = spec.blurb + (spec.model == "Bus_Big" ? "" : "\n<color=#8F96A3>(Kendi modeli hazırlanıyor - şimdilik standart kasa, kendi renginde.)</color>");
-        float[] values = { spec.horsepower, spec.topKmh, spec.seats, spec.comfort, spec.reliability, spec.tankLiters, spec.bays };
-        string[] shown =
-        {
-            $"{spec.horsepower:0} hp", $"{spec.topKmh:0} km/s", $"{spec.seats}", $"%{spec.comfort * 100f:0}", $"%{spec.reliability * 100f:0}",
-            $"{spec.tankLiters:0} L", $"{spec.bays}",
-        };
-        var text = new System.Text.StringBuilder();
+        blurb.text = spec.blurb;
+        perk.text = spec.perk;
+        // Against the one in service: green where it's better, red where worse.
+        BusCatalog.Spec current = BusCatalog.Get(inService);
         for (int b = 0; b < bars.Length; b++)
         {
-            float max = 0f;
+            float max = 0.001f;
             foreach (BusCatalog.Spec other in BusCatalog.All)
-            {
-                float[] o = { other.horsepower, other.topKmh, other.seats, other.comfort, other.reliability, other.tankLiters, other.bays };
-                max = Mathf.Max(max, o[b]);
-            }
-            text.Append($"{StatNames[b]}:  <b>{shown[b]}</b>\n");
-            ((RectTransform)bars[b].transform).sizeDelta = new Vector2(300f * Mathf.Clamp01(values[b] / Mathf.Max(0.001f, max)), 14f);
+                max = Mathf.Max(max, Stat(other, b).value);
+            var (shown, value) = Stat(spec, b);
+            float now = Stat(current, b).value;
+            statValues[b].text = shown;
+            ((RectTransform)bars[b].transform).sizeDelta = new Vector2(300f * Mathf.Clamp01(value / max), 12f);
+            bars[b].color = selected == inService || Mathf.Approximately(value, now) ? UiTheme.Accent
+                : value > now ? UiTheme.Success : UiTheme.Danger;
         }
-        statsText.text = text.ToString();
 
         bool owned = Fleet.Owns(selected);
         priceText.text = owned ? $"Senin.  Satarsan: {Fleet.ResaleValue(selected):N0} TL" : spec.price == 0 ? "Başlangıç otobüsü" : $"Fiyat: {spec.price:N0} TL   ·   Seviye {spec.unlockLevel}";

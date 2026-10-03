@@ -146,6 +146,9 @@ public static class PlayerSceneSetup
         SetupTicketMenu();
         SetupMultiplayerMenu();
 
+        foreach (GameObject root in scene.GetRootGameObjects())
+            KeepWhenOwnerLeaves(root);
+
         EditorSceneManager.MarkSceneDirty(scene);
         bool saved = EditorSceneManager.SaveScene(scene, scenePath);
         AssetDatabase.SaveAssets();
@@ -154,6 +157,15 @@ public static class PlayerSceneSetup
             Debug.LogError("Scene save failed.");
 
         Debug.Log("Multiplayer foundation setup complete.");
+    }
+
+    // The world's network objects stay when the client owning them leaves (driving the bus,
+    // holding a bag or a glass): Netcode would otherwise despawn them with that client - the
+    // whole bus gone. They go back to the server instead (Vehicle frees the wheel).
+    private static void KeepWhenOwnerLeaves(GameObject root)
+    {
+        foreach (NetworkObject networkObject in root.GetComponentsInChildren<NetworkObject>(true))
+            networkObject.DontDestroyWithOwner = true;
     }
 
     private static void DestroyIfExists(string name)
@@ -234,6 +246,7 @@ public static class PlayerSceneSetup
 
         var playerControllerType = typeof(PlayerController);
         var comp = player.AddComponent(playerControllerType);
+        player.AddComponent<PlayerNetInfo>(); // name tag and ping
 
         playerControllerType.GetField("cameraTransform", PrivateInstance)?.SetValue(comp, cam.transform);
         playerControllerType.GetField("visualBody", PrivateInstance)?.SetValue(comp, humanoidRoot.transform);
@@ -784,6 +797,7 @@ public static class PlayerSceneSetup
         engineSound.transform.SetParent(bus.transform, false);
         engineSound.transform.position = new Vector3(hullBounds.max.x - 1f, wheelCenterHeight + 0.5f, hullBounds.center.z);
         VehicleEngineAudio engineAudio = engineSound.AddComponent<VehicleEngineAudio>();
+        engineSound.GetComponent<AudioSource>().playOnAwake = false; // its clip is made at run time; it starts it itself
         typeof(VehicleEngineAudio).GetField("vehicle", PrivateInstance)?.SetValue(engineAudio, vehicle);
 
         // Brake squeal from wheel height, mid-bus.
@@ -4779,6 +4793,7 @@ public static class PlayerSceneSetup
                     EditorUtility.CopySerialized(sceneRoad, road); // the route (its model is found by name at run time)
                 SetupBusFinish(variant);
                 variant.name = model;
+                KeepWhenOwnerLeaves(variant);
                 prefabs[i] = PrefabUtility.SaveAsPrefabAsset(variant, $"{BusPrefabFolder}/{model}.prefab");
                 Object.DestroyImmediate(variant);
                 Debug.Log($"[Buses] {model}: prefab built.");
@@ -4871,7 +4886,8 @@ public static class PlayerSceneSetup
         Slider fovSlider = CreateSlider(settings, "FovSlider", 50f, 100f, 60f);
         Text distanceLabel = CreateLabel(settings, "Kamera uzaklığı (TPS)", 16, FontStyle.Normal);
         Slider distanceSlider = CreateSlider(settings, "DistanceSlider", 0.6f, 2f, 1f);
-        Button headBobButton = CreateButton(settings, "Kafa sallanması: Açık");
+        Button[] viewButtons = CreateButtonRow(settings, "ViewRow", "Kafa sallanması: Açık", "Oyuncu isimleri: Açık");
+        Button headBobButton = viewButtons[0];
         CreateMenuSpacer(settings, 10f);
         Button resumeButton = CreateButton(settings, "Devam");
         Button controlsButton = CreateButton(settings, "Kontroller");
@@ -4927,6 +4943,7 @@ public static class PlayerSceneSetup
         Set("resumeButton", resumeButton);
         Set("controlsButton", controlsButton);
         Set("headBobButton", headBobButton);
+        Set("namesButton", viewButtons[1]);
         Set("mainMenuButton", mainMenuButton);
         Set("quitButton", quitButton);
         Set("devRoot", devRoot);
@@ -5545,8 +5562,11 @@ public static class PlayerSceneSetup
     {
         GameObject row = new GameObject(name, typeof(RectTransform));
         row.transform.SetParent(parent, false);
-        row.AddComponent<LayoutElement>().preferredHeight = 40f;
+        LayoutElement rowLayout = row.AddComponent<LayoutElement>();
+        rowLayout.preferredHeight = 40f;
+        rowLayout.flexibleHeight = 0f; // not stretched into a card's spare room
         HorizontalLayoutGroup layout = row.AddComponent<HorizontalLayoutGroup>();
+        layout.childForceExpandHeight = false;
         layout.spacing = 8f;
         layout.childForceExpandWidth = true;
         layout.childControlWidth = true;

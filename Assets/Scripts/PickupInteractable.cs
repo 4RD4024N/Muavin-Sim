@@ -80,7 +80,9 @@ public class PickupInteractable : Interactable
     [ClientRpc]
     private void ImpactClientRpc(Vector3 point, float strength)
     {
-        if (impactClips == null)
+        // Unity null too: a runtime clip held only by a static field is unloaded with the scene
+        // (back to the title and into another game), leaving destroyed clips behind.
+        if (impactClips == null || impactClips[0] == null)
         {
             impactClips = new AudioClip[3];
             for (int i = 0; i < impactClips.Length; i++)
@@ -115,12 +117,23 @@ public class PickupInteractable : Interactable
         holderClientId.OnValueChanged += HandleHolderChanged;
         isPlaced.OnValueChanged += HandlePlacedChanged;
         ApplyHolderState(holderClientId.Value);
+        if (IsServer)
+            NetworkManager.OnClientDisconnectCallback += HandleClientLeft;
+    }
+
+    // Server: whoever held it left the game - it drops where it is, the server's again.
+    private void HandleClientLeft(ulong clientId)
+    {
+        if (IsSpawned && holderClientId.Value == clientId)
+            ServerRelease();
     }
 
     public override void OnNetworkDespawn()
     {
         holderClientId.OnValueChanged -= HandleHolderChanged;
         isPlaced.OnValueChanged -= HandlePlacedChanged;
+        if (NetworkManager != null)
+            NetworkManager.OnClientDisconnectCallback -= HandleClientLeft;
 
         // A successful delivery (RequestDeliverServerRpc) despawns this object while it's
         // still held - without this, the holder's PlayerController.heldPickup/heldBaggage

@@ -289,6 +289,11 @@ public class TripManager : NetworkBehaviour
     private GameObject tireShop;
     private GameObject fuelStation;
     private GameObject radarVisual;
+    // Left behind: the stop, radar or checkpoint the bus has moved on from stays where it is
+    // until the camera is beyond the draw distance (RouteCulling.Range), then it goes - so it
+    // never vanishes in sight (or from under anyone still standing there).
+    private readonly List<(GameObject go, Bounds bounds)> retired = new List<(GameObject, Bounds)>();
+    private float retireCheck;
     private GameObject policeVisual;
     // Flashing light materials: which color property lights them, and its "on" color.
     private readonly List<(Material material, int property, Color on)> policeLights = new List<(Material, int, Color)>();
@@ -449,7 +454,16 @@ public class TripManager : NetworkBehaviour
         arrivedFollowers.Clear();
         yield return null;
 
-        old.NetworkObject.Despawn(true);
+        // The scene's own bus is despawned and kept, switched off (Netcode tells late joiners
+        // it's gone; destroying an in-scene object would leave them a ghost of it); a spawned one goes.
+        if (old.NetworkObject.IsSceneObject == true)
+        {
+            old.NetworkObject.Despawn(false);
+            old.gameObject.SetActive(false);
+            old.gameObject.name = "Bus (parked)";
+        }
+        else
+            old.NetworkObject.Despawn(true);
         GameObject made = Instantiate(BusPrefab(index), position, rotation);
         made.name = "Bus";
         made.GetComponent<NetworkObject>().Spawn();
@@ -598,7 +612,51 @@ public class TripManager : NetworkBehaviour
             Destroy(radarVisual);
         if (policeVisual != null)
             Destroy(policeVisual);
+        foreach ((GameObject go, Bounds _) in retired)
+        {
+            if (go != null)
+                Destroy(go);
+        }
+        retired.Clear();
         base.OnDestroy();
+    }
+
+    private void Retire(GameObject go)
+    {
+        Bounds bounds = new Bounds(go.transform.position, Vector3.one);
+        foreach (Renderer r in go.GetComponentsInChildren<Renderer>())
+            bounds.Encapsulate(r.bounds);
+        retired.Add((go, bounds));
+    }
+
+    // Every peer, a few times a second: what was left behind and is now beyond the draw
+    // distance of this machine's camera goes.
+    private void TickRetired()
+    {
+        retireCheck -= Time.unscaledDeltaTime;
+        if (retireCheck > 0f || retired.Count == 0)
+            return;
+        retireCheck = 0.5f;
+        Camera cam = Camera.main;
+        if (cam == null)
+            return;
+        Vector3 eye = cam.transform.position;
+        float range = RouteCulling.Range + 50f;
+        for (int i = retired.Count - 1; i >= 0; i--)
+        {
+            (GameObject go, Bounds bounds) = retired[i];
+            if (go != null && bounds.SqrDistance(eye) < range * range)
+                continue;
+            if (go != null)
+                Destroy(go);
+            retired.RemoveAt(i);
+        }
+        if (retired.Count == 0 && CurrentStop == StopKind.None)
+        {
+            RouteBuildings.Instance?.ClearArea(null);
+            RoadsideGrass.Instance?.ClearArea(null);
+            RouteSigns.Instance?.ClearArea(null);
+        }
     }
 
     private void FindBus()
@@ -714,7 +772,7 @@ public class TripManager : NetworkBehaviour
 
     private void StartTrip(bool first)
     {
-        if (vehicle == null)
+        if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             vehicle = FindAnyObjectByType<Vehicle>();
         // The host's bus in service - on its own body: swapped in first if it isn't.
         int wanted = Fleet.Active;
@@ -730,7 +788,8 @@ public class TripManager : NetworkBehaviour
         Line line = CurrentLine;
         restStopDistance = line.restStopAt;
         destinationDistance = line.length - line.restStopAt;
-        farePerTicket = line.fare;
+        // The bus sets the price too: a luxury coach's tickets cost more (BusCatalog.fareFactor).
+        farePerTicket = Mathf.RoundToInt(line.fare * (vehicle != null ? vehicle.Spec.fareFactor : 1f) / 10f) * 10;
         originCity.Value = originName;
         destinationCity.Value = line.destination;
         tripNumber.Value++;
@@ -1208,7 +1267,7 @@ public class TripManager : NetworkBehaviour
             leftBehindPenalty = leftBehindCount.Value * leftBehindPenalty,
             missedStops = missedStops,
             missedStopPenalty = missedStops * missedStopPenalty,
-            tips = happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1) + drinkTips,
+            tips = Mathf.RoundToInt(happy * tipPerHappyPassenger * (Skills.Has(Skills.WarmWelcome) ? 2 : 1) * (vehicle != null ? vehicle.Spec.tipFactor : 1f)) + drinkTips,
             speedingTickets = speedingTickets,
             speedingFines = speedingFines,
             policeEvasions = policeEvasions,
@@ -1673,25 +1732,32 @@ public class TripManager : NetworkBehaviour
     // the road at Point_BusDoor, and a light column over the ones to drive to.
     private void RebuildStopVisual()
     {
-        if (stopVisual != null)
-            Destroy(stopVisual);
+        // Rebuilt where it stands (the same stop again): straight away; somewhere else (or no
+        // stop now): left standing until it's out of sight.
+        bool inPlace = CurrentStop != StopKind.None && stopVisual != null
+                       && Vector3.Distance(stopVisual.transform.position, stopPosition.Value) < 40f;
+        foreach (GameObject old in new[] { stopVisual, marketStand, tireShop, fuelStation, garageDesk })
+        {
+            if (old == null)
+                continue;
+            if (inPlace)
+                Destroy(old);
+            else
+                Retire(old);
+        }
         stopVisual = null;
-        if (marketStand != null)
-            Destroy(marketStand);
         marketStand = null;
-        if (tireShop != null)
-            Destroy(tireShop);
         tireShop = null;
-        if (fuelStation != null)
-            Destroy(fuelStation);
         fuelStation = null;
-        if (garageDesk != null)
-            Destroy(garageDesk);
         garageDesk = null;
         if (CurrentStop == StopKind.None)
         {
-            RouteBuildings.Instance?.ClearArea(null);
-            RoadsideGrass.Instance?.ClearArea(null);
+            // The buildings come back under it once the last one left behind is gone.
+            if (retired.Count == 0)
+            {
+                RouteBuildings.Instance?.ClearArea(null);
+                RoadsideGrass.Instance?.ClearArea(null);
+            }
             return;
         }
         if (CurrentStop == StopKind.RestStop)
@@ -2159,11 +2225,11 @@ public class TripManager : NetworkBehaviour
     {
         if (radarVisual != null)
         {
-            // Passed: it stays a few seconds (the flash, and not vanishing beside the bus).
+            // Moved on: a new one replaces it; passed: it stays until out of sight.
             if (RadarAhead)
                 Destroy(radarVisual);
             else
-                Destroy(radarVisual, 8f);
+                Retire(radarVisual);
         }
         radarVisual = null;
         if (!RadarAhead)
@@ -2262,7 +2328,12 @@ public class TripManager : NetworkBehaviour
             officer = null;
         }
         if (policeVisual != null)
-            Destroy(policeVisual);
+        {
+            if (PoliceAhead)
+                Destroy(policeVisual);
+            else
+                Retire(policeVisual); // the car and its lights stay by the road behind
+        }
         policeVisual = null;
         policeLights.Clear();
         if (!PoliceAhead)
@@ -2390,9 +2461,10 @@ public class TripManager : NetworkBehaviour
     private void Update()
     {
         // Clients don't know the bus until they look for it (for the stop's facing).
-        if (vehicle == null)
+        if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             vehicle = FindAnyObjectByType<Vehicle>();
         UpdateRadarFlash();
+        TickRetired();
 
         // The light bar flashes, one side then the other.
         for (int i = 0; i < policeLights.Count; i++)

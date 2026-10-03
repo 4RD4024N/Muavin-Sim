@@ -688,6 +688,86 @@ public class PlayerController : NetworkBehaviour
         UpdateFigurePose();
         if (IsOwner && drivingVehicle != null)
             UpdateDriveCameraFeel();
+        if (IsOwner)
+            KeepCameraClear();
+    }
+
+    // The third-person cameras (walking, and the chase view at the wheel) never go into the
+    // ground or through a wall: a sphere cast from the rig's pivot out to where the camera
+    // wants to be stops it short of the first thing in the way (not this player, not the bus
+    // being driven), and it never sits below the ground under it. Pulled in at once, eased
+    // back out.
+    private const float CameraRadius = 0.25f;
+    private float cameraReach = -1f;
+    private readonly RaycastHit[] cameraHits = new RaycastHit[16];
+
+    private void KeepCameraClear()
+    {
+        if (cameraTransform == null || cameraRigRoot == null || KnockedDown)
+            return;
+        Vector3 desired;
+        if (drivingVehicle != null)
+        {
+            if (cockpitView)
+                return;
+            desired = vehicleCameraLocalPosition * CameraDistance;
+        }
+        else if (seatedOn != null || currentInterior != null || cameraMode == CameraMode.Fps)
+        {
+            cameraReach = -1f;
+            return;
+        }
+        else
+            desired = (cameraMode == CameraMode.Tps ? tpsCameraLocalPosition : lockedTpsCameraLocalPosition) * CameraDistance;
+
+        Transform rig = cameraRigRoot.transform;
+        Transform parent = cameraTransform.parent;
+        Vector3 pivot = rig.position;
+        Vector3 wanted = parent.TransformPoint(desired);
+        Vector3 toCamera = wanted - pivot;
+        float full = toCamera.magnitude;
+        if (full < 0.01f)
+            return;
+        Vector3 direction = toCamera / full;
+
+        BoxCollider busBox = drivingVehicle != null ? drivingVehicle.GetComponent<BoxCollider>() : null;
+        float reach = full;
+        int count = Physics.SphereCastNonAlloc(pivot, CameraRadius, direction, cameraHits, full, ~0, QueryTriggerInteraction.Ignore);
+        for (int i = 0; i < count; i++)
+        {
+            Collider hit = cameraHits[i].collider;
+            if (hit == null || hit.transform.IsChildOf(transform)
+                || (drivingVehicle != null && hit.transform.IsChildOf(drivingVehicle.transform)))
+                continue;
+            // Started inside it (distance 0): ignored - the pivot is the player's own head.
+            if (cameraHits[i].distance <= 0f)
+                continue;
+            // At the wheel: whatever's in the bus (passengers, bags) isn't in the view's way.
+            if (drivingVehicle != null && busBox != null && busBox.bounds.Contains(cameraHits[i].point))
+                continue;
+            reach = Mathf.Min(reach, Mathf.Max(0.3f, cameraHits[i].distance - 0.05f));
+        }
+
+        // In at once, out gently.
+        cameraReach = cameraReach < 0f || reach < cameraReach ? reach : Mathf.MoveTowards(cameraReach, reach, Time.deltaTime * 6f);
+        Vector3 position = pivot + direction * cameraReach;
+
+        // Never under the ground beneath it (a gap in the colliders, a steep slope).
+        Vector3 above = new Vector3(position.x, Mathf.Max(position.y, pivot.y) + 1f, position.z);
+        int downs = Physics.RaycastNonAlloc(above, Vector3.down, cameraHits, 50f, ~0, QueryTriggerInteraction.Ignore);
+        float ground = float.MinValue;
+        for (int i = 0; i < downs; i++)
+        {
+            Collider hit = cameraHits[i].collider;
+            if (hit == null || hit.transform.IsChildOf(transform)
+                || (drivingVehicle != null && hit.transform.IsChildOf(drivingVehicle.transform)))
+                continue;
+            ground = Mathf.Max(ground, cameraHits[i].point.y);
+        }
+        if (ground > float.MinValue && ground <= pivot.y && position.y < ground + 0.3f)
+            position.y = ground + 0.3f;
+
+        cameraTransform.localPosition = parent.InverseTransformPoint(position);
     }
 
     // At the wheel: the view widens a little with speed (more in the chase view), and in the
@@ -1098,12 +1178,36 @@ public class PlayerController : NetworkBehaviour
         heldPickup.RequestRelease(throwDirection * force);
     }
 
+    // Fallen off the world (the stop it stood at was taken down as the bus left, a gap in the
+    // ground): far below the bus, or falling for seconds - put back beside the bus.
+    private float fallingFor;
+    private void CatchFall()
+    {
+        if (transform.parent != null || controller == null || !controller.enabled || controller.isGrounded)
+        {
+            fallingFor = 0f;
+            return;
+        }
+        fallingFor += Time.deltaTime;
+        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        bool farBelow = bus != null && transform.position.y < bus.transform.position.y - 25f;
+        if (!farBelow && fallingFor < 6f)
+            return;
+        fallingFor = 0f;
+        ResetPosition();
+        TripHud.Toast("Düştün - otobüsün yanına geri alındın.", WorldIcons.Kind.Info);
+    }
+
     public void ResetPosition()
     {
         if (!IsOwner)
             return;
 
+        // Beside the bus's front door (on the road it stands on), or the world's origin without one.
         Vector3 resetPosition = new Vector3(0f, 2f, 0f);
+        BusInterior interior = FindAnyObjectByType<BusInterior>();
+        if (interior != null)
+            resetPosition = interior.FrontDoorWorld + interior.DoorSideWorld * 1.5f + Vector3.up * 0.6f;
 
         LeaveBusInterior();
 
@@ -1383,6 +1487,7 @@ public class PlayerController : NetworkBehaviour
     {
         if (!IsOwner)
             return;
+        CatchFall();
 
         // A full-screen UI (TicketMenu) wants exclusive use of the mouse - freeze
         // completely rather than falling through to the movement/look code below, which

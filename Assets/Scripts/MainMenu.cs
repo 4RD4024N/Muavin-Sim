@@ -43,6 +43,10 @@ public class MainMenu : MonoBehaviour
     private Camera orbitCamera;
     private float orbitAngle;
     private float loadingStarted;
+    private bool wasInGame;
+    private static string droppedReason;
+    private bool joining;
+    private const float JoinGiveUpSeconds = 45f;
     private float tipTimer;
     private int tipIndex;
 
@@ -86,6 +90,21 @@ public class MainMenu : MonoBehaviour
         SceneManager.LoadScene(SceneManager.GetActiveScene().name);
     }
 
+    // A client whose game ended under it (kicked by the host, the host left, the connection
+    // lost) goes back to the title instead of standing in a dead world.
+    private void WatchConnection()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        bool inGame = manager != null && manager.IsListening;
+        if (wasInGame && !inGame && state == State.Hidden)
+        {
+            string reason = manager != null ? manager.DisconnectReason : null;
+            droppedReason = string.IsNullOrEmpty(reason) ? "Oyunla bağlantı koptu." : reason;
+            ReturnToMainMenu();
+        }
+        wasInGame = inGame && state == State.Hidden;
+    }
+
     // --- States ---
 
     private void ShowTitle()
@@ -121,6 +140,11 @@ public class MainMenu : MonoBehaviour
             profileLine.text = PlayerProfile.Exists
                 ? $"Muavin <b>{PlayerProfile.Name}</b>  ·  {PlayerProfile.Company}  ·  Seviye {CareerProgress.Level}  ·  Kasa {CareerProgress.Money} TL  ·  {BusCatalog.Get(Fleet.Active).name}"
                 : "Yeni bir kariyere başla";
+            if (!string.IsNullOrEmpty(droppedReason))
+            {
+                profileLine.text = $"<color=#F0A040>{droppedReason}</color>\n" + profileLine.text;
+                droppedReason = null;
+            }
         }
     }
 
@@ -151,6 +175,7 @@ public class MainMenu : MonoBehaviour
 
     private void Update()
     {
+        WatchConnection();
         switch (state)
         {
             case State.Title:
@@ -158,8 +183,12 @@ public class MainMenu : MonoBehaviour
             case State.Lobby:
                 OrbitBus();
                 // Joined (or hosted) from the lobby: on to loading.
-                if (state == State.Lobby && NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening)
+                if (state == State.Lobby && NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening
+                    && !NetworkManager.Singleton.ShutdownInProgress)
+                {
+                    joining = !NetworkManager.Singleton.IsServer;
                     BeginLoading();
+                }
                 break;
             case State.Loading:
                 UpdateLoading();
@@ -185,14 +214,52 @@ public class MainMenu : MonoBehaviour
         loadingFill.anchorMax = new Vector2(progress, 1f);
         loadingStatus.text = !player ? "Otogara bağlanılıyor..." : !trip ? "Sefer hazırlanıyor..." : "Yolcular perona geliyor...";
 
-        if ((player && trip && elapsed > 3f) || elapsed > 20f)
+        // In once the player is there (the trip a little later at most): never into a world
+        // the player hasn't arrived in.
+        if (player && (trip && elapsed > 3f || elapsed > 20f))
         {
+            joining = false;
             SetState(State.Hidden);
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;
+            return;
         }
-        if (manager == null || (!manager.IsListening && elapsed > 3f))
-            ShowTitle(); // the connection failed
+
+        // Connected but the world never came (a host that stopped answering mid-sync): give up.
+        if (manager != null && manager.IsListening && !player && elapsed > JoinGiveUpSeconds)
+        {
+            manager.Shutdown();
+            LoadingFailed("Oyun yüklenemedi - odayı kuran oyuncuyla bağlantı çok yavaş ya da koptu.");
+            return;
+        }
+
+        if (manager == null || (!manager.IsListening && elapsed > 1f))
+            LoadingFailed(manager != null ? manager.DisconnectReason : null); // the connection failed
+    }
+
+    // A join that fell through goes back to the lobby with the reason (wrong password, full
+    // room, a different game version, nobody answering at that address); a game of one's own
+    // back to the title.
+    private void LoadingFailed(string reason)
+    {
+        bool wasJoining = joining;
+        joining = false;
+        if (string.IsNullOrEmpty(reason))
+            reason = wasJoining
+                ? "Odaya bağlanılamadı - oda kapanmış olabilir ya da güvenlik duvarı bağlantıyı engelliyor."
+                : "Oyun başlatılamadı.";
+        if (wasJoining)
+        {
+            MultiplayerMenu lobby = FindAnyObjectByType<MultiplayerMenu>(FindObjectsInactive.Include);
+            if (lobby != null)
+            {
+                lobby.ReportJoinFailure(reason);
+                SetState(State.Lobby);
+                return;
+            }
+        }
+        droppedReason = reason;
+        ShowTitle();
     }
 
     // --- The camera circling the bus behind the title ---

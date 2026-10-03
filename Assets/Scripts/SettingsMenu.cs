@@ -29,6 +29,7 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Slider distanceSlider;
     [SerializeField] private Text distanceValueText;
     [SerializeField] private Button headBobButton;
+    [SerializeField] private Button namesButton;
     [SerializeField] private Button resumeButton;
     [SerializeField] private Button controlsButton;
     [SerializeField] private Button mainMenuButton;
@@ -57,6 +58,10 @@ public class SettingsMenu : MonoBehaviour
     private static readonly int[] MoneySteps = { 1000, 10000, -1000 };
     // The bus and the road (the server's): one per DevCommands.Command, in its order.
     [SerializeField] private Button[] commandButtons = new Button[0];
+
+    // In a game, everyone playing beside the settings (PlayerListPanel).
+    private PlayerListPanel playerList;
+    private RectTransform settingsCard;
 
     private float fpsTimer;
     private int fpsFrames;
@@ -94,6 +99,9 @@ public class SettingsMenu : MonoBehaviour
             fovSlider.wholeNumbers = true;
 
         headBobButton?.onClick.AddListener(() => { PlayerController.HeadBob = !PlayerController.HeadBob; UpdateLabels(); });
+        namesButton?.onClick.AddListener(() => { PlayerNetInfo.ShowNames = !PlayerNetInfo.ShowNames; UpdateLabels(); });
+        settingsCard = settingsRoot.transform.Find("SettingsCard") as RectTransform;
+        playerList = PlayerListPanel.Build(settingsRoot.transform, new Vector2(320f, 0f), new Vector2(600f, 880f));
         resumeButton?.onClick.AddListener(CloseAll);
         controlsButton?.onClick.AddListener(() => { CloseAll(); ControlsHelp.Show(); });
         mainMenuButton?.onClick.AddListener(() => { CloseAll(); MainMenu.ReturnToMainMenu(); });
@@ -196,8 +204,11 @@ public class SettingsMenu : MonoBehaviour
         devRoot.SetActive(root == devRoot);
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
-        // The in-game buttons only in the game.
+        // The in-game buttons only in the game - and the players beside the settings.
         mainMenuButton?.gameObject.SetActive(InGame);
+        playerList.gameObject.SetActive(InGame);
+        if (settingsCard != null)
+            settingsCard.anchoredPosition = new Vector2(InGame ? -310f : 0f, 0f);
         PlayerController local = GetLocalPlayer();
         if (local != null && sensitivitySlider != null)
             sensitivitySlider.SetValueWithoutNotify(local.MouseSensitivity);
@@ -255,6 +266,9 @@ public class SettingsMenu : MonoBehaviour
         Text headBobLabel = headBobButton != null ? headBobButton.GetComponentInChildren<Text>() : null;
         if (headBobLabel != null)
             headBobLabel.text = $"Kafa sallanması: {(PlayerController.HeadBob ? "Açık" : "Kapalı")}";
+        Text namesLabel = namesButton != null ? namesButton.GetComponentInChildren<Text>() : null;
+        if (namesLabel != null)
+            namesLabel.text = $"Oyuncu isimleri: {(PlayerNetInfo.ShowNames ? "Açık" : "Kapalı")}";
     }
 
     // The previous / next bus of the catalog into service now (the host's: it's put in the

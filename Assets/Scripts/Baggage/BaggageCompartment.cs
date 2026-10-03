@@ -138,7 +138,7 @@ public class BaggageCompartment : MonoBehaviour
     {
         get
         {
-            if (serviceBus == null)
+            if (serviceBus == null || !serviceBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 serviceBus = FindAnyObjectByType<Vehicle>();
             return serviceBus == null || index < serviceBus.Spec.bays;
         }

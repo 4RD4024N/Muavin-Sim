@@ -249,32 +249,41 @@ public class VehicleEngineAudio : MonoBehaviour
         float loadLevel = running * Mathf.Lerp(loadVolume.x, loadVolume.y, smoothedLoad);
         float cutoff = Mathf.Lerp(loadCutoffHz.x, loadCutoffHz.y, smoothedLoad);
 
-        source.pitch = Mathf.Max(0.3f, smoothedRpm / recordedRpm);
+        // The bus's own voice (BusCatalog.Voice): pitch, knock, rumble, boom, whistle.
+        BusCatalog.Voice voice = vehicle.Spec.voice;
+        float voicePitch = voice.pitch > 0f ? voice.pitch : 1f;
+        float loud = voice.loudness > 0f ? voice.loudness : 1f;
+        loadLevel *= loud;
+        cutoff *= voice.brightness > 0f ? voice.brightness : 1f;
+
+        source.pitch = Mathf.Max(0.3f, smoothedRpm / recordedRpm * voicePitch);
         source.volume = volume * loadLevel * Mathf.Sqrt(1f - recordedShare);
         lowPass.cutoffFrequency = cutoff;
 
         if (recordedSource != null)
         {
-            recordedSource.pitch = Mathf.Max(0.3f, smoothedRpm / recordedIdleRpm);
+            recordedSource.pitch = Mathf.Max(0.3f, smoothedRpm / recordedIdleRpm * voicePitch);
             recordedSource.volume = recordedVolume * loadLevel * Mathf.Sqrt(recordedShare);
             recordedLowPass.cutoffFrequency = cutoff;
         }
 
         exhaustSource.pitch = source.pitch;
-        exhaustSource.volume = exhaustVolume * running * Mathf.Lerp(exhaustLoad.x, exhaustLoad.y, smoothedLoad);
+        exhaustSource.volume = exhaustVolume * running * loud * voice.exhaust * Mathf.Lerp(exhaustLoad.x, exhaustLoad.y, smoothedLoad);
         exhaustLowPass.cutoffFrequency = Mathf.Lerp(exhaustCutoffHz.x, exhaustCutoffHz.y, smoothedLoad);
 
         growlSource.pitch = source.pitch;
         float lowRevs = 1f - 0.35f * Mathf.InverseLerp(1300f, 2000f, smoothedRpm);
-        growlSource.volume = growlVolume * running * lowRevs * Mathf.Lerp(growlLoad.x, growlLoad.y, smoothedLoad);
+        growlSource.volume = growlVolume * running * loud * voice.growl * lowRevs * Mathf.Lerp(growlLoad.x, growlLoad.y, smoothedLoad);
         growlLowPass.cutoffFrequency = Mathf.Lerp(growlCutoffHz.x, growlCutoffHz.y, smoothedLoad);
 
         clatterSource.pitch = source.pitch;
         float clatterRpm = Mathf.Lerp(1f, clatterHighRpmLevel, Mathf.InverseLerp(clatterRpmFade.x, clatterRpmFade.y, smoothedRpm));
-        clatterSource.volume = clatterVolume * running * clatterRpm * Mathf.Lerp(0.85f, 1.15f, smoothedLoad);
+        clatterSource.volume = clatterVolume * running * loud * voice.clatter * clatterRpm * Mathf.Lerp(0.85f, 1.15f, smoothedLoad);
 
-        turboSource.pitch = Mathf.Lerp(turboPitch.x, turboPitch.y, turboSpool);
-        turboSource.volume = turboVolume * running * Mathf.Lerp(turboIdleLevel, 1f, turboSpool);
+        // The whistle climbs over a narrower range than before - a full sweep on every throttle
+        // blip read as a siren-like "viuw".
+        turboSource.pitch = Mathf.Lerp(turboPitch.x, Mathf.Min(turboPitch.y, 1.35f), turboSpool) * Mathf.Lerp(1f, voicePitch, 0.5f);
+        turboSource.volume = turboVolume * 0.7f * running * voice.turbo * Mathf.Lerp(turboIdleLevel, 1f, turboSpool);
         turboPulse.Set(smoothedRpm / 60f * Cylinders / 2f, turboPulseDepth);
     }
 

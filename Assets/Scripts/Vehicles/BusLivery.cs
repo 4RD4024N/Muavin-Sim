@@ -12,7 +12,16 @@ public class BusLivery : NetworkBehaviour
     private readonly NetworkVariable<FixedString64Bytes> company = new NetworkVariable<FixedString64Bytes>(
         default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
-    private void Start() => Paint(PlayerProfile.Company);
+    private void Start()
+    {
+        // Painted on: one-sided and on the body (not seen from inside or through the bus).
+        foreach (TextMesh text in letters)
+        {
+            if (text != null && text.TryGetComponent(out MeshRenderer renderer))
+                renderer.sharedMaterial = UiTheme.PaintTextMaterial;
+        }
+        Paint(PlayerProfile.Company);
+    }
 
     public override void OnNetworkSpawn()
     {

@@ -1,5 +1,5 @@
 using System;
-using System.Text;
+using System.Collections.Generic;
 using Unity.Netcode;
 using Unity.Netcode.Transports.UTP;
 using UnityEngine;
@@ -11,6 +11,8 @@ using UnityEngine.UI;
 public class MultiplayerMenu : MonoBehaviour
 {
     private const float RowRefreshInterval = 0.5f;
+    private const int RoomNameLimit = 32;
+    private const ushort DefaultGamePort = 7777;
 
     [SerializeField] private GameObject panelRoot;
     [SerializeField] private RoomDiscoveryClient discoveryClient;
@@ -32,6 +34,9 @@ public class MultiplayerMenu : MonoBehaviour
     private RoomInfo pendingJoinRoom;
     private bool joinInProgress;
     private float rowRefreshTimer;
+    private NetworkManager subscribedManager;
+    private string failureMessage;
+    private InputField directAddressInput;
 
     private void Awake()
     {
@@ -48,6 +53,10 @@ public class MultiplayerMenu : MonoBehaviour
         if (cancelJoinPasswordButton != null)
             cancelJoinPasswordButton.onClick.AddListener(CancelJoinPassword);
 
+        if (roomNameInput != null)
+            roomNameInput.characterLimit = RoomNameLimit;
+
+        BuildDirectJoinRow();
         OnPasswordToggleChanged(roomPasswordToggle != null && roomPasswordToggle.isOn);
         ShowBrowsePanel();
 
@@ -55,26 +64,39 @@ public class MultiplayerMenu : MonoBehaviour
         Cursor.visible = true;
     }
 
-    private void OnEnable()
-    {
-        if (NetworkManager.Singleton == null)
-            return;
+    private void OnEnable() => Subscribe();
 
-        NetworkManager.Singleton.OnClientConnectedCallback += OnClientConnected;
-        NetworkManager.Singleton.OnClientDisconnectCallback += OnClientDisconnected;
+    private void OnDisable() => Unsubscribe();
+
+    // NetworkManager.Singleton may not be set yet when this enables (sibling Awake order isn't
+    // guaranteed), so the callbacks are attached to whichever manager is current, as soon as
+    // there is one.
+    private void Subscribe()
+    {
+        NetworkManager networkManager = NetworkManager.Singleton;
+        if (networkManager == subscribedManager)
+            return;
+        Unsubscribe();
+        if (networkManager == null)
+            return;
+        networkManager.OnClientConnectedCallback += OnClientConnected;
+        networkManager.OnClientDisconnectCallback += OnClientDisconnected;
+        subscribedManager = networkManager;
     }
 
-    private void OnDisable()
+    private void Unsubscribe()
     {
-        if (NetworkManager.Singleton == null)
-            return;
-
-        NetworkManager.Singleton.OnClientConnectedCallback -= OnClientConnected;
-        NetworkManager.Singleton.OnClientDisconnectCallback -= OnClientDisconnected;
+        if (subscribedManager != null)
+        {
+            subscribedManager.OnClientConnectedCallback -= OnClientConnected;
+            subscribedManager.OnClientDisconnectCallback -= OnClientDisconnected;
+        }
+        subscribedManager = null;
     }
 
     private void Update()
     {
+        Subscribe();
         RefreshBroadcastPlayerCount();
 
         if (discoveryClient == null || browsePanel == null || !browsePanel.activeInHierarchy)
@@ -106,8 +128,21 @@ public class MultiplayerMenu : MonoBehaviour
     {
         if (panelRoot != null)
             panelRoot.SetActive(visible);
-        if (visible)
-            ShowBrowsePanel();
+        if (!visible)
+            return;
+        ShowBrowsePanel();
+        // Why the last join failed, kept until the lobby is shown again.
+        if (!string.IsNullOrEmpty(failureMessage))
+            SetStatus(failureMessage);
+        failureMessage = null;
+    }
+
+    // From MainMenu, when a join it was showing the loading screen for fell through.
+    public void ReportJoinFailure(string reason)
+    {
+        joinInProgress = false;
+        pendingJoinRoom = null;
+        failureMessage = string.IsNullOrEmpty(reason) ? "Odaya bağlanılamadı." : reason;
     }
 
     // A game of one's own from the title screen: hosted, not advertised on the LAN, no password.
@@ -117,7 +152,7 @@ public class MultiplayerMenu : MonoBehaviour
         if (networkManager == null || networkManager.IsListening)
             return false;
         networkManager.GetComponent<NetworkGameManager>()?.SetRoomPassword(string.Empty);
-        networkManager.NetworkConfig.ConnectionData = Array.Empty<byte>();
+        networkManager.NetworkConfig.ConnectionData = NetworkGameManager.BuildPayload(string.Empty);
         if (!networkManager.StartHost())
             return false;
         joinInProgress = false;
@@ -146,7 +181,13 @@ public class MultiplayerMenu : MonoBehaviour
         if (browsePanel != null) browsePanel.SetActive(false);
         if (createPanel != null) createPanel.SetActive(false);
         if (passwordPromptPanel != null) passwordPromptPanel.SetActive(true);
-        if (joinPasswordInput != null) joinPasswordInput.text = string.Empty;
+        if (joinPasswordInput != null)
+        {
+            joinPasswordInput.text = string.Empty;
+            // A room joined by address may or may not have a password.
+            if (joinPasswordInput.placeholder is Text hint)
+                hint.text = pendingJoinRoom != null && !pendingJoinRoom.HasPassword ? "Şifre (yoksa boş bırak)" : "Şifre";
+        }
     }
 
     private void OnPasswordToggleChanged(bool isOn)
@@ -164,6 +205,8 @@ public class MultiplayerMenu : MonoBehaviour
         string roomName = roomNameInput != null && !string.IsNullOrWhiteSpace(roomNameInput.text)
             ? roomNameInput.text.Trim()
             : "Muavin odası";
+        if (roomName.Length > RoomNameLimit)
+            roomName = roomName.Substring(0, RoomNameLimit);
 
         bool wantsPassword = roomPasswordToggle != null && roomPasswordToggle.isOn;
         string password = roomPasswordInput != null ? roomPasswordInput.text : string.Empty;
@@ -180,13 +223,14 @@ public class MultiplayerMenu : MonoBehaviour
 
         // The host also runs its own connection through the approval check, so give
         // it the same payload it expects from joiners or it would reject itself.
-        networkManager.NetworkConfig.ConnectionData = string.IsNullOrEmpty(passwordHash)
-            ? Array.Empty<byte>()
-            : Encoding.UTF8.GetBytes(passwordHash);
+        networkManager.NetworkConfig.ConnectionData = NetworkGameManager.BuildPayload(passwordHash);
 
+        if (networkManager.IsListening)
+            return;
         if (!networkManager.StartHost())
         {
-            SetStatus("Oda açılamadı.");
+            ushort port = transport != null ? transport.ConnectionData.Port : DefaultGamePort;
+            SetStatus($"Oda açılamadı - {port} portunu başka bir program (ya da açık kalmış başka bir oyun penceresi) kullanıyor olabilir.");
             return;
         }
 
@@ -209,16 +253,48 @@ public class MultiplayerMenu : MonoBehaviour
         if (roomListContent == null || discoveryClient == null)
             return;
 
-        for (int i = roomListContent.childCount - 1; i >= 0; i--)
-            Destroy(roomListContent.GetChild(i).gameObject);
+        // Rows are updated in place, not rebuilt: a row destroyed between pressing and
+        // releasing its Katıl button would swallow the click.
+        var gone = new List<string>();
+        foreach (KeyValuePair<string, RoomRow> pair in roomRows)
+        {
+            if (pair.Value.Root == null || !discoveryClient.RoomsByKey.ContainsKey(pair.Key))
+                gone.Add(pair.Key);
+        }
+        foreach (string key in gone)
+        {
+            if (roomRows[key].Root != null)
+                Destroy(roomRows[key].Root);
+            roomRows.Remove(key);
+        }
 
-        foreach (RoomInfo room in discoveryClient.Rooms)
-            CreateRoomRow(room);
+        foreach (KeyValuePair<string, RoomInfo> pair in discoveryClient.RoomsByKey)
+        {
+            if (!roomRows.TryGetValue(pair.Key, out RoomRow row))
+            {
+                row = CreateRoomRow(pair.Key);
+                roomRows[pair.Key] = row;
+            }
+            RoomInfo room = pair.Value;
+            row.Name.text = room.HasPassword ? room.Name + " (Şifreli)" : room.Name;
+            row.Players.text = $"{room.PlayerCount}/{room.MaxPlayers}";
+            row.Ping.text = $"{room.Ping} ms";
+            row.Join.interactable = room.PlayerCount < room.MaxPlayers;
+        }
     }
 
-    private void CreateRoomRow(RoomInfo room)
+    private class RoomRow
     {
-        GameObject row = new GameObject(room.Name + "Row", typeof(RectTransform), typeof(Image));
+        public GameObject Root;
+        public Text Name, Players, Ping;
+        public Button Join;
+    }
+
+    private readonly Dictionary<string, RoomRow> roomRows = new Dictionary<string, RoomRow>();
+
+    private RoomRow CreateRoomRow(string key)
+    {
+        GameObject row = new GameObject("RoomRow", typeof(RectTransform), typeof(Image));
         row.transform.SetParent(roomListContent, false);
         UiTheme.ApplyFieldStyle(row.GetComponent<Image>(), UiTheme.SurfaceRaised);
 
@@ -234,17 +310,21 @@ public class MultiplayerMenu : MonoBehaviour
         layout.childControlWidth = false;
         layout.childControlHeight = true;
 
-        string nameLabel = room.HasPassword ? room.Name + " (Locked)" : room.Name;
-        CreateRowLabel(row.transform, nameLabel, 170f);
-        CreateRowLabel(row.transform, $"{room.PlayerCount}/{room.MaxPlayers}", 55f);
-        CreateRowLabel(row.transform, $"{room.Ping} ms", 55f);
-
-        Button joinButton = CreateSmallButton(row.transform, "Katıl", 70f);
-        bool isFull = room.PlayerCount >= room.MaxPlayers;
-        joinButton.interactable = !isFull;
-
-        RoomInfo capturedRoom = room;
-        joinButton.onClick.AddListener(() => OnJoinClicked(capturedRoom));
+        var made = new RoomRow
+        {
+            Root = row,
+            Name = CreateRowLabel(row.transform, string.Empty, 170f),
+            Players = CreateRowLabel(row.transform, string.Empty, 55f),
+            Ping = CreateRowLabel(row.transform, string.Empty, 55f),
+            Join = CreateSmallButton(row.transform, "Katıl", 70f),
+        };
+        made.Join.onClick.AddListener(() =>
+        {
+            // The room as last heard (address, password) at the moment of the click.
+            if (discoveryClient != null && discoveryClient.RoomsByKey.TryGetValue(key, out RoomInfo room))
+                OnJoinClicked(room);
+        });
+        return made;
     }
 
     private void OnJoinClicked(RoomInfo room)
@@ -281,10 +361,12 @@ public class MultiplayerMenu : MonoBehaviour
         if (networkManager == null || transport == null)
             return;
 
+        // A second click while the first join is still connecting.
+        if (networkManager.IsListening)
+            return;
+
         transport.SetConnectionData(room.Address, room.Port);
-        networkManager.NetworkConfig.ConnectionData = string.IsNullOrEmpty(passwordHash)
-            ? Array.Empty<byte>()
-            : Encoding.UTF8.GetBytes(passwordHash);
+        networkManager.NetworkConfig.ConnectionData = NetworkGameManager.BuildPayload(passwordHash);
 
         pendingJoinRoom = null;
         joinInProgress = true;
@@ -317,8 +399,136 @@ public class MultiplayerMenu : MonoBehaviour
 
         joinInProgress = false;
         string reason = NetworkManager.Singleton != null ? NetworkManager.Singleton.DisconnectReason : string.Empty;
+        ShowBrowsePanel(); // clears the status line, so the reason goes on after it
         SetStatus(string.IsNullOrEmpty(reason) ? "Odaya bağlanılamadı." : reason);
-        ShowBrowsePanel();
+    }
+
+    // --- Joining by address: over a VPN (Radmin, Hamachi, ZeroTier) or a forwarded port on
+    // the internet, for when the room doesn't turn up in the list ---
+
+    private void BuildDirectJoinRow()
+    {
+        if (browsePanel == null || directAddressInput != null)
+            return;
+
+        // Room for the extra row in the fixed-size panel.
+        Transform scrollView = browsePanel.transform.Find("RoomScrollView");
+        if (scrollView != null && scrollView.TryGetComponent(out LayoutElement scrollLayout))
+            scrollLayout.preferredHeight = Mathf.Min(scrollLayout.preferredHeight, 254f);
+
+        GameObject row = new GameObject("DirectJoinRow", typeof(RectTransform));
+        row.transform.SetParent(browsePanel.transform, false);
+        Transform buttonRow = browsePanel.transform.Find("ButtonRow");
+        if (buttonRow != null)
+            row.transform.SetSiblingIndex(buttonRow.GetSiblingIndex());
+        row.GetComponent<RectTransform>().sizeDelta = new Vector2(0f, 36f);
+        LayoutElement rowLayout = row.AddComponent<LayoutElement>();
+        rowLayout.preferredHeight = 36f;
+        HorizontalLayoutGroup layout = row.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 8f;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = true;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+
+        directAddressInput = CreateAddressField(row.transform);
+        Button connectButton = CreateSmallButton(row.transform, "IP ile katıl", 110f);
+        connectButton.onClick.AddListener(OnDirectJoinClicked);
+    }
+
+    private void OnDirectJoinClicked()
+    {
+        string entry = directAddressInput != null ? directAddressInput.text.Trim() : string.Empty;
+        if (!TryParseAddress(entry, out string address, out ushort port))
+        {
+            SetStatus("Geçerli bir adres yaz: ör. 26.12.34.56 ya da 26.12.34.56:7777");
+            return;
+        }
+
+        // The address alone doesn't tell whether the room has a password: ask, blank for none.
+        pendingJoinRoom = new RoomInfo { Name = entry, Address = address, Port = port, HasPassword = false };
+        ShowPasswordPrompt();
+    }
+
+    // "1.2.3.4", "1.2.3.4:7777" or a host name (a dynamic DNS address), as an IPv4 address -
+    // the transport only takes IP addresses.
+    private static bool TryParseAddress(string entry, out string address, out ushort port)
+    {
+        address = entry;
+        port = DefaultGamePort;
+        if (string.IsNullOrEmpty(entry))
+            return false;
+
+        int colon = entry.LastIndexOf(':');
+        if (colon > 0 && entry.IndexOf(':') == colon)
+        {
+            if (!ushort.TryParse(entry.Substring(colon + 1), out port) || port == 0)
+                return false;
+            address = entry.Substring(0, colon).Trim();
+        }
+
+        if (System.Net.IPAddress.TryParse(address, out System.Net.IPAddress parsed))
+        {
+            address = parsed.ToString();
+            return parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork;
+        }
+
+        try
+        {
+            foreach (System.Net.IPAddress candidate in System.Net.Dns.GetHostAddresses(address))
+            {
+                if (candidate.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+                {
+                    address = candidate.ToString();
+                    return true;
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // Unknown host: reported as an invalid address.
+        }
+        return false;
+    }
+
+    private static InputField CreateAddressField(Transform parent)
+    {
+        GameObject fieldObj = new GameObject("AddressField", typeof(RectTransform), typeof(Image));
+        fieldObj.transform.SetParent(parent, false);
+        LayoutElement layoutElement = fieldObj.AddComponent<LayoutElement>();
+        layoutElement.flexibleWidth = 1f;
+        UiTheme.ApplyFieldStyle(fieldObj.GetComponent<Image>(), UiTheme.SurfaceRaised);
+
+        Text text = CreateFieldText(fieldObj.transform, "Text", UiTheme.TextPrimary, FontStyle.Normal);
+        Text placeholder = CreateFieldText(fieldObj.transform, "Placeholder", UiTheme.TextMuted, FontStyle.Italic);
+        placeholder.text = "IP adresi (ör. 26.12.34.56)";
+
+        InputField inputField = fieldObj.AddComponent<InputField>();
+        inputField.targetGraphic = fieldObj.GetComponent<Image>();
+        inputField.textComponent = text;
+        inputField.placeholder = placeholder;
+        inputField.characterLimit = 64;
+        return inputField;
+    }
+
+    private static Text CreateFieldText(Transform parent, string name, Color color, FontStyle style)
+    {
+        GameObject textObj = new GameObject(name, typeof(RectTransform));
+        textObj.transform.SetParent(parent, false);
+        RectTransform rect = textObj.GetComponent<RectTransform>();
+        rect.anchorMin = Vector2.zero;
+        rect.anchorMax = Vector2.one;
+        rect.offsetMin = new Vector2(8f, 4f);
+        rect.offsetMax = new Vector2(-8f, -4f);
+
+        Text text = textObj.AddComponent<Text>();
+        text.font = UiTheme.Font;
+        text.fontSize = 15;
+        text.fontStyle = style;
+        text.alignment = TextAnchor.MiddleLeft;
+        text.color = color;
+        text.supportRichText = false;
+        return text;
     }
 
     private void CloseMenuForGameplay()
@@ -349,6 +559,7 @@ public class MultiplayerMenu : MonoBehaviour
         text.fontSize = 14;
         text.alignment = TextAnchor.MiddleLeft;
         text.color = UiTheme.TextPrimary;
+        text.supportRichText = false; // room names are typed by other players
         text.text = content;
 
         return text;

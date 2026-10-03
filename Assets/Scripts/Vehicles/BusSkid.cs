@@ -90,8 +90,8 @@ public class BusSkid : MonoBehaviour
         float target = Mathf.Max(hard, handbrake);
         intensity = Mathf.MoveTowards(intensity, target, Time.deltaTime * (target > intensity ? 6f : 3f));
 
-        squeal.volume = intensity * 0.7f * GameAudio.EffectsVolume;
-        squeal.pitch = 0.9f + intensity * 0.2f + Mathf.PerlinNoise(Time.time * 3f, 0.4f) * 0.08f;
+        squeal.volume = intensity * 0.32f * GameAudio.EffectsVolume;
+        squeal.pitch = 0.95f + intensity * 0.08f;
         if (squeal.volume > 0.01f && !squeal.isPlaying)
         {
             squeal.timeSamples = Random.Range(0, squeal.clip.samples);
@@ -198,7 +198,7 @@ public class BusSkid : MonoBehaviour
         {
             float t = (float)i / rate;
             // A whole number of wobbles over the loop so it joins up.
-            float hz = 1150f + 90f * Mathf.Sin(2f * Mathf.PI * (6f / loop) * t) + 40f * Mathf.Sin(2f * Mathf.PI * (17f / loop) * t);
+            float hz = 1150f + 12f * Mathf.Sin(2f * Mathf.PI * (1f / loop) * t); // steady (no siren-like wobble)
             phase += 2.0 * System.Math.PI * hz / rate;
             float tone = Mathf.Sin((float)phase) * 0.55f + Mathf.Sin((float)phase * 2f) * 0.2f;
             samples[i] = samples[i] * 0.55f + tone * 0.6f;

@@ -228,7 +228,7 @@ public class TrafficManager : NetworkBehaviour
     private bool BusOnRoute(RoadGenerator road, out float progress, out float lateral, out float forwardSpeed)
     {
         progress = lateral = forwardSpeed = 0f;
-        if (bus == null)
+        if (bus == null || !bus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             bus = FindAnyObjectByType<Vehicle>();
         if (bus == null)
             return false;
@@ -305,7 +305,7 @@ public class TrafficManager : NetworkBehaviour
             }
             if (Mathf.Abs(busLateral - car.lateral) < 2.8f)
             {
-                float g = (busProgress - car.distance) * car.direction - halfLength - BusHalfLength;
+                float g = (busProgress - car.distance) * car.direction - halfLength - busHalfLength;
                 if (g > -1f && g < gap)
                 {
                     gap = g;

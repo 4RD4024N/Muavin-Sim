@@ -46,6 +46,29 @@ public static class UiTheme
         }
     }
 
+    // Lettering painted on a surface (the bus livery): one-sided, sits on the paint
+    // (Resources/Shaders/PaintText3D).
+    private static Material paintText;
+    public static Material PaintTextMaterial
+    {
+        get
+        {
+            if (paintText != null)
+                return paintText;
+            Shader shader = Shader.Find("Muavin/PaintText3D");
+            if (shader == null)
+                return Text3DMaterial;
+            paintText = new Material(shader) { name = "PaintText3D" };
+            paintText.mainTexture = Font.material.mainTexture;
+            Font.textureRebuilt += rebuilt =>
+            {
+                if (rebuilt == Font && paintText != null)
+                    paintText.mainTexture = rebuilt.material.mainTexture;
+            };
+            return paintText;
+        }
+    }
+
     // Every TextMesh in the loaded scene drawn with it (the ones built at edit time).
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void UseDepthTestedText()
@@ -75,9 +98,9 @@ public static class UiTheme
     // every panel/button/field built (whether at edit time by PlayerSceneSetup or at runtime
     // by MultiplayerMenu) shares the same sprite instance instead of rasterizing a new one
     // per call.
-    public static Sprite PanelSprite => panelSprite ??= CreateRoundedSprite(64, 18, Color.white);
-    public static Sprite FieldSprite => fieldSprite ??= CreateRoundedSprite(32, 8, Color.white);
-    public static Sprite ButtonSprite => buttonSprite ??= CreateRoundedSprite(32, 10, Color.white);
+    public static Sprite PanelSprite => panelSprite != null ? panelSprite : panelSprite = CreateRoundedSprite(64, 18, Color.white);
+    public static Sprite FieldSprite => fieldSprite != null ? fieldSprite : fieldSprite = CreateRoundedSprite(32, 8, Color.white);
+    public static Sprite ButtonSprite => buttonSprite != null ? buttonSprite : buttonSprite = CreateRoundedSprite(32, 10, Color.white);
 
     public static Image ApplyPanelStyle(Image image, Color color)
     {

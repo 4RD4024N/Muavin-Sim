@@ -382,10 +382,24 @@ public class Vehicle : Interactable
         HandleBusModelChanged(netBusModel.Value, netBusModel.Value);
         driverClientId.OnValueChanged += HandleDriverChanged;
         ApplyDriverState(driverClientId.Value);
+        if (IsServer)
+            NetworkManager.OnClientDisconnectCallback += HandleClientLeft;
+    }
+
+    // Server: the driver left the game (or was removed) - the wheel is free, the bus the host's.
+    private void HandleClientLeft(ulong clientId)
+    {
+        if (!IsSpawned || driverClientId.Value != clientId)
+            return;
+        driverClientId.Value = UnoccupiedSentinel;
+        if (NetworkObject.OwnerClientId != NetworkManager.ServerClientId)
+            NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
     }
 
     public override void OnNetworkDespawn()
     {
+        if (NetworkManager != null)
+            NetworkManager.OnClientDisconnectCallback -= HandleClientLeft;
         doorsOpen.OnValueChanged -= HandleDoorsChanged;
         driverClientId.OnValueChanged -= HandleDriverChanged;
         netBusModel.OnValueChanged -= HandleBusModelChanged;

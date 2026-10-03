@@ -1,11 +1,21 @@
 using System.Text;
 using Unity.Netcode;
+using Unity.Netcode.Transports.UTP;
 using UnityEngine;
 
 public class NetworkGameManager : MonoBehaviour
 {
     [SerializeField] private int maxPlayers = 4;
     [SerializeField] private Transform[] spawnPoints;
+
+    // How long a join may try before giving up (attempts x timeout), and how long a silent
+    // peer (a crashed host, a pulled cable) is waited for before the game counts it as gone.
+    // The transport defaults are 60 s and 30 s - a long time to stare at a frozen world.
+    private const int ConnectTimeoutMs = 1000;
+    private const int MaxConnectAttempts = 12;
+    private const int DisconnectTimeoutMs = 15000;
+
+    private const string PayloadTag = "MUAVIN";
 
     private string expectedPasswordHash = string.Empty;
 
@@ -21,6 +31,13 @@ public class NetworkGameManager : MonoBehaviour
     private void Start()
     {
         NetworkManager.Singleton.ConnectionApprovalCallback = ApprovalCheck;
+
+        if (TryGetComponent(out UnityTransport transport))
+        {
+            transport.ConnectTimeoutMS = ConnectTimeoutMs;
+            transport.MaxConnectAttempts = MaxConnectAttempts;
+            transport.DisconnectTimeoutMS = DisconnectTimeoutMs;
+        }
     }
 
     // Set from MultiplayerMenu when a room is created; empty means no password required.
@@ -28,6 +45,18 @@ public class NetworkGameManager : MonoBehaviour
     {
         expectedPasswordHash = passwordHash ?? string.Empty;
     }
+
+    // What a joiner (and the host's own client) sends along: which build it is and the
+    // password's hash, so a mismatched build is turned away with a reason instead of
+    // desyncing in confusing ways.
+    public static byte[] BuildPayload(string passwordHash)
+    {
+        return Encoding.UTF8.GetBytes($"{PayloadTag}|{BuildId}|{passwordHash ?? string.Empty}");
+    }
+
+    // Unique per build; empty in the editor, which then matches any build (testing a build
+    // against the editor stays possible).
+    private static string BuildId => Application.buildGUID ?? string.Empty;
 
     private void ApprovalCheck(
         NetworkManager.ConnectionApprovalRequest request,
@@ -37,25 +66,31 @@ public class NetworkGameManager : MonoBehaviour
 
         if (connectedCount >= maxPlayers)
         {
-            response.Approved = false;
-            response.Reason = "Oda dolu.";
-            response.Pending = false;
+            Reject(response, "Oda dolu.");
             return;
         }
 
-        if (!string.IsNullOrEmpty(expectedPasswordHash))
+        string payload = request.Payload != null && request.Payload.Length > 0
+            ? Encoding.UTF8.GetString(request.Payload)
+            : string.Empty;
+        string[] parts = payload.Split('|');
+        if (parts.Length != 3 || parts[0] != PayloadTag)
         {
-            string suppliedHash = request.Payload != null && request.Payload.Length > 0
-                ? Encoding.UTF8.GetString(request.Payload)
-                : string.Empty;
+            Reject(response, "Oyun sürümün odayı kuranınkiyle aynı değil - ikiniz de aynı sürümü kullanın.");
+            return;
+        }
 
-            if (suppliedHash != expectedPasswordHash)
-            {
-                response.Approved = false;
-                response.Reason = "Şifre yanlış.";
-                response.Pending = false;
-                return;
-            }
+        string clientBuild = parts[1];
+        if (!string.IsNullOrEmpty(clientBuild) && !string.IsNullOrEmpty(BuildId) && clientBuild != BuildId)
+        {
+            Reject(response, "Oyun sürümün odayı kuranınkiyle aynı değil - ikiniz de aynı sürümü kullanın.");
+            return;
+        }
+
+        if (!string.IsNullOrEmpty(expectedPasswordHash) && parts[2] != expectedPasswordHash)
+        {
+            Reject(response, "Şifre yanlış.");
+            return;
         }
 
         response.Approved = true;
@@ -68,6 +103,13 @@ public class NetworkGameManager : MonoBehaviour
             response.Rotation = spawn.rotation;
         }
 
+        response.Pending = false;
+    }
+
+    private static void Reject(NetworkManager.ConnectionApprovalResponse response, string reason)
+    {
+        response.Approved = false;
+        response.Reason = reason;
         response.Pending = false;
     }
 }

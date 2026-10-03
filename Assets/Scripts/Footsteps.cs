@@ -27,7 +27,9 @@ public class Footsteps : MonoBehaviour
 
     private void Awake()
     {
-        if (floorSteps == null)
+        // Unity null too: runtime clips held only by static fields are unloaded with the scene
+        // (back to the title and into another game).
+        if (floorSteps == null || floorSteps[0] == null || groundSteps[0] == null)
         {
             floorSteps = new AudioClip[4];
             groundSteps = new AudioClip[4];

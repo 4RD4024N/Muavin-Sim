@@ -257,7 +257,7 @@ public class Passenger : NetworkBehaviour
         PushSatisfaction(force: true);
         SayClientRpc(fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
         // A small tip for the service (less for a half-spilled cup), paid with the trip.
-        int tip = Mathf.RoundToInt(drinkTip * fill / 5f) * 5;
+        int tip = Mathf.RoundToInt(drinkTip * fill * TipFactor / 5f) * 5;
         if (tip > 0 && TripManager.Instance != null)
         {
             TripManager.Instance.ServerAddDrinkTip(tip);
@@ -289,11 +289,13 @@ public class Passenger : NetworkBehaviour
     {
         get
         {
-            if (comfortBus == null)
+            if (comfortBus == null || !comfortBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 comfortBus = FindAnyObjectByType<Vehicle>();
             return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort) : 1f;
         }
     }
+    private static float MoodPerSecond => comfortBus != null ? comfortBus.Spec.moodPerMinute / 60f : 0f;
+    private static float TipFactor => comfortBus != null ? comfortBus.Spec.tipFactor : 1f;
 
     // Money made off this passenger, over their head on every peer.
     [Rpc(SendTo.ClientsAndHost)]
@@ -324,7 +326,7 @@ public class Passenger : NetworkBehaviour
         }
         else
         {
-            if (interior == null)
+            if (interior == null || !interior.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 interior = FindAnyObjectByType<BusInterior>();
 
             float ride = interior != null ? interior.RideAcceleration : 0f;
@@ -350,7 +352,7 @@ public class Passenger : NetworkBehaviour
             if (ride > comfortableAcceleration)
                 serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * roughness / Comfort * dt;
             else if (wantedDrink.Value == 0 && overSpeed <= 0f)
-                serverSatisfaction += calmRecovery * dt;
+                serverSatisfaction += (calmRecovery + MoodPerSecond) * dt; // a fine bus lifts the mood
 
             if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)
             {
@@ -413,7 +415,7 @@ public class Passenger : NetworkBehaviour
     {
         if (IsSeated)
         {
-            if (interior == null)
+            if (interior == null || !interior.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 interior = FindAnyObjectByType<BusInterior>();
             Transform seat = interior != null ? interior.GetSeat(seatIndex.Value) : null;
             if (seat != null)

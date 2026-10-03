@@ -132,7 +132,8 @@ public class BusFuel : NetworkBehaviour
         float gramsPerKwh = bestGramsPerKwh * (1f + 0.35f * (1f - load) * (1f - load))
                                             * (1f + 0.18f * Mathf.InverseLerp(1400f, 2000f, rpm))
                                             * (1f + 0.1f * Mathf.InverseLerp(1000f, 700f, rpm));
-        float litersPerHour = (idleLitersPerHour * Mathf.Max(0.5f, rpm / Mathf.Max(1f, vehicle.IdleRpm)) + kw * gramsPerKwh / 835f) * consumptionScale;
+        float litersPerHour = (idleLitersPerHour * Mathf.Max(0.5f, rpm / Mathf.Max(1f, vehicle.IdleRpm)) + kw * gramsPerKwh / 835f) * consumptionScale
+                              * vehicle.Spec.fuelUse; // the bus's own thirst (BusCatalog)
         if (exact < 0f)
             exact = Mathf.Max(0f, liters.Value);
         exact = Mathf.Max(0f, exact - litersPerHour / 3600f * dt);
@@ -153,7 +154,7 @@ public class BusFuel : NetworkBehaviour
     // --- Filling up (server) ---
 
     // E at the pump ('anchor': where its hose comes out): takes the nozzle, or hangs it back.
-    [Rpc(SendTo.Server, RequireOwnership = false)]
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
     public void PumpServerRpc(Vector3 anchor, RpcParams rpcParams = default)
     {
         ulong sender = rpcParams.Receive.SenderClientId;
@@ -184,7 +185,7 @@ public class BusFuel : NetworkBehaviour
     }
 
     // E at the bus's filler: the nozzle in (filling from then on), or out into the hands again.
-    [Rpc(SendTo.Server, RequireOwnership = false)]
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
     public void InletServerRpc(RpcParams rpcParams = default)
     {
         ulong sender = rpcParams.Receive.SenderClientId;

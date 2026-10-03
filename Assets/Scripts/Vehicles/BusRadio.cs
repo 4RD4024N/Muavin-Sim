@@ -80,7 +80,7 @@ public class BusRadio : NetworkBehaviour
             gapUntil = Time.time + next.length + Random.Range(1.5f, 3.5f);
     }
 
-    [Rpc(SendTo.Server, RequireOwnership = false)]
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
     public void NextChannelServerRpc()
     {
         channel.Value = (byte)((channel.Value + 1) % Names.Length);

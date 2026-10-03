@@ -22,9 +22,12 @@ public class RoomBroadcastService : MonoBehaviour
     private volatile int maxPlayers = 4;
     private volatile ushort gamePort;
 
+    // Tells the same room apart when it answers on several networks (LAN and a VPN).
+    private readonly string hostId = Guid.NewGuid().ToString("N");
+
     public void Configure(string name, bool passwordProtected, int max, ushort port)
     {
-        roomName = string.IsNullOrWhiteSpace(name) ? "Room" : name;
+        roomName = string.IsNullOrWhiteSpace(name) ? "Room" : name.Length > 32 ? name.Substring(0, 32) : name;
         hasPassword = passwordProtected;
         maxPlayers = max;
         gamePort = port;
@@ -110,7 +113,7 @@ public class RoomBroadcastService : MonoBehaviour
 
         string requestId = parts[2];
         string encodedName = Uri.EscapeDataString(roomName);
-        string response = $"{ProtocolTag}|ROOM|{requestId}|{encodedName}|{hasPassword}|{playerCount}|{maxPlayers}|{gamePort}";
+        string response = $"{ProtocolTag}|ROOM|{requestId}|{encodedName}|{hasPassword}|{playerCount}|{maxPlayers}|{gamePort}|{hostId}";
         byte[] responseData = Encoding.UTF8.GetBytes(response);
 
         try

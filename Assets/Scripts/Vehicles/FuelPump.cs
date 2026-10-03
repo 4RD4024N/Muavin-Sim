@@ -22,7 +22,7 @@ public class FuelPump : Interactable
 
     public override void Interact(GameObject interactor)
     {
-        if (fuel == null)
+        if (fuel == null || !fuel.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             fuel = FindAnyObjectByType<BusFuel>();
         fuel?.PumpServerRpc(AnchorPosition);
     }
@@ -31,7 +31,7 @@ public class FuelPump : Interactable
     {
         if (restingNozzle == null)
             return;
-        if (fuel == null)
+        if (fuel == null || !fuel.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             fuel = FindAnyObjectByType<BusFuel>();
         bool home = fuel == null || fuel.Nozzle == BusFuel.NozzleState.AtPump;
         if (restingNozzle.activeSelf != home)

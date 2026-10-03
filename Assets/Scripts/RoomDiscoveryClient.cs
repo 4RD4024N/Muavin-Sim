@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using System.Threading;
@@ -27,8 +28,12 @@ public class RoomDiscoveryClient : MonoBehaviour
     private long nextRequestId;
     private volatile bool running;
     private float broadcastTimer;
+    private List<IPAddress> broadcastTargets;
+    private float nextTargetRefresh;
+    private bool warnedBroadcastFailed;
 
     public IReadOnlyCollection<RoomInfo> Rooms => rooms.Values;
+    public IReadOnlyDictionary<string, RoomInfo> RoomsByKey => rooms;
 
     private void Awake()
     {
@@ -91,6 +96,15 @@ public class RoomDiscoveryClient : MonoBehaviour
         while (incoming.TryDequeue(out var entry))
         {
             entry.room.LastSeenRealtime = Time.realtimeSinceStartup;
+            // The same room heard over two networks: keep the quicker route while it lasts.
+            if (rooms.TryGetValue(entry.key, out RoomInfo known) && known.Address != entry.room.Address
+                && known.Ping < entry.room.Ping && entry.room.LastSeenRealtime - known.LastSeenRealtime < BroadcastInterval * 1.5f)
+            {
+                known.PlayerCount = entry.room.PlayerCount;
+                known.HasPassword = entry.room.HasPassword;
+                known.Name = entry.room.Name;
+                continue;
+            }
             rooms[entry.key] = entry.room;
         }
 
@@ -130,14 +144,68 @@ public class RoomDiscoveryClient : MonoBehaviour
         string message = $"{ProtocolTag}|DISCOVER|{requestId}";
         byte[] data = Encoding.UTF8.GetBytes(message);
 
+        // 255.255.255.255 only leaves through Windows' preferred adapter, so a room on a VPN
+        // (Radmin, Hamachi, ZeroTier) or a second network card would never hear it - each
+        // network's own broadcast address gets the ping too.
+        if (broadcastTargets == null || Time.realtimeSinceStartup > nextTargetRefresh)
+        {
+            broadcastTargets = FindBroadcastTargets();
+            nextTargetRefresh = Time.realtimeSinceStartup + 10f;
+        }
+
+        bool anySent = false;
+        foreach (IPAddress target in broadcastTargets)
+        {
+            try
+            {
+                socket.Send(data, data.Length, new IPEndPoint(target, RoomBroadcastService.DiscoveryPort));
+                anySent = true;
+            }
+            catch (Exception)
+            {
+                // That network is down or refuses broadcasts - the others still get it.
+            }
+        }
+        if (!anySent && !warnedBroadcastFailed)
+        {
+            warnedBroadcastFailed = true;
+            UnityEngine.Debug.LogWarning("RoomDiscoveryClient: broadcast failed on every network.");
+        }
+    }
+
+    private static List<IPAddress> FindBroadcastTargets()
+    {
+        var targets = new List<IPAddress> { IPAddress.Broadcast };
         try
         {
-            socket.Send(data, data.Length, new IPEndPoint(IPAddress.Broadcast, RoomBroadcastService.DiscoveryPort));
+            foreach (NetworkInterface adapter in NetworkInterface.GetAllNetworkInterfaces())
+            {
+                if (adapter.OperationalStatus != OperationalStatus.Up || adapter.NetworkInterfaceType == NetworkInterfaceType.Loopback)
+                    continue;
+                foreach (UnicastIPAddressInformation unicast in adapter.GetIPProperties().UnicastAddresses)
+                {
+                    if (unicast.Address.AddressFamily != AddressFamily.InterNetwork || unicast.IPv4Mask == null)
+                        continue;
+                    byte[] address = unicast.Address.GetAddressBytes();
+                    byte[] mask = unicast.IPv4Mask.GetAddressBytes();
+                    if (address.Length != 4 || mask.Length != 4)
+                        continue;
+                    var broadcast = new byte[4];
+                    for (int i = 0; i < 4; i++)
+                        broadcast[i] = (byte)(address[i] | ~mask[i]);
+                    var target = new IPAddress(broadcast);
+                    if (!targets.Contains(target))
+                        targets.Add(target);
+                }
+            }
         }
         catch (Exception e)
         {
-            UnityEngine.Debug.LogWarning($"RoomDiscoveryClient: broadcast failed: {e.Message}");
+            UnityEngine.Debug.LogWarning($"RoomDiscoveryClient: couldn't list network adapters: {e.Message}");
         }
+        // The host may be on this very machine (a second window).
+        targets.Add(IPAddress.Loopback);
+        return targets;
     }
 
     private void ReceiveLoop()
@@ -174,7 +242,7 @@ public class RoomDiscoveryClient : MonoBehaviour
         }
 
         string[] parts = message.Split('|');
-        if (parts.Length != 8 || parts[0] != ProtocolTag || parts[1] != "ROOM")
+        if (parts.Length != 9 || parts[0] != ProtocolTag || parts[1] != "ROOM")
             return;
 
         if (!long.TryParse(parts[2], out long requestId))
@@ -195,7 +263,7 @@ public class RoomDiscoveryClient : MonoBehaviour
             ping = (int)Math.Max(0, stopwatch.ElapsedMilliseconds - sentMs);
 
         string address = remoteEndPoint.Address.ToString();
-        string key = $"{address}:{gamePort}";
+        string key = string.IsNullOrEmpty(parts[8]) ? $"{address}:{gamePort}" : parts[8];
 
         RoomInfo room = new RoomInfo
         {
