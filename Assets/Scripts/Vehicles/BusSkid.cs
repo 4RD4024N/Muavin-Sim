@@ -113,7 +113,9 @@ public class BusSkid : MonoBehaviour
         // Squealing: a hard stop (over ~4.5 m/s² at speed), or the handbrake while still moving.
         float hard = Mathf.InverseLerp(4.5f, 8f, decel) * Mathf.InverseLerp(3f, 8f, speed) * Mathf.Clamp01(vehicle.BrakeAmount * 1.5f);
         float handbrake = vehicle.Handbrake ? Mathf.InverseLerp(2f, 6f, speed) : 0f;
-        float target = Mathf.Max(hard, handbrake);
+        // Wheels spinning up or locked against the road (the wheel-speed tire model).
+        float spinning = Mathf.InverseLerp(0.2f, 0.6f, vehicle.DrivenWheelSlip) * Mathf.InverseLerp(0.5f, 3f, Mathf.Max(speed, 1f));
+        float target = Mathf.Max(Mathf.Max(hard, handbrake), spinning);
         intensity = Mathf.MoveTowards(intensity, target, Time.deltaTime * (target > intensity ? 6f : 3f));
 
         squeal.volume = intensity * 0.32f * GameAudio.EffectsVolume;

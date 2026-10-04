@@ -47,7 +47,7 @@ public class VehicleHud : MonoBehaviour
         detailText = CreateText(panelRect, font, 26, TextAnchor.UpperRight, new Vector2(-20f, -82f), new Vector2(300f, 70f));
         tachographText = CreateText(panelRect, font, 18, TextAnchor.UpperRight, new Vector2(-20f, -150f), new Vector2(320f, 44f));
         Text hint = CreateText(panelRect, font, 16, TextAnchor.LowerRight, new Vector2(0f, 26f), new Vector2(520f, 24f));
-        hint.text = "Shift/Ctrl: vites   Z/X: sinyal   B: dörtlü   K: korna   Tekerlek: retarder   Space: el freni   F: kapı   C: sabitleyici   H: yardım";
+        hint.text = "Shift/Ctrl: vites   Z/X: sinyal   K: korna   Tekerlek: retarder   C: sabitleyici   Sol tık: paneldeki tuşlar (kapı, el freni, dörtlü...)   H: yardım";
         hint.color = new Color(1f, 1f, 1f, 0.7f);
 
         handbrakeText = CreateText(panelRect, font, 22, TextAnchor.LowerRight, new Vector2(0f, 56f), new Vector2(520f, 30f));
@@ -79,6 +79,37 @@ public class VehicleHud : MonoBehaviour
     }
 
     // Blinking arrows for the turn signals (and both for the hazards).
+    // The dash's lamps worth a line: the engine off, no headlamps in the dark, the fog lamps,
+    // ASR / ESP off or stepping in, a misted or dirty windscreen.
+    private static string DashWarnings(Vehicle vehicle)
+    {
+        string text = "";
+        bool blink = Mathf.Repeat(Time.time, 0.8f) < 0.4f;
+        Vehicle.CabinSettings settings = vehicle.Cabin;
+        if (!vehicle.EngineRunning)
+            text += "<color=#F25A4B>MOTOR KAPALI (MARŞ)</color>   ";
+        WorldEnvironment world = WorldEnvironment.Instance;
+        BusExteriorLights lights = vehicle.GetComponent<BusExteriorLights>();
+        if (vehicle.EngineRunning && world != null && world.Darkness > 0.45f && lights != null && !lights.HeadlampsOn)
+            text += "<color=#F2D24B>FARLAR KAPALI!</color>   ";
+        if (settings.Lights != Vehicle.CabinSettings.LightsOff && (settings.FogFront || settings.FogRear))
+            text += "<color=#7CE07C>SİS</color>   ";
+        if (settings.AsrOff)
+            text += "<color=#F2B04B>ASR KAPALI</color>   ";
+        else if (vehicle.AsrIntervening && blink)
+            text += "<color=#F2B04B>ASR</color>   ";
+        if (settings.EspOff)
+            text += "<color=#F2B04B>ESP KAPALI</color>   ";
+        else if (vehicle.EspIntervening && blink)
+            text += "<color=#F2B04B>ESP</color>   ";
+        WindscreenFilm film = vehicle.GetComponent<WindscreenFilm>();
+        if (film != null && film.Fog > 0.45f)
+            text += "<color=#BFD8FF>CAM BUĞULU (BUĞU)</color>   ";
+        if (film != null && film.Dirt > 0.45f)
+            text += "<color=#D8C39A>CAM KİRLİ (FISKİYE)</color>   ";
+        return text;
+    }
+
     private static string SignalStatus(Vehicle vehicle)
     {
         Vehicle.Signal signal = vehicle.CurrentSignal;
@@ -206,8 +237,11 @@ public class VehicleHud : MonoBehaviour
         string warnings = SignalStatus(vehicle);
         if (vehicle.Handbrake)
             warnings += "(P) EL FRENİ   ";
-        if (vehicle.DoorsOpen)
-            warnings += "KAPI AÇIK (F)   ";
+        if (vehicle.FrontDoorOpen)
+            warnings += "ÖN KAPI AÇIK   ";
+        if (vehicle.RearDoorOpen && vehicle.GetComponent<BusInterior>() is BusInterior cabin && cabin.HasRearDoor)
+            warnings += "ARKA KAPI AÇIK   ";
+        warnings += DashWarnings(vehicle);
         warnings += $"<color=#FFFFFF><size=18>Yük: {vehicle.TotalMass / 1000f:0.0} t</size></color>";
         handbrakeText.text = $"<b>{warnings}</b>";
 

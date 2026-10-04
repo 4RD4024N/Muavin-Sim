@@ -1,0 +1,18 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: eadb575a6f25fb643a962d977f9736d7, type: 3}
+  m_Name: DashModels
+  m_EditorClassIdentifier: Assembly-CSharp::DashModels
+  rightPanel: {fileID: -3280910924820318482, guid: eedd22d9db2b5c14599e278f6be9cacc, type: 3}
+  leftPanel: {fileID: -603868107628973780, guid: 832a8add94c3c7745b0acbf5fa03a576, type: 3}
+  centerPanel: {fileID: -6448483847065246298, guid: c604fdc9728d52444afe181508f92c80, type: 3}
+  drivePanel: {fileID: 4574267262771617672, guid: 67433dc678f1b154fa96e652a4a6b084, type: 3}

@@ -133,6 +133,11 @@ public class VehicleWheel : MonoBehaviour
     public float ForwardSpeed { get; private set; }
     // How much drive/brake force this tire can still take after its sideways grip.
     public float LongitudinalLimit { get; private set; }
+    // Set by Vehicle between the two steps while this wheel spins with the traction control off
+    // (ASR): what share of its limit it still pulls, and of its sideways grip it keeps. Back to 1
+    // every step.
+    public float TractionScale { get; set; } = 1f;
+    public float LateralScale { get; set; } = 1f;
 
     // Step 1 of 2: find the ground, apply the suspension, and work out sideways grip and the
     // traction left for driving. Vehicle then splits engine force across each axle's
@@ -143,6 +148,8 @@ public class VehicleWheel : MonoBehaviour
         currentSteer = isSteerable ? steerAngle : 0f;
         LongitudinalLimit = 0f;
         pendingLateral = 0f;
+        TractionScale = 1f;
+        LateralScale = 1f;
         Compression = 0f;
 
         float maxSpring = suspensionTravel * 2f;
@@ -213,7 +220,8 @@ public class VehicleWheel : MonoBehaviour
             float stopForce = Mathf.Abs(ForwardSpeed) * massShare / dt;
             longitudinal -= Mathf.Sign(ForwardSpeed) * Mathf.Min(brakeForce, stopForce);
         }
-        longitudinal = Mathf.Clamp(longitudinal, -LongitudinalLimit, LongitudinalLimit);
+        float pull = LongitudinalLimit * TractionScale;
+        longitudinal = Mathf.Clamp(longitudinal, -pull, pull);
 
         // Turning torque comes from the horizontal offset of the contact and is always kept;
         // only the height the force acts at changes, which sets how much dive and lean a
@@ -222,7 +230,115 @@ public class VehicleWheel : MonoBehaviour
         Vector3 longitudinalPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(pitchTransfer));
         Vector3 lateralPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(rollTransfer));
         body.AddForceAtPosition(contactForward * longitudinal, longitudinalPoint, ForceMode.Force);
-        body.AddForceAtPosition(contactRight * pendingLateral, lateralPoint, ForceMode.Force);
+        body.AddForceAtPosition(contactRight * (pendingLateral * LateralScale), lateralPoint, ForceMode.Force);
+    }
+
+    // --- The wheel-speed tire model (TireModel.Advanced) ---
+    // Each wheel turns at its own speed: the engine (through the gearbox, for a driven wheel) and
+    // the brake turn it, the road pulls its tread toward the ground's speed. The pull comes from
+    // the slip between the two - rising to its peak at PeakSlip and falling off to SlideGrip of
+    // it once the tire is sliding (spinning up, or locked) - so a wheel given more than its grip
+    // spins, a hard-braked one locks (the anti-lock lets it go again), and a sliding tire loses
+    // most of its sideways grip too. Worked out in substeps, the road's pull taken at the end of
+    // each (semi-implicit): the tire is far stiffer than the wheel is heavy.
+    public const float PeakSlip = 0.12f;
+    private const float SlideGrip = 0.72f;
+    private const float SlipReference = 2f; // m/s: slips are measured against at least this speed
+    private const int SpinSubsteps = 6;
+
+    // The tread's speed (m/s, + forward) and its slip against the ground (+ spinning, - locking).
+    public float SurfaceSpeed { get; private set; }
+    public float Slip { get; private set; }
+    private bool surfaceKnown;
+
+    // Starts again rolling with the ground (a new owner, the model switched).
+    public void ResetSpin() => surfaceKnown = false;
+    public float SurfaceSpeedOr(float ground) => surfaceKnown ? SurfaceSpeed : ground;
+
+    // The road's pull as a share of the tire's limit, signed like the slip.
+    private static float GripCurve(float slip)
+    {
+        float amount = Mathf.Abs(slip);
+        float share = amount <= PeakSlip ? amount / PeakSlip : Mathf.Lerp(1f, SlideGrip, Mathf.InverseLerp(PeakSlip, 0.6f, amount));
+        return Mathf.Sign(slip) * share;
+    }
+
+    // Step 2 of 2 in the wheel-speed model. spinMass: the wheel's (and its driveline's) turning
+    // inertia as a mass at the tread (kg). Returns whether the traction control cut the engine.
+    public bool ApplyTireForcesWithSpin(Rigidbody body, Vector3 hullUp, float driveForce, float brakeForce, float massShare, float dt,
+        float pitchTransfer, float rollTransfer, float spinMass, bool tractionControl, bool antiLock)
+    {
+        spinMass = Mathf.Max(10f, spinMass);
+        if (!surfaceKnown)
+        {
+            SurfaceSpeed = ForwardSpeed;
+            surfaceKnown = true;
+        }
+        if (!IsGrounded)
+        {
+            // In the air: the engine spins it, the brake stops it.
+            SurfaceSpeed += driveForce / spinMass * dt;
+            SurfaceSpeed = Mathf.MoveTowards(SurfaceSpeed, 0f, brakeForce / spinMass * dt);
+            Slip = 0f;
+            rollingSpeed = SurfaceSpeed;
+            return false;
+        }
+
+        if (IsFlat)
+            brakeForce += FlatDrag * massShare; // the collapsed tire drags
+        float limit = LongitudinalLimit * TractionScale;
+        float ground = ForwardSpeed;
+        float h = dt / SpinSubsteps;
+        float pull = 0f;
+        bool cut = false;
+        for (int i = 0; i < SpinSubsteps; i++)
+        {
+            float tread = SurfaceSpeed;
+            float reference = Mathf.Max(Mathf.Max(Mathf.Abs(ground), Mathf.Abs(tread)), SlipReference);
+            float slip = (tread - ground) / reference;
+
+            // Traction control: a driven wheel spinning past the peak gets less from the engine.
+            float drive = driveForce;
+            if (tractionControl && slip * drive > 0f && Mathf.Abs(slip) > PeakSlip * 1.5f)
+            {
+                drive *= 0.3f;
+                cut = true;
+            }
+            // Anti-lock: a braked wheel locking up has its brake let off for a moment.
+            float brake = brakeForce;
+            if (antiLock && slip * ground < 0f && Mathf.Abs(slip) > PeakSlip * 1.5f && Mathf.Abs(ground) > 2f)
+                brake *= 0.25f;
+
+            float roadPull = limit * GripCurve(slip);
+            float stiffness = Mathf.Abs(slip) <= PeakSlip ? limit / (PeakSlip * reference) : 0f;
+            float inertia = spinMass + h * stiffness;
+            float next = tread + h * (drive - roadPull) / inertia;
+            // The brake turns against the tread: it can stop it, not turn it back.
+            float stopping = h * brake / inertia;
+            next = Mathf.Abs(next) <= stopping ? 0f : next - Mathf.Sign(next) * stopping;
+            SurfaceSpeed = next;
+
+            float after = (next - ground) / Mathf.Max(Mathf.Max(Mathf.Abs(ground), Mathf.Abs(next)), SlipReference);
+            pull += limit * GripCurve(after);
+            Slip = after;
+        }
+
+        float longitudinal = pull / SpinSubsteps;
+        // Never more in one physics step than brings the ground's speed to the tread's (the
+        // hull moves only after the step - more would overshoot and shake the bus).
+        float most = Mathf.Abs(SurfaceSpeed - ground) * massShare / dt;
+        longitudinal = Mathf.Clamp(longitudinal, -most, most);
+
+        // A sliding tire (spinning or locked) keeps little of its sideways grip.
+        LateralScale *= Mathf.Lerp(1f, 0.4f, Mathf.InverseLerp(0.2f, 0.7f, Mathf.Abs(Slip)));
+        rollingSpeed = SurfaceSpeed;
+
+        float heightToCenterOfMass = Vector3.Dot(body.worldCenterOfMass - contactPoint, hullUp);
+        Vector3 longitudinalPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(pitchTransfer));
+        Vector3 lateralPoint = contactPoint + hullUp * heightToCenterOfMass * (1f - Mathf.Clamp01(rollTransfer));
+        body.AddForceAtPosition(contactForward * longitudinal, longitudinalPoint, ForceMode.Force);
+        body.AddForceAtPosition(contactRight * (pendingLateral * LateralScale), lateralPoint, ForceMode.Force);
+        return cut;
     }
 
     // On a peer that doesn't drive the bus: rolling and steered as the driver's machine says.
@@ -231,6 +347,7 @@ public class VehicleWheel : MonoBehaviour
         springLength = suspensionTravel;
         currentSteer = isSteerable ? steerAngle : 0f;
         rollingSpeed = forwardSpeed;
+        surfaceKnown = false;
     }
 
     public void UpdateVisual(Vector3 hullForward, Vector3 hullUp, float dt)

@@ -124,7 +124,6 @@ public class RoadGenerator : NetworkBehaviour
     public bool IsFixedRoute => Route != null && Route.Length >= 2;
     public float RouteLength => IsFixedRoute ? Route[Route.Length - 1].distance : 0f;
     public float StartDistance => FixedPath != null ? FixedPath.startDistance : fixedRouteStart; // where the terminal is
-    public float TownUntil => FixedPath != null ? FixedPath.townUntil : 16000f; // city streets from the start
     public bool HasRoad => NodeCount >= 2 && shown;
     public RoutePath FixedPath
     {

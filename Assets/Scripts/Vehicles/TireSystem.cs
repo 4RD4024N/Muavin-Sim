@@ -50,7 +50,6 @@ public class TireSystem : NetworkBehaviour
     public Service CurrentService => (Service)service.Value;
     public float ServiceSecondsLeft => Mathf.Max(0f, (float)(serviceUntil.Value - Now));
     public bool IsFlat(int wheel) => wheel >= 0 && wheel < 8 && (flats.Value & (1 << wheel)) != 0;
-    public float Wear(int wheel) => wear != null && wheel < wear.Count ? wear[wheel] / 100f : 0f;
 
     public float WorstWear
     {

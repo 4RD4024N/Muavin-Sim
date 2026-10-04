@@ -38,6 +38,7 @@ public class Passenger : NetworkBehaviour
     [SerializeField] private float crashPenalty = 6f;
     [SerializeField] private float calmRecovery = 0.05f;         // per second on a smooth ride, nothing wanted
     [SerializeField] private float thirstDecay = 0.4f;           // per second while a request waits
+    [SerializeField] private float climatePenalty = 0.35f;       // per second in a cabin far too hot or cold (BusClimate)
     [SerializeField] private float servedBonus = 15f;            // for a full cup; scaled by how full
     [SerializeField] private float wrongItemPenalty = 2f;
     // Speeding scares them: this far over the limit is tolerated, beyond it satisfaction drops
@@ -112,6 +113,7 @@ public class Passenger : NetworkBehaviour
     private float nextRequestTime;
     private float crashCooldownEnd;
     private float nextSpeedingComplaint;
+    private float nextClimateComplaint;
 
     private static readonly string[] SpeedingComplaints =
     {
@@ -418,7 +420,7 @@ public class Passenger : NetworkBehaviour
         get
         {
             if (comfortBus == null || !comfortBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-                comfortBus = FindAnyObjectByType<Vehicle>();
+                comfortBus = Vehicle.ServiceBus;
             return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort * comfortBus.Mods.ComfortFactor) : 1f; // and its suspension (BusMods)
         }
     }
@@ -823,9 +825,23 @@ public class Passenger : NetworkBehaviour
                 }
             }
 
+            // Too hot or too cold in the cabin: the climate on the dash (BusClimate).
+            BusClimate climate = interior != null ? interior.GetComponent<BusClimate>() : null;
+            float discomfort = climate != null ? climate.Discomfort : 0f;
+            if (discomfort > 0f)
+            {
+                serverSatisfaction -= discomfort * climatePenalty / Comfort * dt;
+                if (Time.time >= nextClimateComplaint)
+                {
+                    if (nextClimateComplaint > 0f && discomfort > 0.25f && Random.value < 0.35f)
+                        SayClientRpc(climate.TooHot ? "Çok sıcak burası, klimayı açar mısınız?" : "Üşüdük, kaloriferi açın lütfen!");
+                    nextClimateComplaint = Time.time + Random.Range(40f, 90f);
+                }
+            }
+
             if (ride > comfortableAcceleration)
                 serverSatisfaction -= (ride - comfortableAcceleration) * harshRidePenalty * roughness / Comfort * dt;
-            else if (wantedDrink.Value == 0 && overSpeed <= 0f)
+            else if (wantedDrink.Value == 0 && overSpeed <= 0f && discomfort <= 0f)
                 serverSatisfaction += (calmRecovery + MoodPerSecond) * dt; // a fine bus lifts the mood
 
             if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)

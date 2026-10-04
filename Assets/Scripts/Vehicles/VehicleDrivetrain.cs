@@ -76,8 +76,12 @@ public class VehicleDrivetrain
     public bool IsRunning { get; private set; }
     public float RedlineRpm => redlineRpm;
     public float IdleRpm => idleRpm;
-    public int GearCount => forwardRatios.Length;
     public bool IsShifting => shiftTimer > 0f;
+    // The clutch slipping last step (pulling away): the engine isn't locked to the wheels.
+    public bool ClutchSlipping { get; private set; }
+    // Engine turns per wheel turn while the clutch is closed and in gear (0 otherwise): how much
+    // of the engine's inertia the driven wheels carry.
+    public float CoupledRatio => !IsRunning || IsShifting || ClutchSlipping ? 0f : CurrentRatio * finalDrive;
 
     public string GearLabel => !IsRunning ? "-" : Gear == -1 ? "R" : Gear.ToString();
     public string ModeLabel => Manual ? "M" : "A";
@@ -108,6 +112,36 @@ public class VehicleDrivetrain
     }
 
     public void SetAutomatic() => Manual = false;
+
+    // A car's engine and gearbox (Car): a high-revving turbo petrol engine and a quick-shifting
+    // automatic that pulls away in first.
+    public void ApplyCar(Car.Profile car)
+    {
+        float peak = car.PeakTorque;
+        torqueCurve = new AnimationCurve(
+            new Keyframe(car.IdleRpm, peak * 0.5f), new Keyframe(car.TorqueBand.x, peak), new Keyframe(car.TorqueBand.y, peak),
+            new Keyframe(car.RedlineRpm, peak * 0.72f), new Keyframe(car.RedlineRpm + 200f, 0f));
+        idleRpm = car.IdleRpm;
+        redlineRpm = car.RedlineRpm;
+        engineBrakeTorque = new Vector2(25f, 70f);
+        rpmChangeRate = 9000f;
+        maxBoostBar = car.MaxBoostBar;
+        boostByRpm = new AnimationCurve(new Keyframe(car.IdleRpm, 0f), new Keyframe(car.TorqueBand.x * 0.8f, 0.7f),
+            new Keyframe(car.TorqueBand.x, 1f), new Keyframe(car.RedlineRpm + 300f, 1f));
+        torqueWithoutBoost = 0.55f;
+        spoolSeconds = new Vector2(0.7f, 0.2f);
+        bleedSeconds = 0.4f;
+        forwardRatios = (float[])car.Ratios.Clone();
+        reverseRatio = 3.6f;
+        finalDrive = car.FinalDrive;
+        efficiency = 0.9f;
+        autoStartGear = 1;
+        upshiftRpm = new Vector2(Mathf.Max(2400f, car.TorqueBand.x), car.RedlineRpm - 250f);
+        downshiftRpm = new Vector2(1300f, car.TorqueBand.x + 400f);
+        shiftDuration = 0.18f;
+        launchRpm = Mathf.Min(3200f, car.TorqueBand.x + 600f);
+        Gear = 1;
+    }
 
     // Drive/engine-braking force at the wheels (newtons, + = forward along the bus).
     // accelerator: 0-1 pedal. wantReverse: selects R (or back to a forward gear) when stopped.
@@ -155,6 +189,7 @@ public class VehicleDrivetrain
         // too-high gear picked by hand), holding the engine at idle..launch rpm.
         float slipRpm = Mathf.Lerp(idleRpm, launchRpm, accelerator);
         bool clutchSlipping = coupledRpm < slipRpm;
+        ClutchSlipping = clutchSlipping;
         float targetRpm = clutchSlipping ? slipRpm : coupledRpm;
         targetRpm = Mathf.Clamp(targetRpm, idleRpm, redlineRpm + 100f);
         Rpm = Mathf.MoveTowards(Rpm, targetRpm, rpmChangeRate * dt);

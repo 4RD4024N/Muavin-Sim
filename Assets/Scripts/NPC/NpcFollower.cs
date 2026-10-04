@@ -191,7 +191,7 @@ public class NpcFollower : MonoBehaviour
     // Server: the bus at the stop beside them, standing, doors open.
     private bool BusHereForPickup()
     {
-        if (bus == null || vehicle == null || !vehicle.DoorsOpen || bus.Speed > 0.5f)
+        if (bus == null || vehicle == null || !vehicle.PassengerDoorOpen || bus.Speed > 0.5f)
             return false;
         Vector3 toDoor = bus.DoorOutsideWorld - transform.position;
         toDoor.y = 0f;
@@ -369,7 +369,7 @@ public class NpcFollower : MonoBehaviour
         if (toDoor.magnitude <= boardingArriveDistance)
         {
             // Wait at the door while the bus is moving or its doors are shut.
-            bool doorsOpen = vehicle == null || vehicle.DoorsOpen;
+            bool doorsOpen = vehicle == null || vehicle.PassengerDoorOpen;
             if (bus.Speed > maxBoardingBusSpeed || !doorsOpen)
             {
                 MoveAndFace(Vector3.zero, moveSpeed);

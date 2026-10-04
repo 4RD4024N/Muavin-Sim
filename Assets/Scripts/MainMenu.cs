@@ -316,7 +316,7 @@ public class MainMenu : MonoBehaviour
     {
         if (orbitCamera == null)
             return;
-        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        Vehicle bus = Vehicle.ServiceBus;
         Vector3 center = bus != null ? bus.transform.position + Vector3.up * 1.8f : Vector3.up * 2f;
         orbitAngle += Time.unscaledDeltaTime * 4f;
         Quaternion around = Quaternion.Euler(0f, orbitAngle, 0f);

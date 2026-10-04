@@ -57,6 +57,19 @@ public class BusExteriorLights : MonoBehaviour
     private Color headlightColor = new Color(1f, 0.9f, 0.74f);
     private float headlightBoost = 1f;
     private Color? ambient;
+    private bool stripWasOff;
+
+    // The light switch on the dash (Vehicle.Cabin.Lights): parking lamps only, dipped beam, or
+    // automatic (after dark or in rain / snow). The fog lamps: a pair low at the front - the
+    // model's Lights_Fog_Front* lenses if it has them, else under the headlamps - and the rear
+    // one brightening the tail lenses (or the model's Lights_Fog_Rear*).
+    [SerializeField] private float fogIntensityShare = 0.3f; // of the dipped beam's
+    private float parkLevel, fogFrontLevel, fogRearLevel;
+    private Light[] fogLights = new Light[0];
+    private Material[] fogFrontGlass = new Material[0];
+    private Material[] fogRearGlass = new Material[0];
+
+    public bool HeadlampsOn => level > 0.5f;
 
     public void SetMods(Color headlamp, float boost, Color? strip)
     {
@@ -128,6 +141,53 @@ public class BusExteriorLights : MonoBehaviour
             if (light != null && light.type == LightType.Spot)
                 light.cookie = main;
         }
+        BuildFogLamps();
+    }
+
+    private void BuildFogLamps()
+    {
+        var front = new System.Collections.Generic.List<Renderer>();
+        var rear = new System.Collections.Generic.List<Renderer>();
+        foreach (Renderer part in GetComponentsInChildren<Renderer>(true))
+        {
+            if (part.name.StartsWith("Lights_Fog_Front"))
+                front.Add(part);
+            else if (part.name.StartsWith("Lights_Fog_Rear"))
+                rear.Add(part);
+        }
+        fogFrontGlass = OwnGlass(front.ToArray());
+        fogRearGlass = OwnGlass(rear.ToArray());
+
+        // Where they shine from: the model's lenses, or 35 cm under each dipped headlamp.
+        var origins = new System.Collections.Generic.List<Vector3>();
+        foreach (Renderer lens in front)
+            origins.Add(lens.bounds.center);
+        if (origins.Count == 0)
+        {
+            foreach (Light headlamp in headlights)
+            {
+                if (headlamp != null && origins.Count < 2)
+                    origins.Add(headlamp.transform.position - transform.up * 0.35f);
+            }
+        }
+        Quaternion aim = Quaternion.LookRotation(-transform.right, transform.up) * Quaternion.Euler(7f, 0f, 0f); // ahead, a little down
+        var lights = new System.Collections.Generic.List<Light>();
+        foreach (Vector3 origin in origins)
+        {
+            GameObject lamp = new GameObject("FogLamp");
+            lamp.transform.SetParent(transform, false);
+            lamp.transform.SetPositionAndRotation(origin - transform.right * 0.05f, aim);
+            Light light = lamp.AddComponent<Light>();
+            light.type = LightType.Spot;
+            light.spotAngle = 95f;
+            light.innerSpotAngle = 60f;
+            light.range = 28f;
+            light.color = new Color(1f, 0.93f, 0.78f);
+            light.shadows = LightShadows.None;
+            light.enabled = false;
+            lights.Add(light);
+        }
+        fogLights = lights.ToArray();
     }
 
     // Spot cookies, light's view: u to the right, v up, the axis at the center; v is the tangent
@@ -207,8 +267,13 @@ public class BusExteriorLights : MonoBehaviour
         // themselves when the model has no separate ones).
         Color red = new Color(1f, 0.025f, 0.015f);
         bool ownBrakes = brakeGlass.Length > 0;
+        float tail = Mathf.Max(level, parkLevel);
+        // The rear fog lamp: its own lenses, or the tail lenses much brighter.
+        float rearFog = fogRearGlass.Length > 0 ? 0f : 2.2f * fogRearLevel;
         foreach (Material glass in tailGlass)
-            glass.SetColor("_EmissionColor", red * (0.5f * level + (ownBrakes ? 0f : 2.6f * brakeLevel)));
+            glass.SetColor("_EmissionColor", red * (0.5f * tail + rearFog + (ownBrakes ? 0f : 2.6f * brakeLevel)));
+        foreach (Material glass in fogRearGlass)
+            glass.SetColor("_EmissionColor", red * (3f * fogRearLevel));
         foreach (Material glass in brakeGlass)
             glass.SetColor("_EmissionColor", red * (2.8f * brakeLevel));
         foreach (Material glass in reverseGlass)
@@ -233,9 +298,27 @@ public class BusExteriorLights : MonoBehaviour
     {
         UpdateRearLamps();
         WorldEnvironment world = WorldEnvironment.Instance;
-        bool on = vehicle.EngineRunning && world != null && (world.Darkness > darknessOn || world.Rain > rainOn || world.Snow > rainOn);
+        Vehicle.CabinSettings settings = vehicle.Cabin;
+        bool wanted = world != null && (world.Darkness > darknessOn || world.Rain > rainOn || world.Snow > rainOn);
+        bool on = vehicle.EngineRunning && (settings.Lights == Vehicle.CabinSettings.LightsDipped
+                                            || (settings.Lights == Vehicle.CabinSettings.LightsAuto && wanted));
+        // Parking lamps run off the battery: someone at the wheel is enough.
+        bool park = on || ((vehicle.IsOccupied || vehicle.EngineRunning) && settings.Lights != Vehicle.CabinSettings.LightsOff);
+        // The main beam only over dipped headlamps; the flasher always.
         bool main = vehicle.EngineRunning && ((on && vehicle.HighBeam) || vehicle.Flashing);
         level = Mathf.MoveTowards(level, on ? 1f : 0f, Time.deltaTime * 4f);
+        parkLevel = Mathf.MoveTowards(parkLevel, park ? 1f : 0f, Time.deltaTime * 4f);
+        fogFrontLevel = Mathf.MoveTowards(fogFrontLevel, park && settings.FogFront ? 1f : 0f, Time.deltaTime * 4f);
+        fogRearLevel = Mathf.MoveTowards(fogRearLevel, park && settings.FogRear ? 1f : 0f, Time.deltaTime * 4f);
+        foreach (Light light in fogLights)
+        {
+            if (light == null)
+                continue;
+            light.enabled = fogFrontLevel > 0.01f;
+            light.intensity = lowBeamIntensity * fogIntensityShare * fogFrontLevel;
+        }
+        foreach (Material glass in fogFrontGlass)
+            glass.SetColor("_EmissionColor", new Color(1f, 0.93f, 0.78f) * (4f * fogFrontLevel));
         highLevel = Mathf.MoveTowards(highLevel, main ? 1f : 0f, Time.deltaTime * 12f); // the flasher is quick
         foreach (Light light in headlights)
         {
@@ -253,6 +336,7 @@ public class BusExteriorLights : MonoBehaviour
         }
         if (lens != null)
             lens.SetColor("_EmissionColor", Color.Lerp(lensBase, headlightColor * 4f * headlightBoost, level)
+                + headlightColor * (0.5f * parkLevel * (1f - level)) // the parking lamps' glow
                 + new Color(0.9f, 0.95f, 1f) * (6f * highLevel));
         foreach (Renderer lamp in dashHighBeam)
         {
@@ -268,13 +352,23 @@ public class BusExteriorLights : MonoBehaviour
             clusterLight.enabled = cabin > 0.01f && vehicle.EngineRunning;
             clusterLight.intensity = 0.1f * Mathf.Max(0f, cabin); // a soft glow, not a lamp
         }
-        // The ambient strip: on in the dark while the engine runs, whatever the ceiling lamps do.
+        // The ambient strip: on in the dark while the engine runs, whatever the ceiling lamps do -
+        // unless its switch on the dash is off.
+        bool stripOff = vehicle.Cabin.AmbientOff;
         if (ambient.HasValue && ledStrips.Length > 0)
         {
             float glow = vehicle.EngineRunning && world != null ? Mathf.InverseLerp(0.25f, 0.5f, world.Darkness) : 0f;
+            float strip = stripOff ? 0.03f : Mathf.Lerp(0.1f, 1.6f, Mathf.Max(glow, Mathf.Max(0f, cabin) * 0.5f));
             foreach (Material material in ledStrips)
-                material.SetColor("_EmissionColor", ambient.Value * Mathf.Lerp(0.1f, 1.6f, Mathf.Max(glow, Mathf.Max(0f, cabin) * 0.5f)));
+                material.SetColor("_EmissionColor", ambient.Value * strip);
         }
+        else if (stripOff != stripWasOff)
+        {
+            // The plain strip follows the ceiling lamps (below) - switched, it's set at once.
+            foreach (Material material in ledStrips)
+                material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * (stripOff ? 0.03f : Mathf.Lerp(0.15f, 2.2f, Mathf.Max(0f, cabin))));
+        }
+        stripWasOff = stripOff;
         if (Mathf.Approximately(cabin, cabinTarget))
             return;
         cabin = Mathf.MoveTowards(Mathf.Max(0f, cabin), cabinTarget, Time.deltaTime * 2f);
@@ -290,7 +384,7 @@ public class BusExteriorLights : MonoBehaviour
         if (!ambient.HasValue)
         {
             foreach (Material material in ledStrips)
-                material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * Mathf.Lerp(0.15f, 2.2f, cabin));
+                material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * (stripOff ? 0.03f : Mathf.Lerp(0.15f, 2.2f, Mathf.Max(0f, cabin))));
         }
     }
 }

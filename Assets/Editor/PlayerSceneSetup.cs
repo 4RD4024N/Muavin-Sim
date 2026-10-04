@@ -616,7 +616,7 @@ public static class PlayerSceneSetup
         return canvasObj;
     }
 
-    private static void SetPrompt(Interactable interactable, string prompt)
+    internal static void SetPrompt(Interactable interactable, string prompt)
     {
         typeof(Interactable).GetField("prompt", PrivateInstance)?.SetValue(interactable, prompt);
     }
@@ -3421,7 +3421,7 @@ public static class PlayerSceneSetup
         Debug.Log($"[Bus] rear lamps: {tail.Count} tail and {brake.Count} brake lens renderers, {reverse.Count} reverse lenses ({(modelReverse ? "model" : "stand-ins")}).");
     }
 
-    private static Light Headlight(Transform bus, string name, Vector3 position, Quaternion rotation, float range, float angle, float innerAngle)
+    internal static Light Headlight(Transform bus, string name, Vector3 position, Quaternion rotation, float range, float angle, float innerAngle)
     {
         GameObject lamp = new GameObject(name);
         lamp.transform.SetParent(bus, false);
@@ -4219,7 +4219,7 @@ public static class PlayerSceneSetup
         return text;
     }
 
-    private static Transform FindDeep(Transform root, string name)
+    internal static Transform FindDeep(Transform root, string name)
     {
         if (root.name == name)
             return root;
@@ -5249,7 +5249,7 @@ public static class PlayerSceneSetup
         Debug.Log($"[Bus] conductor seat at {seatPoint.transform.position}, getting up at {standPoint.transform.position}.");
     }
 
-    private static void ApplyModelMaterials(Transform model, string folder)
+    internal static void ApplyModelMaterials(Transform model, string folder)
     {
         var copies = new Dictionary<Material, Material>();
         foreach (Renderer renderer in model.GetComponentsInChildren<Renderer>(true))
@@ -5773,55 +5773,7 @@ public static class PlayerSceneSetup
         return prefab;
     }
 
-    // The road pieces (Assets/Models/environment/RoadModules.glb) as a prefab: project-owned
-    // materials, and each mesh replaced by a saved copy - RoadGenerator reads the vertices at
-    // run time to bend them along the road, which the import's own meshes don't allow in a build.
-    private const string RoadModulesModelPath = "Assets/Models/environment/RoadModules.glb";
-    private const string RoadModulesPrefabPath = "Assets/Prefabs/RoadModules.prefab";
-    private const string RoadModuleMeshFolder = "Assets/Prefabs/RoadModuleMeshes";
-
-    private static GameObject BuildRoadModulesPrefab()
-    {
-        GameObject asset = AssetDatabase.LoadAssetAtPath<GameObject>(RoadModulesModelPath);
-        if (asset == null)
-        {
-            Debug.LogWarning($"Road modules not found at {RoadModulesModelPath} - the road is drawn plain.");
-            return null;
-        }
-
-        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(asset);
-        PrefabUtility.UnpackPrefabInstance(instance, PrefabUnpackMode.Completely, InteractionMode.AutomatedAction);
-        instance.name = "RoadModules";
-        instance.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-        ApplyModelMaterials(instance.transform, EnvironmentMaterialFolder);
-
-        // Every Road_* at the top, whatever scene node the export put them under.
-        foreach (Transform module in instance.GetComponentsInChildren<Transform>(true))
-        {
-            if (module.name.StartsWith("Road_") && module.parent != instance.transform)
-                module.SetParent(instance.transform, true);
-        }
-
-        if (!AssetDatabase.IsValidFolder(RoadModuleMeshFolder))
-            AssetDatabase.CreateFolder("Assets/Prefabs", Path.GetFileName(RoadModuleMeshFolder));
-        foreach (MeshFilter filter in instance.GetComponentsInChildren<MeshFilter>(true))
-        {
-            if (filter.sharedMesh == null)
-                continue;
-            string path = $"{RoadModuleMeshFolder}/{filter.gameObject.name}.asset";
-            AssetDatabase.DeleteAsset(path);
-            Mesh copy = Object.Instantiate(filter.sharedMesh);
-            copy.name = filter.gameObject.name;
-            AssetDatabase.CreateAsset(copy, path);
-            filter.sharedMesh = copy;
-        }
-
-        GameObject prefab = PrefabUtility.SaveAsPrefabAsset(instance, RoadModulesPrefabPath);
-        Object.DestroyImmediate(instance);
-        return prefab;
-    }
-
-    private static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
+    internal static Bounds CombinedRendererBounds(GameObject primary, Transform extra)
     {
         Renderer[] renderers = primary.GetComponentsInChildren<Renderer>();
         Bounds bounds = renderers.Length > 0 ? renderers[0].bounds : new Bounds(primary.transform.position, Vector3.one);

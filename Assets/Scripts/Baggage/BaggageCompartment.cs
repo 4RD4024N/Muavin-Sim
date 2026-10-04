@@ -32,7 +32,6 @@ public class BaggageCompartment : MonoBehaviour
     private WireMeshRenderer gridOutlineRenderer;
     private WireMeshRenderer previewOutlineRenderer;
 
-    public BusCompartmentData CompartmentData => compartmentData;
     public int Index => index;
     public float CellSize => compartmentData != null ? compartmentData.cellWorldSize : 0.14f;
     public Vector3Int GridSize => compartmentData != null ? compartmentData.gridSize : Vector3Int.one;
@@ -146,7 +145,7 @@ public class BaggageCompartment : MonoBehaviour
         get
         {
             if (serviceBus == null || !serviceBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-                serviceBus = FindAnyObjectByType<Vehicle>();
+                serviceBus = Vehicle.ServiceBus;
             return serviceBus == null || index < serviceBus.Spec.bays;
         }
     }

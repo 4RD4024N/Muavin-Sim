@@ -86,7 +86,6 @@ public class WorldEnvironment : NetworkBehaviour
     public float Darkness { get; private set; }
     public float Rain => rain;
     public float Snow => snow;
-    public float SnowCover => snowCover;
 
     // How much grip the road gives (1 dry): a little less wet, far less on packed snow and ice.
     // Vehicle scales its tires' friction by it; TrafficManager drives slower for it.

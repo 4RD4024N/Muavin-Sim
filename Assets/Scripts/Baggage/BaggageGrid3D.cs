@@ -111,24 +111,4 @@ public class BaggageGrid3D
         return false;
     }
 
-    // z iterates outermost so the floor layer fills before any layer above it is tried,
-    // matching how bags actually stack in a real compartment.
-    public bool TryAutoPlace(Vector3Int itemSize, BaggageItemData data, out Vector3Int placedOrigin)
-    {
-        for (int z = 0; z <= Size.z - itemSize.z; z++)
-            for (int y = 0; y <= Size.y - itemSize.y; y++)
-                for (int x = 0; x <= Size.x - itemSize.x; x++)
-                {
-                    var origin = new Vector3Int(x, y, z);
-                    if (CanPlace(origin, itemSize))
-                    {
-                        Place(origin, itemSize, data);
-                        placedOrigin = origin;
-                        return true;
-                    }
-                }
-
-        placedOrigin = default;
-        return false;
-    }
 }

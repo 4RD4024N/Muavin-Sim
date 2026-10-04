@@ -155,12 +155,7 @@ public class CabinVoice : MonoBehaviour
     // when the bus is swapped for another).
     private Speaker SpeakerFor(ulong from)
     {
-        Vehicle bus = null;
-        foreach (Vehicle vehicle in Vehicle.All)
-        {
-            if (vehicle != null && vehicle.isActiveAndEnabled)
-                bus = vehicle;
-        }
+        Vehicle bus = Vehicle.ServiceBus;
         if (bus == null)
             return null;
         if (!speakers.TryGetValue(from, out Speaker speaker))

@@ -23,7 +23,7 @@ public class Vehicle : Interactable
 
     [Header("Driving")]
     [SerializeField] private float brakeForce = 60000f;    // newtons, shared by all wheels
-    [SerializeField] private float handbrakeForce = 40000f; // Space toggles it while driving
+    [SerializeField] private float handbrakeForce = 40000f; // the dash's handbrake lever (DashPanel)
     // Door interlock: with the doors open the throttle is cut and this brake holds the bus,
     // like the door brake on real buses. F opens/closes the doors (driver).
     [SerializeField] private float doorBrakeForce = 45000f;
@@ -44,6 +44,8 @@ public class Vehicle : Interactable
     [SerializeField] private float bodyLinearDamping = 0.002f;
     [SerializeField] private float maxSteerAngle = 30f;
     [SerializeField] private float steerSpeed = 60f;
+    // The lock left at the reference speed (maxSpeed): a coach keeps most of it, a fast car very little.
+    [SerializeField, Range(0.05f, 1f)] private float highSpeedSteerShare = 0.7f;
 
     [Header("Cruise control (C)")]
     [SerializeField] private float cruiseMinSpeed = 5f; // m/s, ~18 km/h
@@ -139,13 +141,24 @@ public class Vehicle : Interactable
 
     public bool RoadEnabled => roadEnabled.Value;
 
-    // Open at the start: passengers board at the terminal.
-    private readonly NetworkVariable<bool> doorsOpen = new NetworkVariable<bool>(
+    // The front (crew) and rear (passenger) doors, each on its own switch on the dash
+    // (DashPanel). Open at the start: passengers board at the terminal.
+    private readonly NetworkVariable<bool> frontDoorOpen = new NetworkVariable<bool>(
+        true,
+        NetworkVariableReadPermission.Everyone,
+        NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<bool> rearDoorOpen = new NetworkVariable<bool>(
         true,
         NetworkVariableReadPermission.Everyone,
         NetworkVariableWritePermission.Server);
 
-    public bool DoorsOpen => doorsOpen.Value;
+    public bool FrontDoorOpen => frontDoorOpen.Value;
+    public bool RearDoorOpen => rearDoorOpen.Value;
+    // Either one open: the door interlock holds the bus.
+    public bool DoorsOpen => interior != null && (frontDoorOpen.Value || rearDoorOpen.Value);
+    // The door passengers get on and off by: the middle one, or the front one on a bus that
+    // has no other.
+    public bool PassengerDoorOpen => interior != null && !interior.HasRearDoor ? frontDoorOpen.Value : rearDoorOpen.Value;
     public float LoadMass { get; private set; } // kg added by passengers and bags
     public float TotalMass => body != null ? body.mass : 0f;
 
@@ -156,7 +169,7 @@ public class Vehicle : Interactable
     // Engine state for the sound on every peer (the driver's machine simulates it).
     private readonly NetworkVariable<float> netEngineRpm = new NetworkVariable<float>(
         0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
-    // Turn signals / hazards (Z, X, B), the horn (K held), the retarder stage (mouse wheel, J
+    // Turn signals (Z, X) / hazards (the dash's switch), the horn (K held), the retarder stage (mouse wheel, J
     // off) and the handbrake - for the lamps, sounds and stop rules on every peer.
     public enum Signal : byte { Off, Left, Right, Hazard }
     private readonly NetworkVariable<byte> netSignal = new NetworkVariable<byte>(
@@ -204,6 +217,7 @@ public class Vehicle : Interactable
             return;
         NetworkObject.ChangeOwnership(client);
         driverClientId.Value = client;
+        engineOn.Value = true; // carried over running, on the road
     }
 
     // While this machine has the bus: moving at 'speed' along it (m/s), and saying so - the next
@@ -223,9 +237,79 @@ public class Vehicle : Interactable
         if (!IsServer || driverClientId.Value == UnoccupiedSentinel)
             return;
         driverClientId.Value = UnoccupiedSentinel;
+        engineOn.Value = false;
         NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
     }
     public BusCatalog.Spec Spec => BusCatalog.Get(netBusModel.Value);
+
+    // --- A car (Car) rather than a bus ---
+    private Car car;
+    public bool IsCar => car != null;
+    public Car Car => car;
+    // How it sounds and whether it's battery-driven: the car's own, or the bus's (BusCatalog).
+    public BusCatalog.Voice Voice => car != null ? car.Spec.Voice : Spec.voice;
+    public bool IsElectric => car == null && Spec.electric;
+    // The engine's speed for its sound, which is made from a bus diesel's recording: a car's
+    // revs laid over the bus engine's range (its voice pitches the whole of it up).
+    private const float SoundIdle = 600f, SoundRedline = 2050f;
+    public float SoundIdleRpm => car != null ? SoundIdle : IdleRpm;
+    public float SoundRedlineRpm => car != null ? SoundRedline : RedlineRpm;
+    public float SoundRpm => car == null ? EngineRpm
+        : EngineRpm < 1f ? 0f : Mathf.LerpUnclamped(SoundIdle, SoundRedline, Mathf.InverseLerp(IdleRpm, RedlineRpm, EngineRpm));
+
+    // The bus in service (not a car), for everything that runs the trip around it.
+    public static Vehicle ServiceBus
+    {
+        get
+        {
+            Vehicle any = null;
+            foreach (Vehicle vehicle in All)
+            {
+                if (vehicle == null || vehicle.IsCar || !vehicle.isActiveAndEnabled)
+                    continue;
+                if (vehicle.IsSpawned)
+                    return vehicle;
+                any ??= vehicle;
+            }
+            return any;
+        }
+    }
+
+    // A car's weight-bearing numbers in place of the bus's (Car.Profiles).
+    private void ApplyCarTuning()
+    {
+        Car.Profile spec = car.Spec;
+        drivetrain.ApplyCar(spec);
+        brakeForce = spec.BrakeForce;
+        handbrakeForce = spec.BrakeForce * 0.5f;
+        doorBrakeForce = 0f;
+        massPerPassenger = 0f;
+        massPerBag = 0f;
+        maxSpeed = 45f; // the steering's reference: at 160 km/h a fifth of the lock is left
+        highSpeedSteerShare = 0.2f;
+        reverseMaxSpeed = 10f;
+        dragArea = spec.DragArea;
+        rollingResistance = 0.012f;
+        maxSteerAngle = spec.MaxSteerAngle;
+        steerSpeed = 140f;
+        steerInRate = 2.6f;
+        steerOutRate = 3.6f;
+        steerRateRise = 8f;
+        steerLag = 0.06f;
+        steeringWheelRatio = 14f;
+        tireFriction = spec.TireFriction;
+        steeredWheelGrip = 1.15f;
+        lateralGrip = 0.9f;
+        differentialLock = 0f;
+        suspensionFrequency = spec.SuspensionFrequency;
+        suspensionDamping = 0.45f;
+        pitchTransfer = 0.5f;
+        rollTransfer = 0.45f;
+        antiRollStiffness = 2.2f;
+        centerOfMassAboveAxles = 0.12f;
+        retarderStages = 0;
+        retarderMaxForce = 0f;
+    }
     public static event System.Action<Vehicle> SpecChanged;
 
     public void ServerSetBusModel(int index)
@@ -246,11 +330,115 @@ public class Vehicle : Interactable
             netPowerScale.Value = Mathf.Clamp(Mathf.Round(netPowerScale.Value * factor * 100f) / 100f, 0.25f, 3f);
     }
 
-    // The cabin lights' switch (I at the wheel): automatic (on after dark), on, off.
+    // The cabin lights' switch on the dash: automatic (on after dark), on, off.
     public enum CabinLightMode : byte { Auto, On, Off }
     private readonly NetworkVariable<byte> netCabinLights = new NetworkVariable<byte>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private CabinLightMode cabinLights;
+
+    // The rest of the dash's switches and knobs (DashPanel): the wipers, the ambient strip, the
+    // climate (set temperature, fan, recirculation), the two cab windows, the light switch, the
+    // fog lamps, the demister, the washer and the ASR / ESP. One owner-written int, like the other
+    // driver controls.
+    public struct CabinSettings
+    {
+        public const int TempMin = 16, TempMax = 28, FanMax = 5;
+        public byte Wipers;       // 0 off, 1 automatic (in rain or snow), 2 on
+        public bool AmbientOff;   // the LED strip
+        public bool Recirculate;  // the climate takes no outside air
+        public bool WindowLeft;   // the driver's window down
+        public bool WindowRight;  // the one across the cab, by the front door, down
+        public int Temperature;   // set point, °C, TempMin..TempMax
+        public int Fan;           // 0 (climate off)..FanMax
+        public int Lights;        // the light switch: 0 off, 1 parking lamps, 2 dipped beam, 3 automatic
+        public bool FogFront;     // the front fog lamps
+        public bool FogRear;      // the rear fog lamp
+        public bool Defrost;      // the windscreen demister (WindscreenFilm)
+        public bool AsrOff;       // traction control switched off
+        public bool EspOff;       // stability control switched off
+        public bool Washing;      // the washer squirting (a few seconds from its button)
+
+        public const int LightsOff = 0, LightsPark = 1, LightsDipped = 2, LightsAuto = 3;
+
+        public static CabinSettings Default => new CabinSettings { Wipers = 1, Temperature = 22, Fan = 2, Lights = LightsAuto };
+
+        public int Pack() => (Wipers & 3) | (AmbientOff ? 1 << 2 : 0) | (Recirculate ? 1 << 3 : 0)
+            | (WindowLeft ? 1 << 4 : 0) | (WindowRight ? 1 << 5 : 0)
+            | ((Mathf.Clamp(Temperature, TempMin, TempMax) - TempMin) & 15) << 6 | (Mathf.Clamp(Fan, 0, FanMax) & 7) << 10
+            | (Lights & 3) << 13 | (FogFront ? 1 << 15 : 0) | (FogRear ? 1 << 16 : 0) | (Defrost ? 1 << 17 : 0)
+            | (AsrOff ? 1 << 18 : 0) | (EspOff ? 1 << 19 : 0) | (Washing ? 1 << 20 : 0);
+
+        public static CabinSettings Unpack(int value) => new CabinSettings
+        {
+            Wipers = (byte)(value & 3),
+            AmbientOff = (value & 1 << 2) != 0,
+            Recirculate = (value & 1 << 3) != 0,
+            WindowLeft = (value & 1 << 4) != 0,
+            WindowRight = (value & 1 << 5) != 0,
+            Temperature = TempMin + (value >> 6 & 15),
+            Fan = value >> 10 & 7,
+            Lights = value >> 13 & 3,
+            FogFront = (value & 1 << 15) != 0,
+            FogRear = (value & 1 << 16) != 0,
+            Defrost = (value & 1 << 17) != 0,
+            AsrOff = (value & 1 << 18) != 0,
+            EspOff = (value & 1 << 19) != 0,
+            Washing = (value & 1 << 20) != 0,
+        };
+    }
+    // Server-written: the start button asks (RequestEngineServerRpc); off whenever the driver
+    // gets up, and when the engine dies (a fault, an empty tank) - it has to be started again.
+    private readonly NetworkVariable<bool> engineOn = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> netAssist = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private float asrUntil, espUntil;
+    private float washUntil;
+    private bool wasDrivenHere;
+    private float nextEngineHint;
+    private float wheelbase = 6f;
+    // The wheel-speed tire model (TireModel.Advanced): each wheel's turning inertia, and the
+    // engine's, which the driven wheels carry through the gearbox while the clutch is closed.
+    [Header("Wheel-speed tire model")]
+    [SerializeField] private float wheelInertia = 30f;   // kg·m², a wheel with its tire and brake drum
+    [SerializeField] private float engineInertia = 1.2f; // kg·m², crank and flywheel (eased: a full real one made pulling away feel sluggish next to the classic model)
+    // The driven wheels' tread speed, for the wheels, the engine note and the tire noise on the
+    // other peers (the ground speed while the classic model runs).
+    private readonly NetworkVariable<float> netDrivenSpin = new NetworkVariable<float>(
+        0f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private readonly HashSet<VehicleWheel> drivenSet = new HashSet<VehicleWheel>();
+    private bool spinModelOn;
+    private float remoteSpin;
+
+    // How much the driven wheels are spinning (or locked) against the road: 0 rolling, 1 badly.
+    public float DrivenWheelSlip
+    {
+        get
+        {
+            if (SimulatesLocally)
+            {
+                if (!spinModelOn)
+                    return 0f;
+                float most = 0f;
+                foreach (VehicleWheel wheel in drivenSet)
+                {
+                    if (wheel != null && wheel.IsGrounded)
+                        most = Mathf.Max(most, Mathf.Abs(wheel.Slip));
+                }
+                return Mathf.Clamp01(most);
+            }
+            float ground = netForwardSpeed.Value;
+            return Mathf.Clamp01(Mathf.Abs(netDrivenSpin.Value - ground) / Mathf.Max(2f, Mathf.Abs(ground)));
+        }
+    }
+
+    [Header("ASR / ESP")]
+    [SerializeField] private float espYawGain = 3f;          // 1/s: how hard it pulls a sliding bus straight
+    [SerializeField] private float espThrottleShare = 0.35f; // what's left of the engine while it steps in
+    [SerializeField] private float espBrakeShare = 0.12f;    // of full braking, while it steps in
+    private readonly NetworkVariable<int> netCabin = new NetworkVariable<int>(
+        CabinSettings.Default.Pack(), NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private CabinSettings cabin = CabinSettings.Default;
     private Signal signal;
     private bool hornHeld;
     private int retarderStage;
@@ -311,6 +499,10 @@ public class Vehicle : Interactable
     public bool HighBeam => SimulatesLocally ? highBeam : netHighBeam.Value;
     public bool Flashing => SimulatesLocally ? flashHeld : netFlash.Value;
     public CabinLightMode CabinLights => SimulatesLocally ? cabinLights : (CabinLightMode)netCabinLights.Value;
+    public CabinSettings Cabin => SimulatesLocally ? cabin : CabinSettings.Unpack(netCabin.Value);
+    // The driver is looking at a knob on the dash: the mouse wheel turns it, not the retarder
+    // (PlayerController).
+    public bool DashScrollCaptured { get; set; }
     public int RetarderStage => SimulatesLocally ? retarderStage : netRetarder.Value;
     public int RetarderStages => retarderStages;
     // The retarder only holds the bus back off the throttle: set to a stage, it waits while the
@@ -323,7 +515,12 @@ public class Vehicle : Interactable
     public float EnginePowerKw => drivetrain.PowerKw;
     public float EngineLoad => drivetrain.Torque / 1350f;
     public float CruiseSpeed => cruiseSpeed;
-    public bool EngineRunning => IsOccupied && !EngineDead;
+    // The engine runs once started with the dash's start button (DashPanel), someone at the wheel.
+    public bool EngineRunning => IsOccupied && engineOn.Value && !EngineDead;
+    public bool EngineSwitchedOn => engineOn.Value;
+    // The traction / stability control stepping in just now (their lamps flash).
+    public bool AsrIntervening => SimulatesLocally ? Time.time < asrUntil : (netAssist.Value & 1) != 0;
+    public bool EspIntervening => SimulatesLocally ? Time.time < espUntil : (netAssist.Value & 2) != 0;
     public string GearLabel => drivetrain.GearLabel;
     public string GearModeLabel => drivetrain.ModeLabel;
     public float RedlineRpm => drivetrain.RedlineRpm;
@@ -367,6 +564,30 @@ public class Vehicle : Interactable
         BusExhaust.AddExtras(gameObject); // also on a bus spawned after the scene loaded
         body = GetComponent<Rigidbody>();
         interior = GetComponent<BusInterior>();
+        car = GetComponent<Car>();
+        if (car != null)
+        {
+            ApplyCarTuning();
+            // Its own gauges and centre console (Cluster_<id>, Console_<id>).
+            if (GetComponent<BusTelemetry>() == null)
+                gameObject.AddComponent<BusTelemetry>();
+            if (GetComponent<InstrumentCluster>() == null)
+                gameObject.AddComponent<InstrumentCluster>();
+            if (GetComponent<DashPanel>() == null)
+                gameObject.AddComponent<DashPanel>();
+        }
+        // The dash's switch panels and the cabin's climate, on every bus (also one spawned later).
+        if (interior != null && GetComponent<DashPanel>() == null)
+            gameObject.AddComponent<DashPanel>();
+        if (interior != null && GetComponent<BusClimate>() == null)
+            gameObject.AddComponent<BusClimate>();
+        if (interior != null && GetComponent<WindscreenFilm>() == null)
+            gameObject.AddComponent<WindscreenFilm>();
+        // Its own instrument cluster (InstrumentCluster), fed by BusTelemetry.
+        if (interior != null && GetComponent<BusTelemetry>() == null)
+            gameObject.AddComponent<BusTelemetry>();
+        if (interior != null && GetComponent<InstrumentCluster>() == null)
+            gameObject.AddComponent<InstrumentCluster>();
         emptyMass = body.mass;
         body.linearDamping = bodyLinearDamping;
         PlaceCenterOfMass();
@@ -388,6 +609,7 @@ public class Vehicle : Interactable
         if (steeringWheel != null)
             steeringWheelRest = steeringWheel.localRotation;
         MeasureDriveWheelRadius();
+        MeasureWheelbase();
 
         // Pitch and roll are free: the springs and anti-roll bars hold the body level and
         // let it dive/lean. Locking them (and snapping the hull back level every step to
@@ -403,12 +625,16 @@ public class Vehicle : Interactable
 
     public override void OnNetworkSpawn()
     {
-        doorsOpen.OnValueChanged += HandleDoorsChanged;
-        HandleDoorsChanged(doorsOpen.Value, doorsOpen.Value);
-        netBusModel.OnValueChanged += HandleBusModelChanged;
-        if (IsServer)
-            netBusModel.Value = (byte)Fleet.Active; // the host's bus
-        HandleBusModelChanged(netBusModel.Value, netBusModel.Value);
+        frontDoorOpen.OnValueChanged += HandleDoorsChanged;
+        rearDoorOpen.OnValueChanged += HandleDoorsChanged;
+        HandleDoorsChanged(false, false);
+        if (car == null)
+        {
+            netBusModel.OnValueChanged += HandleBusModelChanged;
+            if (IsServer)
+                netBusModel.Value = (byte)Fleet.Active; // the host's bus
+            HandleBusModelChanged(netBusModel.Value, netBusModel.Value);
+        }
         driverClientId.OnValueChanged += HandleDriverChanged;
         ApplyDriverState(driverClientId.Value);
         if (IsServer)
@@ -421,6 +647,7 @@ public class Vehicle : Interactable
         if (!IsSpawned || driverClientId.Value != clientId)
             return;
         driverClientId.Value = UnoccupiedSentinel;
+        engineOn.Value = false;
         if (NetworkObject.OwnerClientId != NetworkManager.ServerClientId)
             NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
     }
@@ -429,7 +656,8 @@ public class Vehicle : Interactable
     {
         if (NetworkManager != null)
             NetworkManager.OnClientDisconnectCallback -= HandleClientLeft;
-        doorsOpen.OnValueChanged -= HandleDoorsChanged;
+        frontDoorOpen.OnValueChanged -= HandleDoorsChanged;
+        rearDoorOpen.OnValueChanged -= HandleDoorsChanged;
         driverClientId.OnValueChanged -= HandleDriverChanged;
         netBusModel.OnValueChanged -= HandleBusModelChanged;
         DisableLocalDrivingInput();
@@ -494,6 +722,8 @@ public class Vehicle : Interactable
         handbrake = netHandbrake.Value;
         highBeam = netHighBeam.Value;
         cabinLights = (CabinLightMode)netCabinLights.Value;
+        cabin = CabinSettings.Unpack(netCabin.Value);
+        ResetWheelSpin(); // rolling with the road, as the last owner had it
         hornHeld = false;
         flashHeld = false;
         retarderStage = 0;
@@ -539,15 +769,22 @@ public class Vehicle : Interactable
         // From the cab, beside the seat - not through the windscreen from outside.
         PlayerController player = PlayerController.OfClient(requesterId);
         Vector3 seat = driverSeatCollider != null ? driverSeatCollider.bounds.center : transform.position;
-        if (player == null || !player.InsideBusByPosition || Vector3.Distance(player.transform.position, seat) > 3f)
+        bool reachable = car != null
+            ? Vector3.Distance(player != null ? player.transform.position : seat, seat) <= 3.5f
+            : player != null && player.InsideBusByPosition && Vector3.Distance(player.transform.position, seat) <= 3f;
+        if (player == null || !reachable)
             return;
         NetworkObject.ChangeOwnership(requesterId);
         driverClientId.Value = requesterId;
+        // A car without its console model (no start button to press) starts as it's got into.
+        if (car != null && ClusterModels.ConsoleFor(bodyModel) == null)
+            engineOn.Value = true;
     }
 
     // Driver keys, same raw-keyboard style as the P/T menu toggles: Q toggles road laying,
     // Shift/Ctrl shift up/down (switching the gearbox to manual), M back to automatic,
-    // Space pulls/releases the handbrake, C sets/cancels cruise control at the current speed.
+    // C sets/cancels cruise control at the current speed. The doors, the handbrake, the
+    // hazards, the lights inside and the climate are switches on the dash (DashPanel).
     // The gearbox lives on the driver's machine, which is the one simulating the bus.
     // The steering wheel follows the front wheels (smoothed: remote peers get the angle in
     // network steps). Positive about the ring's axis, which points up at the driver, turns it
@@ -628,10 +865,22 @@ public class Vehicle : Interactable
         if (ParkIfGhost())
             return;
         UpdateRiderCollisions();
+        ServerWatchEngine();
+
+        // Sat down at the wheel with the engine off: where the start button is.
+        bool drivenHere = IsDrivenByLocalPlayer;
+        if (drivenHere && !wasDrivenHere && !engineOn.Value)
+            TripHud.Toast("Motor kapalı - çalıştırmak için paneldeki MARŞ tuşuna bak, sol tıkla.");
+        wasDrivenHere = drivenHere;
 
         Keyboard keyboard = Keyboard.current;
-        if (!IsDrivenByLocalPlayer || keyboard == null)
+        if (!drivenHere || keyboard == null)
             return;
+        if (!engineOn.Value && keyboard.wKey.isPressed && Time.time >= nextEngineHint && !UiFocus.GameInputBlocked)
+        {
+            nextEngineHint = Time.time + 6f;
+            TripHud.Toast("Motor çalışmıyor - paneldeki MARŞ tuşu.");
+        }
 
         // A menu or a text field has the keys (and the scroll wheel): the controls are let go.
         if (UiFocus.GameInputBlocked)
@@ -654,10 +903,6 @@ public class Vehicle : Interactable
             drivetrain.ShiftDown();
         if (keyboard.mKey.wasPressedThisFrame)
             drivetrain.SetAutomatic();
-        if (keyboard.spaceKey.wasPressedThisFrame)
-            handbrake = !handbrake;
-        if (keyboard.fKey.wasPressedThisFrame)
-            RequestToggleDoorsServerRpc();
         if (keyboard.cKey.wasPressedThisFrame)
             ToggleCruise();
 
@@ -665,21 +910,14 @@ public class Vehicle : Interactable
             SetSignal(signal == Signal.Left ? Signal.Off : Signal.Left);
         if (keyboard.xKey.wasPressedThisFrame)
             SetSignal(signal == Signal.Right ? Signal.Off : Signal.Right);
-        if (keyboard.bKey.wasPressedThisFrame)
-            SetSignal(signal == Signal.Hazard ? Signal.Off : Signal.Hazard);
         hornHeld = keyboard.kKey.isPressed;
         if (keyboard.uKey.wasPressedThisFrame)
             highBeam = !highBeam;
         flashHeld = keyboard.yKey.isPressed;
-        if (keyboard.iKey.wasPressedThisFrame)
-        {
-            cabinLights = (CabinLightMode)(((int)cabinLights + 1) % 3);
-            TripHud.Toast(cabinLights == CabinLightMode.Auto ? "Kabin ışıkları: otomatik (karanlıkta yanar)"
-                : cabinLights == CabinLightMode.On ? "Kabin ışıkları: açık" : "Kabin ışıkları: kapalı");
-        }
 
-        // Retarder stalk: wheel down pulls it a stage further, up eases it, J throws it off.
-        float scroll = Mouse.current != null ? Mouse.current.scroll.ReadValue().y : 0f;
+        // Retarder stalk: wheel down pulls it a stage further, up eases it, J throws it off
+        // (not while the wheel turns a knob on the dash).
+        float scroll = Mouse.current != null && !DashScrollCaptured ? Mouse.current.scroll.ReadValue().y : 0f;
         if (scroll < -0.1f)
             retarderStage = Mathf.Min(retarderStages, retarderStage + 1);
         else if (scroll > 0.1f)
@@ -711,6 +949,13 @@ public class Vehicle : Interactable
                 netFlash.Value = flashHeld;
             if (netCabinLights.Value != (byte)cabinLights)
                 netCabinLights.Value = (byte)cabinLights;
+            cabin.Washing = Time.time < washUntil;
+            int packed = cabin.Pack();
+            if (netCabin.Value != packed)
+                netCabin.Value = packed;
+            byte assist = (byte)((Time.time < asrUntil ? 1 : 0) | (Time.time < espUntil ? 2 : 0));
+            if (netAssist.Value != assist)
+                netAssist.Value = assist;
             if (netRetarder.Value != retarderStage)
                 netRetarder.Value = (byte)retarderStage;
             if (netHandbrake.Value != handbrake)
@@ -722,6 +967,50 @@ public class Vehicle : Interactable
     {
         signal = value;
         signalPeakSteer = 0f;
+    }
+
+    // --- The dash's switches (DashPanel, clicked by the driver - this machine drives) ---
+    public void DriverToggleHandbrake()
+    {
+        if (IsDrivenByLocalPlayer)
+            handbrake = !handbrake;
+    }
+
+    public void DriverToggleHazard()
+    {
+        if (IsDrivenByLocalPlayer)
+            SetSignal(signal == Signal.Hazard ? Signal.Off : Signal.Hazard);
+    }
+
+    public void DriverCycleCabinLights()
+    {
+        if (IsDrivenByLocalPlayer)
+            cabinLights = (CabinLightMode)(((int)cabinLights + 1) % 3);
+    }
+
+    public void DriverSetCabin(CabinSettings settings)
+    {
+        if (IsDrivenByLocalPlayer)
+            cabin = settings;
+    }
+
+    public void DriverToggleEngine()
+    {
+        if (IsDrivenByLocalPlayer)
+            RequestEngineServerRpc();
+    }
+
+    // The washer's button: a few seconds of squirting (the wipers come on with it - BusWipers).
+    public void DriverWash()
+    {
+        if (IsDrivenByLocalPlayer)
+            washUntil = Time.time + 2.5f;
+    }
+
+    public void DriverToggleDoor(bool front)
+    {
+        if (IsDrivenByLocalPlayer)
+            RequestToggleDoorServerRpc(front);
     }
 
     // Retarder force available at a speed (N, before the stage): its power limits it high up,
@@ -743,17 +1032,18 @@ public class Vehicle : Interactable
     private void CancelCruise() => cruiseSpeed = 0f;
 
     [Rpc(SendTo.Server)]
-    private void RequestToggleDoorsServerRpc(RpcParams rpcParams = default)
+    private void RequestToggleDoorServerRpc(bool front, RpcParams rpcParams = default)
     {
         if (driverClientId.Value != rpcParams.Receive.SenderClientId)
             return;
-        doorsOpen.Value = !doorsOpen.Value;
+        NetworkVariable<bool> door = front || (interior != null && !interior.HasRearDoor) ? frontDoorOpen : rearDoorOpen;
+        door.Value = !door.Value;
     }
 
     private void HandleDoorsChanged(bool previous, bool current)
     {
         if (interior != null)
-            interior.ApplyDoors(current);
+            interior.ApplyDoors(frontDoorOpen.Value, rearDoorOpen.Value);
     }
 
     // Sum of what's on board: seated passengers plus the bags on their tickets.
@@ -797,7 +1087,53 @@ public class Vehicle : Interactable
             return;
 
         driverClientId.Value = UnoccupiedSentinel;
+        engineOn.Value = false; // the driver switches it off getting up
         NetworkObject.ChangeOwnership(NetworkManager.ServerClientId);
+    }
+
+    // The start button: off -> on (if it can run), on -> off (standing, or nearly).
+    [Rpc(SendTo.Server)]
+    private void RequestEngineServerRpc(RpcParams rpcParams = default)
+    {
+        ulong sender = rpcParams.Receive.SenderClientId;
+        if (driverClientId.Value != sender)
+            return;
+        if (engineOn.Value)
+        {
+            if (Mathf.Abs(netForwardSpeed.Value) > 3f)
+            {
+                EngineToastClientRpc("Seyir halindeyken motor kapatılmaz - önce dur.", RpcTarget.Single(sender, RpcTargetUse.Temp));
+                return;
+            }
+            engineOn.Value = false;
+            return;
+        }
+        if (fuel != null && fuel.Empty)
+        {
+            EngineToastClientRpc(Spec.electric ? "Batarya boş - çalışmıyor. Şarj gerekli (L: yardım)." : "Marş basıyor ama çalışmıyor: yakıt bitmiş (L: yakıt yardımı).", RpcTarget.Single(sender, RpcTargetUse.Temp));
+            return;
+        }
+        if (engine != null && engine.Stalled)
+        {
+            EngineToastClientRpc("Motor arızalı - çalışmıyor. Motor kapağından tamir et.", RpcTarget.Single(sender, RpcTargetUse.Temp));
+            return;
+        }
+        engineOn.Value = true;
+    }
+
+    [Rpc(SendTo.SpecifiedInParams)]
+    private void EngineToastClientRpc(string message, RpcParams rpcParams) => TripHud.Toast(message);
+
+    // Server: the engine died under way (a fault, the tank or battery empty) - it's off now and
+    // wants the start button once it can run again.
+    private void ServerWatchEngine()
+    {
+        if (!IsServer || !IsSpawned || !engineOn.Value || !EngineDead)
+            return;
+        engineOn.Value = false;
+        if (IsOccupied)
+            EngineToastClientRpc(fuel != null && fuel.Empty ? "Motor stop etti: yakıt bitti." : "Motor stop etti! Tamirden sonra paneldeki MARŞ ile çalıştır.",
+                RpcTarget.Single(driverClientId.Value, RpcTargetUse.Temp));
     }
 
     private void HandleDriverChanged(ulong previous, ulong current)
@@ -964,17 +1300,24 @@ public class Vehicle : Interactable
             // The front wheels turned as the driver turns them (the synced angle, eased between
             // network updates) - they used to stay straight on every other machine.
             remoteSteer = Mathf.Lerp(remoteSteer, netSteer.Value, 1f - Mathf.Exp(-12f * dt));
+            remoteSpin = Mathf.Lerp(remoteSpin, IsSpawned ? netDrivenSpin.Value : remoteSpeed, 1f - Mathf.Exp(-12f * dt));
             foreach (VehicleWheel wheel in allWheels)
             {
                 if (wheel == null)
                     continue;
-                wheel.SetRemoteState(remoteSpeed, remoteSteer);
+                wheel.SetRemoteState(drivenSet.Contains(wheel) ? remoteSpin : remoteSpeed, remoteSteer);
                 wheel.UpdateVisual(hullForward, hullUp, dt);
             }
             return;
         }
         lastPosition = transform.position;
         UpdateLoadMass();
+        bool spinModel = TireModel.Advanced;
+        if (spinModel != spinModelOn)
+        {
+            spinModelOn = spinModel;
+            ResetWheelSpin();
+        }
 
         bool driving = IsSpawned && IsOwner && IsOccupied;
         // Hands off the wheel and pedals while a menu is up (W held as it opened would keep going).
@@ -995,7 +1338,7 @@ public class Vehicle : Interactable
         bool settling = Mathf.Abs(wantedRate) < Mathf.Abs(steerTurnRate) || wantedRate * steerTurnRate < 0f;
         steerTurnRate = Mathf.MoveTowards(steerTurnRate, wantedRate, steerRateRise * (settling ? 3f : 1f) * dt);
         steerSmoothed = Mathf.Clamp(steerSmoothed + steerTurnRate * dt, -1f, 1f);
-        float targetSteer = steerSmoothed * maxSteerAngle * Mathf.Lerp(1f, 0.7f, speedFactor);
+        float targetSteer = steerSmoothed * maxSteerAngle * Mathf.Lerp(1f, highSpeedSteerShare, speedFactor);
         float steerRate = steerSpeed * Mathf.Lerp(1f, 0.45f, speedFactor);
         currentSteerAngle = Mathf.SmoothDamp(currentSteerAngle, targetSteer, ref steerVelocity, steerLag, steerRate, dt);
 
@@ -1050,21 +1393,23 @@ public class Vehicle : Interactable
 
         // Braking (S), the handbrake or opening the doors switch cruise control off; W on top
         // of it just accelerates, and letting go returns to the set speed.
-        if (cruiseSpeed > 0f && (!driving || throttle < -0.05f || handbrake || doorsOpen.Value || drivetrain.Gear == -1))
+        if (cruiseSpeed > 0f && (!driving || throttle < -0.05f || handbrake || DoorsOpen || drivetrain.Gear == -1))
             CancelCruise();
 
         if (handbrake && driving)
             brake = Mathf.Max(brake, handbrakeForce);
-        if (doorsOpen.Value)
+        if (DoorsOpen)
         {
             accelerator = 0f; // door interlock
             brake = Mathf.Max(brake, doorBrakeForce);
         }
         brakeAmount = Mathf.Clamp01(brake / Mathf.Max(1f, brakeForce));
 
-        float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
-            forwardSpeed, DriveWheelRadius, dt);
-        drive *= netPowerScale.Value * Spec.PowerFactor * Mods.PowerFactor;
+        // The wheel-speed model: the engine turns with the driven wheels (a spinning wheel revs it).
+        float engineSideSpeed = spinModelOn ? DrivenTreadSpeed(forwardSpeed) : forwardSpeed;
+        float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && EngineRunning,
+            engineSideSpeed, DriveWheelRadius, dt);
+        drive *= netPowerScale.Value * (car != null ? 1f : Spec.PowerFactor * Mods.PowerFactor);
 
         // Retarder: holds the bus back through the driveline while off the throttle.
         // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).
@@ -1095,6 +1440,9 @@ public class Vehicle : Interactable
                 netForwardSpeed.Value = ForwardSpeed;
             if (Mathf.Abs(netSteer.Value - currentSteerAngle) > 0.5f)
                 netSteer.Value = currentSteerAngle;
+            float drivenSpin = spinModelOn ? DrivenTreadSpeed(ForwardSpeed) : ForwardSpeed;
+            if (Mathf.Abs(netDrivenSpin.Value - drivenSpin) > 0.1f)
+                netDrivenSpin.Value = drivenSpin;
         }
 
         ApplyDriveResistance();
@@ -1135,7 +1483,26 @@ public class Vehicle : Interactable
 
         foreach (VehicleWheel[] axle in drivenAxles)
         {
-            if (axle.Length == 2)
+            if (car != null && car.Spec.Drive == Car.Drive.All && drivenAxles.Count >= 2)
+            {
+                // Four-wheel drive: the front axle its share of the torque, the rest behind.
+                bool front = axle[0].IsSteerable;
+                float axleShare = front ? car.Spec.FrontShare : 1f - car.Spec.FrontShare;
+                int axles = 0;
+                foreach (VehicleWheel[] other in drivenAxles)
+                {
+                    if (other[0].IsSteerable == front)
+                        axles++;
+                }
+                drivePerWheel = drive * axleShare / Mathf.Max(1, axles) / axle.Length;
+            }
+            if (axle.Length == 2 && spinModelOn)
+            {
+                // An open differential: the same torque to both sides - the one with less grip spins.
+                driveShare[axle[0]] = drivePerWheel;
+                driveShare[axle[1]] = drivePerWheel;
+            }
+            else if (axle.Length == 2)
             {
                 SplitThroughDifferential(axle[0], axle[1], drivePerWheel * 2f, massShare, dt, out float first, out float second);
                 driveShare[axle[0]] = first;
@@ -1147,13 +1514,24 @@ public class Vehicle : Interactable
             }
         }
 
+        brake = Mathf.Max(brake, TractionAndStability(hullUp, hullForward, forwardSpeed, driving, groundedCount, wheelCount));
+
         foreach (VehicleWheel wheel in allWheels)
         {
             if (wheel == null)
                 continue;
 
             driveShare.TryGetValue(wheel, out float wheelDrive);
-            wheel.ApplyTireForces(body, hullUp, wheelDrive, brake / wheelCount, massShare, dt, pitchTransfer, rollTransfer);
+            if (spinModelOn)
+            {
+                bool drivenWheel = drivenSet.Contains(wheel);
+                float spinMass = SpinMass(wheel, drivenWheel);
+                if (wheel.ApplyTireForcesWithSpin(body, hullUp, wheelDrive, brake / wheelCount, massShare, dt, pitchTransfer, rollTransfer,
+                        spinMass, drivenWheel && !cabin.AsrOff, true))
+                    asrUntil = Time.time + 0.4f;
+            }
+            else
+                wheel.ApplyTireForces(body, hullUp, wheelDrive, brake / wheelCount, massShare, dt, pitchTransfer, rollTransfer);
             wheel.UpdateVisual(hullForward, hullUp, dt);
         }
 
@@ -1162,6 +1540,139 @@ public class Vehicle : Interactable
 
     private float driveWheelRadius = 0.5f;
     private float DriveWheelRadius => driveWheelRadius;
+
+    // ASR: a driven wheel asked for more than its tire can take spins. With ASR on the engine is
+    // held back to just what it can put down (and its lamp flashes); off, the spinning wheel
+    // loses most of its sideways grip and pulls less - the tail steps out - except setting off
+    // slowly in deep snow, where a spinning wheel digs through and pulls a little more.
+    // ESP: the bus turning faster than the steering asks (the tail sliding out) or sliding
+    // sideways is pulled straight with the engine held back and a touch of the brakes; when it
+    // pushes on wide, the engine is held back. Off, nothing steps in. Returns the brake it wants.
+    private readonly List<VehicleWheel> spinning = new List<VehicleWheel>();
+
+    private float TractionAndStability(Vector3 hullUp, Vector3 hullForward, float forwardSpeed, bool driving, int groundedCount, int wheelCount)
+    {
+        if (!driving)
+            return 0f;
+        CabinSettings settings = cabin;
+        float road = WorldEnvironment.RoadGrip;
+
+        spinning.Clear();
+        if (accelerator > 0.05f && !spinModelOn) // the wheel-speed model has the real thing (VehicleWheel)
+        {
+            foreach (KeyValuePair<VehicleWheel, float> share in driveShare)
+            {
+                VehicleWheel wheel = share.Key;
+                if (wheel != null && wheel.IsGrounded && Mathf.Abs(share.Value) > wheel.LongitudinalLimit * 1.02f)
+                    spinning.Add(wheel);
+            }
+        }
+        foreach (VehicleWheel wheel in spinning)
+        {
+            if (!settings.AsrOff)
+            {
+                driveShare[wheel] = Mathf.Sign(driveShare[wheel]) * wheel.LongitudinalLimit * 0.97f;
+                asrUntil = Time.time + 0.4f;
+            }
+            else
+            {
+                bool digging = road < 0.6f && Mathf.Abs(forwardSpeed) < 3f;
+                wheel.TractionScale = digging ? 1.12f : 0.8f;
+                wheel.LateralScale = digging ? 0.8f : 0.45f;
+            }
+        }
+
+        if (settings.EspOff || Mathf.Abs(forwardSpeed) < 5f || groundedCount < wheelCount / 2)
+            return 0f;
+        Vector3 hullRight = Vector3.Cross(hullUp, hullForward);
+        float sideways = Vector3.Dot(body.linearVelocity, hullRight);
+        float yaw = Vector3.Dot(body.angularVelocity, hullUp);
+        // What the steering asks for, no more than the road's grip can hold.
+        float wanted = forwardSpeed * Mathf.Tan(currentSteerAngle * Mathf.Deg2Rad) / Mathf.Max(2f, wheelbase);
+        float most = tireFriction * road * Physics.gravity.magnitude * 0.55f / Mathf.Max(1f, Mathf.Abs(forwardSpeed));
+        wanted = Mathf.Clamp(wanted, -most, most);
+        float error = yaw - wanted;
+        float slip = Mathf.Atan2(sideways, Mathf.Abs(forwardSpeed)) * Mathf.Rad2Deg;
+        bool oversteer = Mathf.Abs(yaw) > Mathf.Abs(wanted) && Mathf.Abs(error) > 0.08f + 0.2f * Mathf.Abs(wanted);
+        bool understeer = Mathf.Abs(wanted) > Mathf.Abs(yaw) + 0.1f + 0.3f * Mathf.Abs(yaw);
+        bool sliding = Mathf.Abs(slip) > 6f;
+        if (!oversteer && !understeer && !sliding)
+            return 0f;
+
+        espUntil = Time.time + 0.5f;
+        var drives = new List<VehicleWheel>(driveShare.Keys);
+        foreach (VehicleWheel wheel in drives)
+            driveShare[wheel] *= espThrottleShare;
+        if (oversteer || sliding)
+        {
+            body.AddTorque(hullUp * (-error * espYawGain), ForceMode.Acceleration);
+            return brakeForce * espBrakeShare;
+        }
+        return 0f;
+    }
+
+    // A wheel's turning inertia as a mass at its tread: its own, plus - a driven wheel, the clutch
+    // closed - its share of the engine's through the gearbox.
+    private float SpinMass(VehicleWheel wheel, bool driven)
+    {
+        float r = Mathf.Max(0.1f, wheel.Radius);
+        float mass = wheelInertia / (r * r);
+        if (driven && drivenSet.Count > 0)
+        {
+            float ratio = drivetrain.CoupledRatio;
+            mass += engineInertia * ratio * ratio / (r * r) / drivenSet.Count;
+        }
+        return mass;
+    }
+
+    // The driven wheels' average tread speed (the ground's, while they haven't been worked out).
+    private float DrivenTreadSpeed(float ground)
+    {
+        float total = 0f;
+        int count = 0;
+        foreach (VehicleWheel wheel in drivenSet)
+        {
+            if (wheel == null)
+                continue;
+            total += wheel.SurfaceSpeedOr(ground);
+            count++;
+        }
+        return count > 0 ? total / count : ground;
+    }
+
+    private void ResetWheelSpin()
+    {
+        if (allWheels == null)
+            return;
+        foreach (VehicleWheel wheel in allWheels)
+            wheel?.ResetSpin();
+    }
+
+    // Front axle to driven axle, along the bus (for what yaw the steering asks for).
+    private void MeasureWheelbase()
+    {
+        if (steerableWheels == null || steerableWheels.Length == 0 || drivenAxles.Count == 0)
+            return;
+        float front = 0f, rear = 0f;
+        int frontCount = 0, rearCount = 0;
+        foreach (VehicleWheel wheel in steerableWheels)
+        {
+            if (wheel == null)
+                continue;
+            front += transform.InverseTransformPoint(wheel.transform.position).x;
+            frontCount++;
+        }
+        foreach (VehicleWheel[] axle in drivenAxles)
+        {
+            foreach (VehicleWheel wheel in axle)
+            {
+                rear += transform.InverseTransformPoint(wheel.transform.position).x;
+                rearCount++;
+            }
+        }
+        if (frontCount > 0 && rearCount > 0)
+            wheelbase = Mathf.Max(2f, Mathf.Abs(rear / rearCount - front / frontCount) * Mathf.Abs(transform.lossyScale.x));
+    }
 
     // Air drag grows with speed squared, rolling resistance is constant - together they set
     // the top speed and how the bus coasts, like a real one (instead of heavy linear damping).
@@ -1215,18 +1726,20 @@ public class Vehicle : Interactable
         forceB += lockForce;
     }
 
-    // Pairs the driven (non-steering) wheels into left/right axles by their position along
-    // the bus. Falls back to all wheels if none are marked non-steering.
+    // Pairs the driven wheels into left/right axles by their position along the bus: a bus's
+    // non-steering ones; a car's front, rear or all (Car.Drive). Falls back to all wheels if
+    // none are marked non-steering.
     private void BuildDrivenAxles()
     {
         drivenAxles.Clear();
         if (allWheels == null)
             return;
 
+        Car.Drive layout = car != null ? car.Spec.Drive : Car.Drive.Rear;
         var driven = new List<VehicleWheel>();
         foreach (VehicleWheel wheel in allWheels)
         {
-            if (wheel != null && !wheel.IsSteerable)
+            if (wheel != null && (layout == Car.Drive.All || (layout == Car.Drive.Front) == wheel.IsSteerable))
                 driven.Add(wheel);
         }
         if (driven.Count == 0)
@@ -1239,6 +1752,12 @@ public class Vehicle : Interactable
         }
 
         PairIntoAxles(driven, drivenAxles);
+        drivenSet.Clear();
+        foreach (VehicleWheel[] axle in drivenAxles)
+        {
+            foreach (VehicleWheel wheel in axle)
+                drivenSet.Add(wheel);
+        }
     }
 
     private void BuildAllAxles()

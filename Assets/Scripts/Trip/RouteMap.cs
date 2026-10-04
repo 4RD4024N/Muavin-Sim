@@ -373,7 +373,8 @@ public class RouteMap : MonoBehaviour
             if (bus == null || !bus.isActiveAndEnabled)
                 continue;
             Vector3 forward = bus.FrontRotation * Vector3.forward;
-            Mark(bus.transform.position, new Color(1f, 0.82f, 0.25f), 30f, "", true, Mathf.Atan2(-forward.x, -forward.z) * Mathf.Rad2Deg); // the map's turned half round
+            // The bus big and amber, a car small and blue.
+            Mark(bus.transform.position, bus.IsCar ? new Color(0.35f, 0.7f, 1f) : new Color(1f, 0.82f, 0.25f), bus.IsCar ? 18f : 30f, "", true, Mathf.Atan2(-forward.x, -forward.z) * Mathf.Rad2Deg); // the map's turned half round
         }
         foreach (PlayerNetInfo player in PlayerNetInfo.All)
         {

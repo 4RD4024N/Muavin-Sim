@@ -2,7 +2,8 @@ using System.Collections.Generic;
 using UnityEngine;
 
 // The windscreen wipers: each arm swings up off its park position and back, about its pivot
-// (its own origin), while it's raining and someone's at the wheel - every peer runs them.
+// (its own origin), while someone's at the wheel and the dash's wiper switch says so - on, or
+// automatic while it's raining or snowing (Vehicle.Cabin). Every peer runs them.
 [RequireComponent(typeof(Vehicle))]
 public class BusWipers : MonoBehaviour
 {
@@ -22,6 +23,7 @@ public class BusWipers : MonoBehaviour
     private Vehicle vehicle;
     private float phase; // 0..1 per stroke (up and back)
     private bool running;
+    private float washWipeUntil;
 
     private void Awake()
     {
@@ -36,7 +38,13 @@ public class BusWipers : MonoBehaviour
     private void Update()
     {
         WorldEnvironment world = WorldEnvironment.Instance;
-        bool wanted = vehicle.IsOccupied && world != null && (world.Rain > rainOn || world.Snow > rainOn);
+        Vehicle.CabinSettings settings = vehicle.Cabin;
+        int mode = settings.Wipers;
+        bool falling = world != null && (world.Rain > rainOn || world.Snow > rainOn);
+        // The washer brings them on for a couple of strokes after it, whatever the switch says.
+        if (settings.Washing)
+            washWipeUntil = Time.time + strokeSeconds * 2f;
+        bool wanted = vehicle.IsOccupied && (mode == 2 || (mode == 1 && falling) || Time.time < washWipeUntil);
         // A stroke always finishes back in the park position.
         if (wanted || phase > 0f)
         {

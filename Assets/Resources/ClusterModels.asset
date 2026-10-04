@@ -1,0 +1,51 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: e81e1f7ac70660444b81f814e89a6533, type: 3}
+  m_Name: ClusterModels
+  m_EditorClassIdentifier: Assembly-CSharp::ClusterModels
+  entries:
+  - body: Bus_Big
+    cluster: {fileID: -3865462986607426674, guid: 1164cd56ae8e19640b09aa038b4bd475, type: 3}
+    console: {fileID: 0}
+  - body: Bus_Coach
+    cluster: {fileID: 7289103881852679972, guid: 8183279f243d5cd48b5d8a56c6bc87d3, type: 3}
+    console: {fileID: 0}
+  - body: Bus_CoachOld
+    cluster: {fileID: 4545884071119379330, guid: 366e4cfc4c6e56d4dbfb44a23e636ff2, type: 3}
+    console: {fileID: 0}
+  - body: Bus_Electric
+    cluster: {fileID: 3656611877893979436, guid: a43f46211401a7943830ea21ed36207e, type: 3}
+    console: {fileID: 0}
+  - body: Bus_Flagship
+    cluster: {fileID: -5566805459633883924, guid: 96bdde5bd81d282408b85cee50f8be76, type: 3}
+    console: {fileID: 0}
+  - body: Bus_Midi
+    cluster: {fileID: -1673980427868516460, guid: 1643d54e27b3fbd4d98b33424fd5fc4f, type: 3}
+    console: {fileID: 0}
+  - body: Bus_MidiOld
+    cluster: {fileID: 8675360624388695544, guid: 63826b9abdb781d46ba4fc1f007e0cf8, type: 3}
+    console: {fileID: 0}
+  - body: Bus_Retro80
+    cluster: {fileID: -2319425926870005686, guid: 142e13e6a71f12c499b0a31d3097d689, type: 3}
+    console: {fileID: 0}
+  - body: Bus_SuperLux
+    cluster: {fileID: -454819731984293919, guid: 8cad25a2de909c043a532da056f1d4f3, type: 3}
+    console: {fileID: 0}
+  - body: Car_Coupe
+    cluster: {fileID: -2538090821275244659, guid: 8e18a24be4aebb640be75dfa56f68f56, type: 3}
+    console: {fileID: -8245592064180045452, guid: 16092851db42ff64e8592611c646f540, type: 3}
+  - body: Car_Hatch
+    cluster: {fileID: -6711990019779738136, guid: f31d41b6faf321c44a0561198d7692cb, type: 3}
+    console: {fileID: 4815795402879944729, guid: 801fe7cceed7d504e9aafa8a48aea6a6, type: 3}
+  - body: Car_Rally
+    cluster: {fileID: -353557211323917518, guid: 83e5ad9f2ee6a8a4d95ca171c7fd67f2, type: 3}
+    console: {fileID: 6071052809262002465, guid: 4c89f467acd326e418dfb753f1cfe203, type: 3}

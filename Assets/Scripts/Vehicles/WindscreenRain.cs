@@ -34,6 +34,14 @@ public class WindscreenRain : MonoBehaviour
         public float lastAngle;
     }
 
+    // The glass's plane, in the bus's space (WindscreenFilm lays the mist and the dirt on it).
+    public Vector3 GlassCenter => center;
+    public Vector3 GlassNormal => normal;
+    public Vector3 GlassRight => right;
+    public Vector3 GlassUp => up;
+    public Vector2 GlassHalfSize => halfSize;
+    public float GlassDepth(Vector2 at) => Depth(at);
+
     private Vehicle vehicle;
     private readonly List<Drop> drops = new List<Drop>();
     private readonly Stack<Transform> spare = new Stack<Transform>();

@@ -26,7 +26,6 @@ public class ServiceTrolley : Interactable
     private float facing = -1f; // which way along the bus it points (-1: toward the front)
 
     public bool Pushed => pusher.Value != ulong.MaxValue;
-    public ulong Pusher => pusher.Value;
     public bool PushedByLocalPlayer => Pushed && NetworkManager != null && pusher.Value == NetworkManager.LocalClientId;
 
     // The trolley the given player is pushing (one bus in service: at most one).

@@ -208,7 +208,7 @@ public class TripHud : MonoBehaviour
             Invoke(nameof(PlayLevelUp), 1.4f);
 
         TripManager trip = TripManager.Instance;
-        Vehicle serviceBus = FindAnyObjectByType<Vehicle>();
+        Vehicle serviceBus = Vehicle.ServiceBus;
         string route = trip != null ? $"{trip.OriginName} → {trip.DestinationName}" : "";
         if (serviceBus != null)
             route += $"  ·  {serviceBus.Spec.name}";
@@ -545,7 +545,7 @@ public class TripHud : MonoBehaviour
         if (trip.CurrentStop == TripManager.StopKind.None || Mathf.Abs(along) > 40f)
             return $"<b>{Distance(Mathf.Abs(along))}</b>";
         if (Mathf.Abs(along) <= 2f)
-            return "<color=#7CE07C><b>ön kapı hizada</b></color> - dur, kapıyı aç (F)";
+            return "<color=#7CE07C><b>ön kapı hizada</b></color> - dur, yolcu kapısını aç (panel)";
         return along > 0f
             ? $"ön kapı işarete <b>{along:0.0} m</b> - ilerle"
             : $"<color=#F2D24B>ön kapı işareti <b>{-along:0.0} m</b> geçti - geri gel</color>";

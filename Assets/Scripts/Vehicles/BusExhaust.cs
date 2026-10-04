@@ -27,7 +27,7 @@ public class BusExhaust : MonoBehaviour
     {
         if (!bus.TryGetComponent(out BusExhaust _))
             bus.AddComponent<BusExhaust>();
-        if (!bus.TryGetComponent(out BusDestinationSign _))
+        if (!bus.TryGetComponent(out BusDestinationSign _) && !bus.TryGetComponent(out Car _)) // a car has no route sign
             bus.AddComponent<BusDestinationSign>();
         if (!bus.TryGetComponent(out BusSkid _))
             bus.AddComponent<BusSkid>();
@@ -94,7 +94,7 @@ public class BusExhaust : MonoBehaviour
     {
         if (smoke == null)
             return;
-        bool electric = vehicle.Spec.electric;
+        bool electric = vehicle.IsElectric;
         if (pipe != null && pipe.activeSelf == electric)
             pipe.SetActive(!electric);
         bool running = vehicle.EngineRunning && !electric;

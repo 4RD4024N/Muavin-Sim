@@ -15,7 +15,6 @@ public static class BaggageSceneSetup
 {
     private const BindingFlags PrivateInstance = BindingFlags.NonPublic | BindingFlags.Instance;
     private const string DataFolder = "Assets/Data/Baggage";
-    private const string ScenePath = "Assets/Scenes/SampleScene.unity";
 
     // Where the pool waits before the first trip hands bags out (on the ground, far from play;
     // BaggagePickup parks them out of sight once the network starts).

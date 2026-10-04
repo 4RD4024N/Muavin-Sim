@@ -51,13 +51,19 @@ public class BusInterior : MonoBehaviour
     // beeps as the doors close.
     private AudioSource[] doorMechanisms;
     private AudioClip closingBeeps;
-    private float lastPose;
     private Vector3[] bayClosedPosition;
     private Quaternion[] bayClosedRotation;
     private Vector3[] bayHinge;   // top outer edge, in bus space
     private float[] baySwingSign; // which way is out and up
-    private float doorAmount = -1f;   // 0 closed .. 1 open; -1 before the first state arrives
-    private bool doorTargetOpen;
+    // Per leaf: 0 closed .. 1 open, where it's going, and its motion last frame (for the drive's
+    // sound). The front and the rear door each have their own switch (Vehicle).
+    private float[] leafAmount;
+    private bool[] leafTarget;
+    private float[] leafPose;
+    private bool doorsKnown; // the first state arrived (posed at once, no sound)
+    private float bayAmount;
+    private bool bayTarget;
+    private const string FrontDoorName = "Door_Front";
 
     // Server-only bookkeeping: which seat indices are taken.
     private bool[] occupied;
@@ -80,8 +86,6 @@ public class BusInterior : MonoBehaviour
     private float lastRideSpeed;
     private float lastRideYaw;
     private bool hasRideHeading;
-    // Kinematic on peers that don't drive it (moved by NetworkTransform in Update).
-    public bool IsKinematic => body != null && body.isKinematic;
 
     public Transform GetSeat(int index) => seats != null && index >= 0 && index < seats.Length ? seats[index] : null;
 
@@ -106,31 +110,56 @@ public class BusInterior : MonoBehaviour
     // The world's origin moved (WorldOrigin) - the bus with it: not a step it drove.
     private void OnWorldShifted(Vector3 delta) => lastRidePosition += delta;
 
-    public void ApplyDoors(bool open)
+    // Whether the model has a door besides the front one (the middle one, the passengers').
+    public bool HasRearDoor
+    {
+        get
+        {
+            if (doorPanels == null)
+                return false;
+            foreach (GameObject panel in doorPanels)
+            {
+                if (panel != null && panel.name != FrontDoorName)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    private bool IsFrontLeaf(int i) => doorPanels[i] != null && (doorPanels[i].name == FrontDoorName || !HasRearDoor);
+
+    public void ApplyDoors(bool frontOpen, bool rearOpen)
     {
         if ((doorPanels == null || doorPanels.Length == 0) && (bayDoors == null || bayDoors.Length == 0))
             return;
         PrepareDoors();
 
-        bool first = doorAmount < 0f;
-        doorTargetOpen = open;
+        bool first = !doorsKnown;
+        doorsKnown = true;
+        bayTarget = frontOpen || rearOpen;
         if (first)
+            bayAmount = bayTarget ? 1f : 0f;
+        for (int i = 0; i < doorPanels.Length; i++)
         {
-            doorAmount = open ? 1f : 0f; // the state we joined in: no animation, no sound
-            lastPose = doorAmount;
-            PoseDoors();
-            return;
-        }
-
-        foreach (AudioSource sound in doorSounds)
-        {
-            if (sound == null)
+            bool open = IsFrontLeaf(i) ? frontOpen : rearOpen;
+            bool changed = leafTarget[i] != open;
+            leafTarget[i] = open;
+            if (first)
+            {
+                leafAmount[i] = open ? 1f : 0f; // the state we joined in: no animation, no sound
+                leafPose[i] = leafAmount[i];
+                continue;
+            }
+            AudioSource sound = doorSounds[i];
+            if (!changed || sound == null)
                 continue;
             sound.pitch = open ? 1f : 0.9f;
             sound.Play();
+            if (!open)
+                sound.PlayOneShot(closingBeeps, 0.55f);
         }
-        if (!open && doorSounds.Length > 0 && doorSounds[0] != null)
-            doorSounds[0].PlayOneShot(closingBeeps, 0.55f);
+        if (first)
+            PoseDoors();
     }
 
     private void PrepareDoors()
@@ -146,6 +175,9 @@ public class BusInterior : MonoBehaviour
         doorSlideLocal = new Vector3[count];
         doorSounds = new AudioSource[count];
         doorMechanisms = new AudioSource[count];
+        leafAmount = new float[count];
+        leafTarget = new bool[count];
+        leafPose = new float[count];
         AudioClip hiss = ProceduralAudio.AirHiss("DoorHiss", 0.9f, 0.25f, 600f, 6000f, 1357);
         AudioClip drive = BuildDoorDrive();
         closingBeeps = BuildClosingBeeps();
@@ -240,38 +272,47 @@ public class BusInterior : MonoBehaviour
     private void Update()
     {
         UpdateRideAcceleration(Time.deltaTime);
-        if (doorAmount < 0f || doorClosedLocal == null)
+        if (!doorsKnown || doorClosedLocal == null)
             return;
-        float target = doorTargetOpen ? 1f : 0f;
-        if (Mathf.Approximately(doorAmount, target))
+        float step = Time.deltaTime / Mathf.Max(0.05f, doorSeconds);
+        bool moved = false;
+        for (int i = 0; i < leafAmount.Length; i++)
         {
-            DriveSound(0f);
-            return;
+            float target = leafTarget[i] ? 1f : 0f;
+            if (Mathf.Approximately(leafAmount[i], target))
+            {
+                DriveSound(i, 0f);
+                continue;
+            }
+            leafAmount[i] = Mathf.MoveTowards(leafAmount[i], target, step);
+            moved = true;
+            // How fast the leaf moves now (the plug-out then slide curve), 1 at full speed.
+            float pose = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(leafAmount[i] / 0.3f)) * 0.3f + Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((leafAmount[i] - 0.3f) / 0.7f)) * 0.7f;
+            float rate = Mathf.Abs(pose - leafPose[i]) / Mathf.Max(0.0001f, Time.deltaTime) * doorSeconds;
+            leafPose[i] = pose;
+            DriveSound(i, Mathf.Clamp01(rate / 1.5f));
         }
-        doorAmount = Mathf.MoveTowards(doorAmount, target, Time.deltaTime / Mathf.Max(0.05f, doorSeconds));
-        PoseDoors();
-        // How fast the leaves move now (the plug-out then slide curve), 1 at full speed.
-        float pose = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(doorAmount / 0.3f)) * 0.3f + Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((doorAmount - 0.3f) / 0.7f)) * 0.7f;
-        float rate = Mathf.Abs(pose - lastPose) / Mathf.Max(0.0001f, Time.deltaTime) * doorSeconds;
-        lastPose = pose;
-        DriveSound(Mathf.Clamp01(rate / 1.5f));
+        float bayGoal = bayTarget ? 1f : 0f;
+        if (!Mathf.Approximately(bayAmount, bayGoal))
+        {
+            bayAmount = Mathf.MoveTowards(bayAmount, bayGoal, step);
+            moved = true;
+        }
+        if (moved)
+            PoseDoors();
     }
 
-    private void DriveSound(float level)
+    private void DriveSound(int leaf, float level)
     {
-        if (doorMechanisms == null)
+        AudioSource drive = doorMechanisms != null && leaf < doorMechanisms.Length ? doorMechanisms[leaf] : null;
+        if (drive == null)
             return;
-        foreach (AudioSource drive in doorMechanisms)
-        {
-            if (drive == null)
-                continue;
-            drive.volume = Mathf.MoveTowards(drive.volume, level * 0.4f, Time.deltaTime * 6f);
-            drive.pitch = 0.85f + level * 0.3f;
-            if (drive.volume > 0.001f && !drive.isPlaying)
-                drive.Play();
-            else if (drive.volume <= 0.001f && drive.isPlaying)
-                drive.Stop();
-        }
+        drive.volume = Mathf.MoveTowards(drive.volume, level * 0.4f, Time.deltaTime * 6f);
+        drive.pitch = 0.85f + level * 0.3f;
+        if (drive.volume > 0.001f && !drive.isPlaying)
+            drive.Play();
+        else if (drive.volume <= 0.001f && drive.isPlaying)
+            drive.Stop();
     }
 
     private void PrepareBayDoors()
@@ -302,18 +343,18 @@ public class BusInterior : MonoBehaviour
     // Plug-door motion: out from the body first, then sliding along it.
     private void PoseDoors()
     {
-        float outAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(doorAmount / 0.3f));
-        float slideAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((doorAmount - 0.3f) / 0.7f));
         if (doorClosedLocal == null || doorClosedLocal.Length != doorPanels.Length)
             return; // not prepared for these leaves (PrepareDoors runs before the first pose)
         for (int i = 0; i < doorPanels.Length; i++)
         {
             if (doorPanels[i] == null)
                 continue;
+            float outAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(leafAmount[i] / 0.3f));
+            float slideAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((leafAmount[i] - 0.3f) / 0.7f));
             doorPanels[i].transform.localPosition = doorClosedLocal[i] + doorOutLocal[i] * outAmount + doorSlideLocal[i] * slideAmount;
         }
 
-        float swing = Mathf.SmoothStep(0f, 1f, doorAmount) * bayDoorOpenAngle;
+        float swing = Mathf.SmoothStep(0f, 1f, bayAmount) * bayDoorOpenAngle;
         for (int i = 0; i < (bayDoors != null ? bayDoors.Length : 0); i++)
         {
             if (bayDoors[i] == null)

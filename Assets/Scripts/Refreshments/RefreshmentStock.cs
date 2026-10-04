@@ -157,6 +157,23 @@ public class RefreshmentStock : NetworkBehaviour
         return true;
     }
 
+    // Room on the counter for one more (one taken and not handed out, carried back).
+    public bool CounterHasRoom(DrinkType drink)
+    {
+        int i = IndexOf(drink);
+        return i >= 0 && i < counter.Count && counter[i] < items[i].counterCapacity;
+    }
+
+    // Server: one put back where it stood on the galley counter. False when there's no room.
+    public bool ServerPutBack(DrinkType drink)
+    {
+        int i = IndexOf(drink);
+        if (!IsServer || i < 0 || i >= counter.Count || counter[i] >= items[i].counterCapacity)
+            return false;
+        counter[i] = (byte)(counter[i] + 1);
+        return true;
+    }
+
     // Server: a crate from the depot unpacked at the galley - each item topped back up to what
     // fits on the counter, as far as the depot has it. The units moved.
     public int ServerRefillCounter()

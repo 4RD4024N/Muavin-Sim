@@ -101,7 +101,7 @@ public class BusSignals : MonoBehaviour
         lastBlink = on;
 
         bool hornOn = vehicle.Horn;
-        float hornPitch = vehicle.Spec.voice.horn;
+        float hornPitch = vehicle.Voice.horn;
         horn.pitch = hornType != 0 ? 1f : hornPitch > 0f ? hornPitch : 1f; // the bus's own horn (BusCatalog.Voice), unless one's fitted
         if (hornOn && !horn.isPlaying)
             horn.Play();

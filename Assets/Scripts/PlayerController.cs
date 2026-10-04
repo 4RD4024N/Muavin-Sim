@@ -560,8 +560,10 @@ public class PlayerController : NetworkBehaviour
         pickup.RequestPickUp();
     }
 
-    // Called by RefreshmentDispenser. Taking a different drink swaps the cup; with a crate
-    // from the depot in hand, the counter is topped up instead.
+    // Called by RefreshmentDispenser. With the same item in hand it goes back on the counter
+    // (where it stood - shown outlined while looking at the galley); with another one, that has
+    // to go back to its own place first. With a crate from the depot in hand, the counter is
+    // topped up instead.
     public void RequestTakeDrink(DrinkType drink)
     {
         if (!IsOwner || heldPickup != null || drink == DrinkType.None)
@@ -576,8 +578,47 @@ public class PlayerController : NetworkBehaviour
             RefillCounterServerRpc();
         else if (HeldDrink == DrinkType.Supplies)
             TripHud.Toast("Market kolisi orta kapıdaki ikram deposuna boşaltılır.");
+        else if (DrinkTypes.IsServable(HeldDrink))
+        {
+            string reason = PutBackRefusal(drink);
+            if (reason != null)
+                TripHud.Toast(reason);
+            else
+                PutBackDrinkServerRpc();
+        }
         else
             TakeDrinkServerRpc((byte)drink);
+    }
+
+    // Why the item in hand can't go back at the stand for 'at' now (null: it can).
+    private string PutBackRefusal(DrinkType at)
+    {
+        DrinkType held = HeldDrink;
+        string name = DrinkTypes.DisplayName(held).ToLowerInvariant();
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (at != held)
+            return $"Elinde {name} var - önce yerine geri koy (sarı çizgili yer) ya da G ile bırak.";
+        if (stock == null || !stock.Tracks(held))
+            return $"Bu {name} tezgâha geri konmaz - G ile bırak.";
+        if (DrinkTypes.CanSpill(held) && drinkFill < 0.9f)
+            return "Çay dökülmüş - geri konmaz, G ile dök.";
+        if (!stock.CounterHasRoom(held))
+            return $"Tezgâhta {name} yeri dolu - G ile bırak.";
+        return null;
+    }
+
+    [Rpc(SendTo.Server)]
+    private void PutBackDrinkServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || !DrinkTypes.IsServable((DrinkType)heldDrink.Value))
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null || !stock.ServerPutBack((DrinkType)heldDrink.Value))
+        {
+            ToastOwnerRpc("Tezgâhta yeri dolu - geri konmadı.");
+            return;
+        }
+        heldDrink.Value = 0;
     }
 
     [Rpc(SendTo.Server)]
@@ -909,6 +950,9 @@ public class PlayerController : NetworkBehaviour
     private float cameraReach = -1f;
     private readonly RaycastHit[] cameraHits = new RaycastHit[16];
 
+    // The chase view's distance is set for a coach: a car is followed much closer.
+    private float ChaseScale => drivingVehicle != null && drivingVehicle.IsCar ? 0.5f : 1f;
+
     private void KeepCameraClear()
     {
         if (cameraTransform == null || cameraRigRoot == null || KnockedDown)
@@ -918,7 +962,7 @@ public class PlayerController : NetworkBehaviour
         {
             if (cockpitView)
                 return;
-            desired = vehicleCameraLocalPosition * CameraDistance;
+            desired = vehicleCameraLocalPosition * CameraDistance * ChaseScale;
         }
         else if (seatedOn != null || currentInterior != null || cameraMode == CameraMode.Fps)
         {
@@ -1044,7 +1088,7 @@ public class PlayerController : NetworkBehaviour
                 cameraRigRoot.transform.rotation = Quaternion.Euler(pitch, yaw, 0f);
             }
             if (cameraTransform != null)
-                cameraTransform.SetLocalPositionAndRotation(vehicleCameraLocalPosition * CameraDistance, Quaternion.Euler(vehicleCameraLocalEuler));
+                cameraTransform.SetLocalPositionAndRotation(vehicleCameraLocalPosition * CameraDistance * ChaseScale, Quaternion.Euler(vehicleCameraLocalEuler));
         }
         if (visualBodyRenderers != null)
         {
@@ -1113,9 +1157,20 @@ public class PlayerController : NetworkBehaviour
         BaggageCompartment.SetGuidesVisible(false);
     }
 
-    // PageUp/PageDown spin the held bag 90 degrees at a time around the vertical axis
-    // while it's in hand, so a long item can be turned to fit a narrower gap before placing.
+    // The mouse wheel (or PageUp/PageDown) spins the held bag 90 degrees at a time around the
+    // vertical axis while it's in hand, so a long item can be turned to fit a narrower gap
+    // before placing. (At the wheel the mouse wheel is the retarder - Vehicle.)
     private void OnRotateBaggageCW(InputAction.CallbackContext context) => RotateHeldBaggage(1);
+
+    private void UpdateBaggageScroll()
+    {
+        Mouse mouse = Mouse.current;
+        if (mouse == null || heldBaggage == null)
+            return;
+        float scroll = mouse.scroll.ReadValue().y;
+        if (Mathf.Abs(scroll) > 0.1f)
+            RotateHeldBaggage(scroll > 0f ? 1 : -1);
+    }
 
     private void OnRotateBaggageCCW(InputAction.CallbackContext context) => RotateHeldBaggage(-1);
 
@@ -1430,7 +1485,7 @@ public class PlayerController : NetworkBehaviour
             return;
         }
         fallingFor += Time.deltaTime;
-        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        Vehicle bus = Vehicle.ServiceBus;
         bool farBelow = bus != null && transform.position.y < bus.transform.position.y - 25f;
         if (!farBelow && fallingFor < 6f)
             return;
@@ -1764,14 +1819,16 @@ public class PlayerController : NetworkBehaviour
         // applied on top of the vehicle's fixed base camera position instead of walking.
         if (drivingVehicle != null)
         {
-            jumpQueued = false; // Space is the handbrake while driving - no jump on getting out
+            jumpQueued = false; // no jump on getting out
             if (cockpitView)
             {
                 // Placed with the bus in LateUpdate.
                 cockpitYaw = Mathf.Clamp(cockpitYaw + lookInput.x * mouseSensitivity, -cockpitMaxYaw, cockpitMaxYaw);
                 cockpitPitch = Mathf.Clamp(cockpitPitch - lookInput.y * mouseSensitivity, cockpitPitchRange.x, cockpitPitchRange.y);
+                UpdateDashSwitches();
                 return;
             }
+            ClearDashAim();
             yaw += lookInput.x * mouseSensitivity;
             pitch = Mathf.Clamp(pitch - lookInput.y * mouseSensitivity, minPitch, maxPitch);
 
@@ -1780,6 +1837,7 @@ public class PlayerController : NetworkBehaviour
             return;
         }
 
+        ClearDashAim();
         UpdateBusInterior();
 
         // Always first person inside the bus (see ApplyCameraMode).
@@ -1862,8 +1920,60 @@ public class PlayerController : NetworkBehaviour
 
         UpdateInteractionTarget();
         UpdateThrowCharge(Time.deltaTime);
+        UpdateBaggageScroll();
         UpdateBaggagePlacementPreview();
     }
+
+    // The switch on the dash under the view (DashPanel): outlined, named in the prompt; a left
+    // click works it, the mouse wheel turns a knob (and not the retarder meanwhile).
+    private DashPanel dashPanel;
+    private DashPanel.Switch dashAimed;
+    private Vehicle dashVehicle;
+
+    private void UpdateDashSwitches()
+    {
+        DashPanel panel = dashVehicle == drivingVehicle && dashPanel != null ? dashPanel : drivingVehicle.GetComponent<DashPanel>();
+        if (dashPanel != null && dashPanel != panel)
+            dashPanel.Highlight(null);
+        dashPanel = panel;
+        dashVehicle = drivingVehicle;
+        dashAimed = panel != null && cameraTransform != null ? panel.Aim(cameraTransform.position, cameraTransform.forward) : null;
+        panel?.Highlight(dashAimed);
+        drivingVehicle.DashScrollCaptured = dashAimed != null && dashAimed.Kind == DashPanel.Kind.Knob;
+
+        Mouse mouse = Mouse.current;
+        if (dashAimed != null && mouse != null)
+        {
+            if (mouse.leftButton.wasPressedThisFrame)
+                panel.Press(dashAimed, 1, true);
+            float scroll = mouse.scroll.ReadValue().y;
+            if (dashAimed.Kind == DashPanel.Kind.Knob && Mathf.Abs(scroll) > 0.1f)
+                panel.Press(dashAimed, scroll > 0f ? 1 : -1, false);
+        }
+
+        bool show = dashAimed != null;
+        if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != show)
+            interactionPromptRoot.SetActive(show);
+        if (show && interactionPromptText != null)
+            interactionPromptText.text = AimHud.Style(panel.PromptFor(dashAimed));
+    }
+
+    private void ClearDashAim()
+    {
+        if (dashPanel == null && dashAimed == null)
+            return;
+        dashPanel?.Highlight(null);
+        if (dashVehicle != null)
+            dashVehicle.DashScrollCaptured = false;
+        if (dashAimed != null && interactionPromptRoot != null)
+            interactionPromptRoot.SetActive(false);
+        dashPanel = null;
+        dashAimed = null;
+        dashVehicle = null;
+    }
+
+    // In the cockpit, looking down or aside - where the dash's panels are - the crosshair helps aim.
+    private bool LookingAtDash => drivingVehicle != null && cockpitView && (cockpitPitch > 20f || Mathf.Abs(cockpitYaw) > 30f);
 
     // A dip at each step (the footsteps' stride) and a slight sway from foot to foot, eased in
     // and out as walking starts and stops; gentler crouched or holding a drink.
@@ -2018,6 +2128,9 @@ public class PlayerController : NetworkBehaviour
         // bus the head bob and the ride's sway flicked it between the galley's dispensers.
         if (previous != null && currentInteractable != previous && aimedStowedBag == null && !stowing && StillAimedAt(previous, eye, look))
             currentInteractable = previous;
+        // Looking at the galley with something from it in hand: where it goes back is drawn.
+        if (currentInteractable is RefreshmentDispenser && DrinkTypes.IsServable(HeldDrink))
+            CounterShelf.Nearest(HeldDrink, transform.position)?.ShowReturnSlot();
         bool showPrompt = currentInteractable != null || aimedStowedBag != null || stowing || (bayClosedHint && heldBaggage != null);
         if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != showPrompt)
             interactionPromptRoot.SetActive(showPrompt);
@@ -2035,19 +2148,21 @@ public class PlayerController : NetworkBehaviour
             prompt = "Bagaj kapağı kapalı - yanına gidip E ile aç";
         else if (stowing)
             prompt = aimedPlacementValid
-                ? "Sol tık - Bölmeye yerleştir   PgUp/PgDn - döndür"
+                ? "Sol tık - Bölmeye yerleştir   Tekerlek - döndür"
                 : aimedCompartment != null && !aimedCompartment.InService
                     ? "Bu otobüste bu bagaj bölmesi kullanılmıyor - öndeki bölmelere koy"
-                    : "Buraya sığmıyor - başka yere bak ya da döndür (PgUp/PgDn)";
+                    : "Buraya sığmıyor - başka yere bak ya da döndür (tekerlek)";
         if (prompt != null)
             interactionPromptText.text = AimHud.Style(prompt);
     }
 
     // For the crosshair (AimHud): something under it to use, and whether it's wanted at all
     // - walking about with a free camera, no menu up.
-    public bool AimingAtSomething => currentInteractable != null || aimedStowedBag != null || (heldBaggage != null && aimedCompartment != null);
-    public bool CrosshairWanted => IsOwner && drivingVehicle == null && seatedOn == null && !KnockedDown && !uiFocusLocked
-        && !SettingsMenu.AnyOpen && !MainMenu.Visible && (cameraMode != CameraMode.LockedTps || currentInterior != null);
+    public bool AimingAtSomething => drivingVehicle != null ? dashAimed != null
+        : currentInteractable != null || aimedStowedBag != null || (heldBaggage != null && aimedCompartment != null);
+    public bool CrosshairWanted => IsOwner && seatedOn == null && !KnockedDown && !uiFocusLocked
+        && !SettingsMenu.AnyOpen && !MainMenu.Visible
+        && (drivingVehicle != null ? dashAimed != null || LookingAtDash : cameraMode != CameraMode.LockedTps || currentInterior != null);
 
     // "Kod 123 - Ayşe Yılmaz": which passenger a bag belongs to.
     private static string BagLabel(BaggagePickup bag)
@@ -2104,7 +2219,8 @@ public class PlayerController : NetworkBehaviour
             // Every bus collider (walls, seats, floor) belongs to the Vehicle, but only the
             // driver seat and the steering wheel offer driving - so it's taken from the cab,
             // never from outside.
-            if (interactable is Vehicle vehicle && !vehicle.IsDriverSeatCollider(collider))
+            // (A car is got into from beside it: its whole body offers the driver's door.)
+            if (interactable is Vehicle vehicle && !vehicle.IsCar && !vehicle.IsDriverSeatCollider(collider))
                 return null;
 
             return interactable;
@@ -2179,6 +2295,8 @@ public class PlayerController : NetworkBehaviour
                     return "E - Kasadaki ikramları tezgâha diz";
                 if (HeldDrink == DrinkType.Supplies)
                     return "Market kolisi - orta kapıdaki ikram deposuna götür";
+                if (DrinkTypes.IsServable(HeldDrink) && heldPickup == null)
+                    return PutBackRefusal(dispenser.Drink) ?? $"E - {DrinkTypes.DisplayName(HeldDrink)} geri koy";
                 RefreshmentStock stock = RefreshmentStock.Instance;
                 if (stock == null || !stock.Tracks(dispenser.Drink))
                     return target.Prompt;

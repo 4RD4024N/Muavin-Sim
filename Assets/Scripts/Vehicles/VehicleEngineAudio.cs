@@ -195,7 +195,7 @@ public class VehicleEngineAudio : MonoBehaviour
             return;
 
         bool engineOn = vehicle.EngineRunning;
-        if (vehicle.Spec.electric)
+        if (vehicle.IsElectric)
         {
             UpdateElectric(engineOn);
             return;
@@ -212,18 +212,18 @@ public class VehicleEngineAudio : MonoBehaviour
         }
         wasRunning = engineOn;
         float targetRpm = Time.time < crankUntil ? 0f
-            : vehicle.EngineRunning || vehicle.EngineRpm > 1f ? vehicle.EngineRpm : 0f;
+            : vehicle.EngineRunning || vehicle.SoundRpm > 1f ? vehicle.SoundRpm : 0f;
         smoothedRpm = Mathf.Lerp(smoothedRpm, targetRpm, 1f - Mathf.Exp(-12f * Time.deltaTime));
         smoothedLoad = Mathf.Lerp(smoothedLoad, vehicle.Accelerator, 1f - Mathf.Exp(-6f * Time.deltaTime));
 
         // Fades out as the engine spins down below idle (start/stop).
-        float running = Mathf.Clamp01(smoothedRpm / Mathf.Max(1f, vehicle.IdleRpm));
+        float running = Mathf.Clamp01(smoothedRpm / Mathf.Max(1f, vehicle.SoundIdleRpm));
 
         // The turbo's whistle follows the drivetrain's boost (already lagging like a turbo),
         // plus a little of the rpm (the shaft spins with exhaust flow even unloaded).
         float spoolTarget = running < 0.01f ? 0f
             : Mathf.Clamp01(0.75f * vehicle.TurboBoostBar / Mathf.Max(0.1f, vehicle.MaxBoostBar)
-                            + 0.25f * Mathf.InverseLerp(900f, vehicle.RedlineRpm, smoothedRpm));
+                            + 0.25f * Mathf.InverseLerp(900f, vehicle.SoundRedlineRpm, smoothedRpm));
         float spoolTime = spoolTarget > turboSpool ? turboSpoolUpSeconds * 0.3f : turboSpoolDownSeconds;
         turboSpool = Mathf.Lerp(turboSpool, spoolTarget, 1f - Mathf.Exp(-Time.deltaTime / Mathf.Max(0.01f, spoolTime)));
 
@@ -274,7 +274,7 @@ public class VehicleEngineAudio : MonoBehaviour
         float cutoff = Mathf.Lerp(loadCutoffHz.x, loadCutoffHz.y, smoothedLoad);
 
         // The bus's own voice (BusCatalog.Voice): pitch, knock, rumble, boom, whistle.
-        BusCatalog.Voice voice = vehicle.Spec.voice;
+        BusCatalog.Voice voice = vehicle.Voice;
         float voicePitch = voice.pitch > 0f ? voice.pitch : 1f;
         float loud = voice.loudness > 0f ? voice.loudness : 1f;
         loadLevel *= loud;

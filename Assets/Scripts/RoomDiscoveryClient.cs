@@ -32,7 +32,6 @@ public class RoomDiscoveryClient : MonoBehaviour
     private float nextTargetRefresh;
     private bool warnedBroadcastFailed;
 
-    public IReadOnlyCollection<RoomInfo> Rooms => rooms.Values;
     public IReadOnlyDictionary<string, RoomInfo> RoomsByKey => rooms;
 
     private void Awake()

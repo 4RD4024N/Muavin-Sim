@@ -3,10 +3,11 @@ using Unity.Netcode;
 using UnityEngine;
 
 // The bus's radio: off, Muavin FM (pop), Türkü Radyo, Haber Radyo (news bulletins), Arabesk or
-// Yol Pop. The conductor switches it at the dashboard unit (E, RadioUnit) and the driver with R;
-// the channel is shared, each peer plays it from the cab's speaker. A channel opens with its
-// ident and a sting, then plays its tracks (Resources/Audio/Radio/<channel>) in a shuffled
-// order - the news with a sting between bulletins and a short pause. Volume: the music slider.
+// Yol Pop. The conductor switches it at the dashboard unit (E, RadioUnit), the driver with R or
+// the head unit's own buttons and volume knob on the dash (DashPanel); the channel and the volume
+// are shared, each peer plays it from the cab's speaker. A channel opens with its ident and a
+// sting, then plays its tracks (Resources/Audio/Radio/<channel>) in a shuffled order - the news
+// with a sting between bulletins and a short pause. Volume: the knob, times the music slider.
 [RequireComponent(typeof(Vehicle))]
 public class BusRadio : NetworkBehaviour
 {
@@ -34,6 +35,10 @@ public class BusRadio : NetworkBehaviour
     private readonly NetworkVariable<byte> channel = new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<double> tunedAt = new NetworkVariable<double>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private readonly NetworkVariable<int> seed = new NetworkVariable<int>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // The volume knob (0..VolumeMax) and the station it comes back on when switched on again.
+    public const int VolumeMax = 10;
+    private readonly NetworkVariable<byte> knobVolume = new NetworkVariable<byte>(8, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> lastChannel = new NetworkVariable<byte>(1, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private Vehicle vehicle;
     private AudioSource speaker;
@@ -51,6 +56,15 @@ public class BusRadio : NetworkBehaviour
 
     public int Channel => channel.Value;
     public string ChannelName => Names[Mathf.Clamp(channel.Value, 0, Names.Length - 1)];
+    public int Volume => knobVolume.Value;
+
+    // The station's name shown elsewhere (the head unit's screen on the dash) - the old one blanked.
+    public void SetDisplay(TextMesh screen)
+    {
+        if (display != null && display != screen)
+            display.text = "";
+        display = screen;
+    }
 
     private void Awake()
     {
@@ -75,7 +89,8 @@ public class BusRadio : NetworkBehaviour
         int wanted = IsSpawned ? channel.Value : 0;
         if (display != null)
             display.text = wanted == 0 ? "" : Names[wanted].ToUpperInvariant();
-        speaker.volume = volume * GameAudio.MusicVolume * (CabinVoice.Talking ? 0.3f : 1f); // down under an announcement
+        float knob = IsSpawned ? (float)knobVolume.Value / VolumeMax : 0.8f;
+        speaker.volume = volume * knob * GameAudio.MusicVolume * (CabinVoice.Talking ? 0.3f : 1f); // down under an announcement
 
         if (wanted != programmeChannel || tunedAt.Value != programmeTunedAt || seed.Value != programmeSeed)
             StartProgramme(wanted);
@@ -113,12 +128,32 @@ public class BusRadio : NetworkBehaviour
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
-    public void NextChannelServerRpc()
+    public void NextChannelServerRpc() => Tune((channel.Value + 1) % Names.Length);
+
+    // The head unit's previous / next: round the stations (on, if it was off).
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    public void StepChannelServerRpc(int step)
     {
-        channel.Value = (byte)((channel.Value + 1) % Names.Length);
+        int stations = Names.Length - 1;
+        int from = channel.Value == 0 ? lastChannel.Value : channel.Value;
+        Tune(channel.Value == 0 ? from : 1 + ((from - 1 + step) % stations + stations) % stations);
+    }
+
+    // Its power button: off, or back on the station it was on.
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    public void TogglePowerServerRpc() => Tune(channel.Value == 0 ? Mathf.Clamp(lastChannel.Value, 1, Names.Length - 1) : 0);
+
+    [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
+    public void SetVolumeServerRpc(int value) => knobVolume.Value = (byte)Mathf.Clamp(value, 0, VolumeMax);
+
+    private void Tune(int to)
+    {
+        channel.Value = (byte)to;
+        if (to != 0)
+            lastChannel.Value = (byte)to;
         tunedAt.Value = NetworkManager.ServerTime.Time;
         seed.Value = Random.Range(1, int.MaxValue);
-        ToastClientRpc(channel.Value == 0 ? "Radyo kapatıldı" : $"Radyo: {Names[channel.Value]}");
+        ToastClientRpc(to == 0 ? "Radyo kapatıldı" : $"Radyo: {Names[to]}");
     }
 
     private void StartProgramme(int which)

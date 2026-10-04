@@ -29,6 +29,8 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Slider distanceSlider;
     [SerializeField] private Text distanceValueText;
     [SerializeField] private Button headBobButton;
+    private Button tireModelButton;
+    private Button shaderRecordButton;
     [SerializeField] private Button namesButton;
     [SerializeField] private Button resumeButton;
     [SerializeField] private Button controlsButton;
@@ -101,6 +103,14 @@ public class SettingsMenu : MonoBehaviour
             fovSlider.wholeNumbers = true;
 
         headBobButton?.onClick.AddListener(() => { PlayerController.HeadBob = !PlayerController.HeadBob; UpdateLabels(); });
+        if (headBobButton != null)
+        {
+            // Added after the scene's card was built: the tire model (TireModel).
+            tireModelButton = Instantiate(headBobButton.gameObject, headBobButton.transform.parent).GetComponent<Button>();
+            tireModelButton.transform.SetSiblingIndex(headBobButton.transform.GetSiblingIndex() + 1);
+            tireModelButton.onClick.RemoveAllListeners();
+            tireModelButton.onClick.AddListener(() => { TireModel.Advanced = !TireModel.Advanced; UpdateLabels(); });
+        }
         namesButton?.onClick.AddListener(() => { PlayerNetInfo.ShowNames = !PlayerNetInfo.ShowNames; UpdateLabels(); });
         settingsCard = settingsRoot.transform.Find("SettingsCard") as RectTransform;
         playerList = PlayerListPanel.Build(settingsRoot.transform, new Vector2(320f, 0f), new Vector2(600f, 880f));
@@ -185,6 +195,21 @@ public class SettingsMenu : MonoBehaviour
         AddCommandRow(row, (DevCommands.Command.RoadsideStopAhead, "Ara durak (ileride)"), (DevCommands.Command.LosePassenger, "Yolcu kaybolsun"));
         AddCommandRow(row, (DevCommands.Command.SkipAhead, "10 km ileri"), (DevCommands.Command.OtherRoute, "Diğer güzergâh"));
         AddCommandRow(row, (DevCommands.Command.PassengerTrouble, "Yolcu olayı"), (DevCommands.Command.TollAhead, "Gişe (ileride)"));
+
+        // Recording the shaders a play-through uses, to make them in advance (ShaderWarmup).
+        Transform shaderRow = Instantiate(row.gameObject, row.parent).transform;
+        shaderRow.SetSiblingIndex(row.GetSiblingIndex() + 1);
+        Button[] shaderButtons = shaderRow.GetComponentsInChildren<Button>(true);
+        for (int i = 0; i < shaderButtons.Length; i++)
+        {
+            shaderButtons[i].onClick.RemoveAllListeners();
+            shaderButtons[i].gameObject.SetActive(i == 0);
+        }
+        if (shaderButtons.Length > 0)
+        {
+            shaderRecordButton = shaderButtons[0];
+            shaderRecordButton.onClick.AddListener(() => { ShaderWarmup.ToggleRecording(); UpdateLabels(); });
+        }
     }
 
     // A copy of the row 'like' (its buttons relabelled, wired to these commands), after the rows.
@@ -392,6 +417,12 @@ public class SettingsMenu : MonoBehaviour
             fovValueText.text = $"Görüş açısı (FPS): {PlayerController.FieldOfView:0}°";
         if (distanceValueText != null)
             distanceValueText.text = $"Kamera uzaklığı (TPS): x{PlayerController.CameraDistance:0.00}";
+        Text shaderLabel = shaderRecordButton != null ? shaderRecordButton.GetComponentInChildren<Text>() : null;
+        if (shaderLabel != null)
+            shaderLabel.text = ShaderWarmup.Recording ? "Shader kaydını bitir (kaydediliyor...)" : "Shader kaydı başlat";
+        Text tireLabel = tireModelButton != null ? tireModelButton.GetComponentInChildren<Text>() : null;
+        if (tireLabel != null)
+            tireLabel.text = $"Lastik fiziği: {(TireModel.Advanced ? "Teker hızlı (deneysel)" : "Klasik")}";
         Text headBobLabel = headBobButton != null ? headBobButton.GetComponentInChildren<Text>() : null;
         if (headBobLabel != null)
             headBobLabel.text = $"Kafa sallanması: {(PlayerController.HeadBob ? "Açık" : "Kapalı")}";
@@ -404,7 +435,7 @@ public class SettingsMenu : MonoBehaviour
     // fleet too). At the terminal before setting off the boarding starts over with it.
     private static void DevCycleBus(int step)
     {
-        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        Vehicle bus = Vehicle.ServiceBus;
         TripManager trip = TripManager.Instance;
         if (bus == null || !bus.IsSpawned || trip == null)
             return;
@@ -450,7 +481,7 @@ public class SettingsMenu : MonoBehaviour
         }
         if (busText != null)
         {
-            Vehicle bus = FindAnyObjectByType<Vehicle>();
+            Vehicle bus = Vehicle.ServiceBus;
             BusCatalog.Spec spec = bus != null && bus.IsSpawned ? bus.Spec : BusCatalog.Get(Fleet.Active);
             int index = bus != null && bus.IsSpawned ? bus.BusModel : Fleet.Active;
             busText.text = $"Otobüs: {index + 1}/{BusCatalog.All.Length} {spec.name} - {spec.seats} koltuk, {spec.horsepower:0} hp, {spec.topKmh:0} km/s";

@@ -291,7 +291,7 @@ public class TrafficManager : NetworkBehaviour
     {
         progress = lateral = forwardSpeed = 0f;
         if (bus == null || !bus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-            bus = FindAnyObjectByType<Vehicle>();
+            bus = Vehicle.ServiceBus;
         if (bus == null)
             return false;
         progress = road.ProgressAlong(bus.transform.position, out _);

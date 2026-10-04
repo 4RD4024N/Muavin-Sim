@@ -490,7 +490,6 @@ public class TripManager : NetworkBehaviour
         return Mathf.Max(1, Mathf.RoundToInt(wanted * Random.Range(0.85f, 1.15f)));
     }
     private int lastDemand;
-    public int LastDemand => lastDemand; // the server's, for its report
 
     private int SeatsInService => vehicle != null ? vehicle.Spec.seats : int.MaxValue;
 
@@ -1001,7 +1000,7 @@ public class TripManager : NetworkBehaviour
 
     private void FindBus()
     {
-        vehicle = FindAnyObjectByType<Vehicle>();
+        vehicle = Vehicle.ServiceBus;
         bus = vehicle != null ? vehicle.GetComponent<BusInterior>() : null;
     }
 
@@ -1123,7 +1122,7 @@ public class TripManager : NetworkBehaviour
     private void StartTrip(bool first)
     {
         if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-            vehicle = FindAnyObjectByType<Vehicle>();
+            vehicle = Vehicle.ServiceBus;
         // The host's bus in service - on its own body: swapped in first if it isn't.
         int wanted = Fleet.Active;
         if (swappingBus)
@@ -1231,6 +1230,32 @@ public class TripManager : NetworkBehaviour
         PlaceStop(bus.FrontDoorWorld, BusForward, bus.DoorSideWorld, StopKind.Terminal);
         Physics.SyncTransforms(); // its platform is what they stand on
         FillTerminal();
+        ParkCars();
+    }
+
+    // The cars nobody drives, back in the terminal's car park every trip: the empty bays of its
+    // front row (model x 61-71, z 25.5; its +X can come mirrored, read off Point_TireShop), nose
+    // out to the aisle.
+    private static readonly Vector2[] CarBays = { new Vector2(61.05f, 25.5f), new Vector2(66.05f, 25.5f), new Vector2(71.05f, 25.5f) };
+
+    private void ParkCars()
+    {
+        if (!UsesTerminalModel(StopKind.Terminal))
+            return;
+        float side = terminalLayout.tireShop.HasValue && terminalLayout.tireShop.Value.x < 0f ? -1f : 1f;
+        Car[] cars = FindObjectsByType<Car>();
+        System.Array.Sort(cars, (a, b) => string.CompareOrdinal(a.Id, b.Id));
+        int bay = 0;
+        foreach (Car car in cars)
+        {
+            if (bay >= CarBays.Length)
+                break;
+            if (car.TryGetComponent(out Vehicle vehicle) && vehicle.IsOccupied)
+                continue;
+            Vector2 at = CarBays[bay++];
+            Vector3 spot = Ground(StopPoint(new Vector3(at.x * side, 0f, at.y)));
+            car.ServerPark(spot + Vector3.up * 0.05f, StopRotation * Quaternion.Euler(0f, 90f, 0f)); // its front (-X) to +Z
+        }
     }
 
     // The terminal that stands there now: passengers for this bus at its waiting spots, their
@@ -1568,7 +1593,7 @@ public class TripManager : NetworkBehaviour
             return;
         }
 
-        if (bus.Speed >= 0.5f || !vehicle.DoorsOpen)
+        if (bus.Speed >= 0.5f || !vehicle.PassengerDoorOpen)
             return;
         if (Mathf.Abs(along) <= dockAlongTolerance && sideways <= dockSideTolerance)
         {
@@ -1627,7 +1652,7 @@ public class TripManager : NetworkBehaviour
             tripFollowers.Add(follower);
             roadsideWaiting.Add(follower);
         }
-        Announce($"İleride durakta {count} yolcu el sallıyor ({stopShowsUpAhead:0} m, sağda). Almak istersen yanaş, kapıyı aç (F); biletleri yok, içeride kes (E).");
+        Announce($"İleride durakta {count} yolcu el sallıyor ({stopShowsUpAhead:0} m, sağda). Almak istersen yanaş, yolcu kapısını aç (paneldeki ARKA KAPI tuşu); biletleri yok, içeride kes (E).");
     }
 
     private void UpdateRoadside()
@@ -1662,7 +1687,7 @@ public class TripManager : NetworkBehaviour
             return;
         }
 
-        if (!roadsideDocked && bus.Speed < 0.5f && vehicle.DoorsOpen
+        if (!roadsideDocked && bus.Speed < 0.5f && vehicle.PassengerDoorOpen
             && Mathf.Abs(along) <= dockAlongTolerance * 2f && sideways <= dockSideTolerance * 1.5f)
         {
             roadsideDocked = true;
@@ -1893,12 +1918,12 @@ public class TripManager : NetworkBehaviour
         if (Time.time - ambulanceArrivedAt < 4f)
             return;
         // The passenger walks out to the stretcher: the door has to be open.
-        if (vehicle != null && !vehicle.DoorsOpen)
+        if (vehicle != null && !vehicle.PassengerDoorOpen)
         {
             if (!askedForDoors)
             {
                 askedForDoors = true;
-                Announce("Kapıyı aç (F) - hasta yolcu sedyeye geçecek.");
+                Announce("Yolcu kapısını aç (paneldeki ARKA KAPI tuşu) - hasta yolcu sedyeye geçecek.");
             }
             return;
         }
@@ -2492,8 +2517,8 @@ public class TripManager : NetworkBehaviour
         if (kind == StopKind.Roadside)
             return; // OpenRoadsideStop says who's waiting
         Announce(kind == StopKind.RestStop
-            ? $"Mola tesisi {ahead:0} m ileride, sağda. Ön kapıyı durak işaretine hizala, kapıyı aç (F)."
-            : $"{DestinationName} {ahead:0} m ileride. Ön kapıyı durak işaretine hizala, kapıyı aç (F).");
+            ? $"Mola tesisi {ahead:0} m ileride, sağda. Ön kapıyı durak işaretine hizala, yolcu kapısını aç (paneldeki ARKA KAPI tuşu)."
+            : $"{DestinationName} {ahead:0} m ileride. Ön kapıyı durak işaretine hizala, yolcu kapısını aç (paneldeki ARKA KAPI tuşu).");
     }
 
     private void Arrive(StopKind kind)
@@ -4260,7 +4285,7 @@ public class TripManager : NetworkBehaviour
     {
         // Clients don't know the bus until they look for it (for the stop's facing).
         if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-            vehicle = FindAnyObjectByType<Vehicle>();
+            vehicle = Vehicle.ServiceBus;
         UpdateRadarFlash();
         TickRetired();
         BlinkHazards();

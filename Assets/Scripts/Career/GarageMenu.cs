@@ -13,7 +13,6 @@ public class GarageMenu : MonoBehaviour
     public static bool Visible => instance != null && instance.root != null && instance.root.activeSelf;
 
     private GameObject root;
-    private Text listText;
     private readonly Button[] rows = new Button[BusCatalog.All.Length];
     private readonly Text[] rowLabels = new Text[BusCatalog.All.Length];
     private readonly int[] displayOrder = BusCatalog.DisplayOrder;
@@ -196,7 +195,7 @@ public class GarageMenu : MonoBehaviour
 
     private void Refresh()
     {
-        Vehicle bus = FindAnyObjectByType<Vehicle>();
+        Vehicle bus = Vehicle.ServiceBus;
         int inService = bus != null && bus.IsSpawned ? bus.BusModel : Fleet.Active;
         footer.text = $"Kasa: <b>{CareerProgress.Money:N0} TL</b>   ·   Seviye {CareerProgress.Level}";
         for (int rank = 0; rank < displayOrder.Length; rank++)

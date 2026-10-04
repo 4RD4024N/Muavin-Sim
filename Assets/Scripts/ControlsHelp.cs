@@ -12,7 +12,7 @@ public class ControlsHelp : MonoBehaviour
         "WASD - yürü   Shift - koş   Space - zıpla   C - çömel\n" +
         "Fare - bak   V - kamera görünümü\n" +
         "E - etkileşim: bilet kontrolü, ikram al / ver, bagaj al, direksiyona geç\n" +
-        "Sol tık - bagajı bagaj bölmesine yerleştir   PgUp / PgDn - bagajı döndür\n" +
+        "Sol tık - bagajı bagaj bölmesine yerleştir   Fare tekerleği (ya da PgUp / PgDn) - bagajı döndür\n" +
         "R - bölmedeki bagajı çıkar   E (varışta) - bagajı sahibine ver\n" +
         "G - elindekini bırak (basılı tut: fırlat), içeceği dök\n" +
         "N (basılı tut) - mikrofonla anons (mikrofon yoksa hazır anons)\n" +
@@ -30,10 +30,14 @@ public class ControlsHelp : MonoBehaviour
         "W - gaz   S - fren, durunca geri   A / D - direksiyon\n" +
         "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
-        "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   B - dörtlü   K - korna\n" +
-        "U - uzun / kısa far   Y - selektör (basılı tut)   I - kabin ışıkları (otomatik / açık / kapalı)\n" +
+        "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   K - korna\n" +
+        "U - uzun / kısa far   Y - selektör (basılı tut)\n" +
         "Fare tekerleği - retarder kademesi (aşağı: artır)   J - retarder kapat\n" +
-        "Space - el freni   F - kapılar   V - kokpit / dış kamera   E - direksiyondan kalk\n" +
+        "V - kokpit / dış kamera   E - direksiyondan kalk\n" +
+        "Arabalar (otoparkta): yanına gidip E ile bin; motor orta konsoldaki START tuşuyla çalışır\n" +
+        "Paneldeki tuşlar (kokpitte tuşa bak, sol tık): MARŞ, far anahtarı, ön / arka sis, ön / arka kapı,\n" +
+        "  el freni, dörtlü, silecek, fıskiye, buğu çözücü, kabin ışığı, ambiyans, klima, iç hava, camlar,\n" +
+        "  ASR / ESP, radyo, yolcu çağrı lambası (düğmelere bakarken tekerlek de çevirir)\n" +
         "Yakıt: otogarda ve molada pompaya E (otobüs yanındayken); yolda biterse L: yakıt yardımı";
 
     private const string Menus =
@@ -74,7 +78,7 @@ public class ControlsHelp : MonoBehaviour
         card.transform.SetParent(transform, false);
         RectTransform cardRect = (RectTransform)card.transform;
         cardRect.anchorMin = cardRect.anchorMax = cardRect.pivot = new Vector2(0.5f, 0.5f);
-        cardRect.sizeDelta = new Vector2(1000f, 820f);
+        cardRect.sizeDelta = new Vector2(1000f, 880f);
         Image background = card.GetComponent<Image>();
         background.color = new Color(0.08f, 0.09f, 0.12f, 0.92f);
         background.raycastTarget = false;
