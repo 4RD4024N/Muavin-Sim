@@ -16,10 +16,6 @@ public class TripHud : MonoBehaviour
 
     private Font font;
     private Text statusText;
-    private Text toastText;
-    private GameObject toastPanel;
-    private Image toastIcon;
-    private Image toastBack;
     private Image statusBack;
     private Text requestsText;
     private GameObject reportPanel;
@@ -29,10 +25,23 @@ public class TripHud : MonoBehaviour
     private GameObject lineButton;
     private Text lineButtonLabel;
     private int chosenLine = -1;
-    private readonly Queue<(string text, WorldIcons.Kind kind)> toasts = new Queue<(string, WorldIcons.Kind)>();
-    private CanvasGroup toastFade;
-    private RectTransform toastRect;
-    private float toastShownAt;
+    // Notices waiting (with when they came), and the few on screen at once.
+    private readonly List<(string text, WorldIcons.Kind kind, float at)> toasts = new List<(string, WorldIcons.Kind, float)>();
+    private class ToastSlot
+    {
+        public GameObject panel;
+        public RectTransform rect;
+        public CanvasGroup fade;
+        public Image back, icon;
+        public Text text;
+        public float shownAt;
+        public float y;
+    }
+    private readonly List<ToastSlot> toastSlots = new List<ToastSlot>();
+    private float lastToastSound = -10f;
+    private const int ToastsAtOnce = 3;
+    private const int ToastsWaiting = 6;
+    private const float ToastStale = 10f;
     private float refreshTimer;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
@@ -51,7 +60,24 @@ public class TripHud : MonoBehaviour
     {
         if (instance == null || string.IsNullOrEmpty(message))
             return;
-        instance.toasts.Enqueue((message, kind));
+        // The same notice again: the one on screen stays a little longer, a waiting one isn't doubled.
+        foreach (ToastSlot slot in instance.toastSlots)
+        {
+            if (slot.panel.activeSelf && slot.text.text == message)
+            {
+                slot.shownAt = Mathf.Max(slot.shownAt, Time.unscaledTime - ToastIn);
+                return;
+            }
+        }
+        foreach ((string text, WorldIcons.Kind _, float _) in instance.toasts)
+        {
+            if (text == message)
+                return;
+        }
+        instance.toasts.Add((message, kind, Time.unscaledTime));
+        // Too many waiting: the oldest goes (it would only be shown late).
+        while (instance.toasts.Count > ToastsWaiting)
+            instance.toasts.RemoveAt(0);
     }
 
     private static readonly string[] PenaltyWords = { "ceza", "kaçırıldı", "geride kaldı", "rahatsız", "gecikti", "gecikmeli", "yarıda kaldı" };
@@ -100,35 +126,9 @@ public class TripHud : MonoBehaviour
         statusBack.raycastTarget = false;
         statusText = CreateText(transform, 28, TextAnchor.UpperCenter, new Vector2(0.5f, 1f), new Vector2(0f, -16f), new Vector2(1200f, 80f));
 
-        // Notices: a pill with the kind's icon, sized to the text.
-        toastPanel = new GameObject("Toast", typeof(RectTransform), typeof(Image));
-        toastPanel.transform.SetParent(transform, false);
-        toastRect = (RectTransform)toastPanel.transform;
-        toastFade = toastPanel.AddComponent<CanvasGroup>();
-        toastFade.blocksRaycasts = toastFade.interactable = false;
-        toastRect.anchorMin = toastRect.anchorMax = toastRect.pivot = new Vector2(0.5f, 1f);
-        toastRect.anchoredPosition = new Vector2(0f, -104f);
-        toastBack = UiTheme.ApplyPanelStyle(toastPanel.GetComponent<Image>(), UiTheme.Panel);
-        toastBack.raycastTarget = false;
-        HorizontalLayoutGroup row = toastPanel.AddComponent<HorizontalLayoutGroup>();
-        row.padding = new RectOffset(14, 22, 10, 10);
-        row.spacing = 12f;
-        row.childAlignment = TextAnchor.MiddleCenter;
-        row.childControlWidth = row.childControlHeight = true;
-        row.childForceExpandWidth = row.childForceExpandHeight = false;
-        ContentSizeFitter fit = toastPanel.AddComponent<ContentSizeFitter>();
-        fit.horizontalFit = fit.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
-        GameObject iconObj = new GameObject("Icon", typeof(RectTransform), typeof(Image));
-        iconObj.transform.SetParent(toastPanel.transform, false);
-        LayoutElement iconSize = iconObj.AddComponent<LayoutElement>();
-        iconSize.preferredWidth = iconSize.preferredHeight = 36f;
-        toastIcon = iconObj.GetComponent<Image>();
-        toastIcon.raycastTarget = false;
-        toastText = CreateText(toastPanel.transform, 26, TextAnchor.MiddleLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1300f, 40f));
-        toastText.horizontalOverflow = HorizontalWrapMode.Wrap;
-        LayoutElement textSize = toastText.gameObject.AddComponent<LayoutElement>();
-        textSize.preferredWidth = -1f;
-        toastPanel.SetActive(false);
+        // Notices: pills with the kind's icon, sized to the text, a few stacked at once.
+        for (int i = 0; i < ToastsAtOnce; i++)
+            toastSlots.Add(BuildToastSlot());
         requestsText = CreateText(transform, 22, TextAnchor.UpperRight, new Vector2(1f, 1f), new Vector2(-24f, -24f), new Vector2(460f, 400f));
 
         BuildReportPanel();
@@ -228,10 +228,13 @@ public class TripHud : MonoBehaviour
             (r.leftBehind > 0 ? $"Yolda bırakılan yolcu ({r.leftBehind}): {Money(-r.leftBehindPenalty)}\n" : "") +
             (r.missedStops > 0 ? $"Kaçırılan durak ({r.missedStops}): {Money(-r.missedStopPenalty)}\n" : "") +
             (r.speedingTickets > 0 ? $"Polis cezası ({r.speedingTickets} hız ihlali" + (r.policeEvasions > 0 ? $", {r.policeEvasions} kez durmadın" : "") + $"): {Money(-r.speedingFines)}\n" : "") +
-            (r.supplyCosts > 0 ? $"İkram alımı (market): {Money(-r.supplyCosts)}\n" : "") +
+            (r.supplyCosts > 0 ? $"İkram ve alışveriş (market, büfe, çay): {Money(-r.supplyCosts)}\n" : "") +
             (r.tireCosts > 0 ? $"Lastik tamiri: {Money(-r.tireCosts)}\n" : "") +
             (r.repairCosts > 0 ? $"Motor tamiri / bakımı: {Money(-r.repairCosts)}\n" : "") +
             (r.fuelCosts > 0 ? $"Yakıt: {Money(-r.fuelCosts)}\n" : "") +
+            (r.tollCosts > 0 ? $"Otoyol gişesi: {Money(-r.tollCosts)}\n" : "") +
+            (r.troublesHandled > 0 ? $"Yolcu olayları ({r.troublesHandled} çözüldü): {Money(r.troubleBonus)}\n" : "") +
+            (r.troublesIgnored > 0 ? $"İlgilenilmeyen olay: {r.troublesIgnored}\n" : "") +
             (r.unsignalled > 0 ? $"Sinyalsiz durak manevrası: {r.unsignalled}\n" : "") +
             (r.tachoViolations > 0 ? $"Takograf cezası ({r.tachoViolations} kontrol): {Money(-r.tachoFines)}\n" : "") +
             (r.lateArrivalMinutes > 0 ? $"Geç varış ({r.lateArrivalMinutes} dk): {Money(-r.lateArrivalPenalty)}\n" : $"Zamanında varış: {Money(r.arrivalBonus)}\n") +
@@ -339,12 +342,19 @@ public class TripHud : MonoBehaviour
         lineButtonLabel.text = $"Hat: {trip.OriginName.Replace(" Otogarı", "")} → {line.destination} ({line.length / 1000f:0} km)  ▸ değiştir";
     }
 
-    // Every line: open ones with their length and fare, the rest with the level they open at.
+    // Every line, under its route: open ones with their length and fare, the rest with the
+    // level they open at.
     private static string LinesSummary(TripManager trip)
     {
         string text = "\n<b>Hatlar</b>\n";
+        int route = -1;
         foreach (TripManager.Line line in trip.Lines)
         {
+            if (line.route != route)
+            {
+                route = line.route;
+                text += $"<i>{TripManager.RouteTitle(line)}</i>\n";
+            }
             text += TripManager.LineUnlocked(line)
                 ? $"<color=#7CE07C>{line.destination}</color> - {line.length / 1000f:0} km, bilet {line.fare} TL" + (line.restStopAt > 0f ? ", molalı" : "") + "\n"
                 : $"<color=#888888>{line.destination} - {line.length / 1000f:0} km (Seviye {line.unlockLevel})</color>\n";
@@ -394,44 +404,105 @@ public class TripHud : MonoBehaviour
         requestsText.text = RequestsList();
     }
 
-    // A notice drops in and fades up (with its kind's chime), stays 4.5 s - less when more
-    // are waiting - and fades out before the next.
+    private ToastSlot BuildToastSlot()
+    {
+        var slot = new ToastSlot();
+        slot.panel = new GameObject("Toast", typeof(RectTransform), typeof(Image));
+        slot.panel.transform.SetParent(transform, false);
+        slot.rect = (RectTransform)slot.panel.transform;
+        slot.fade = slot.panel.AddComponent<CanvasGroup>();
+        slot.fade.blocksRaycasts = slot.fade.interactable = false;
+        slot.rect.anchorMin = slot.rect.anchorMax = slot.rect.pivot = new Vector2(0.5f, 1f);
+        slot.rect.anchoredPosition = new Vector2(0f, -104f);
+        slot.back = UiTheme.ApplyPanelStyle(slot.panel.GetComponent<Image>(), UiTheme.Panel);
+        slot.back.raycastTarget = false;
+        HorizontalLayoutGroup row = slot.panel.AddComponent<HorizontalLayoutGroup>();
+        row.padding = new RectOffset(14, 22, 8, 8);
+        row.spacing = 12f;
+        row.childAlignment = TextAnchor.MiddleCenter;
+        row.childControlWidth = row.childControlHeight = true;
+        row.childForceExpandWidth = row.childForceExpandHeight = false;
+        ContentSizeFitter fit = slot.panel.AddComponent<ContentSizeFitter>();
+        fit.horizontalFit = fit.verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        GameObject iconObj = new GameObject("Icon", typeof(RectTransform), typeof(Image));
+        iconObj.transform.SetParent(slot.panel.transform, false);
+        LayoutElement iconSize = iconObj.AddComponent<LayoutElement>();
+        iconSize.preferredWidth = iconSize.preferredHeight = 32f;
+        slot.icon = iconObj.GetComponent<Image>();
+        slot.icon.raycastTarget = false;
+        slot.text = CreateText(slot.panel.transform, 24, TextAnchor.MiddleLeft, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(1300f, 40f));
+        slot.text.horizontalOverflow = HorizontalWrapMode.Wrap;
+        slot.text.gameObject.AddComponent<LayoutElement>().preferredWidth = -1f;
+        slot.panel.SetActive(false);
+        return slot;
+    }
+
+    // Up to three notices at once, stacked under each other (the oldest on top), each up 4 s -
+    // less while more are waiting - fading in and out. A notice that waited too long is dropped,
+    // and the chime doesn't ring for every one of a burst.
     private const float ToastIn = 0.22f, ToastOut = 0.3f;
 
     private void UpdateToast()
     {
         float now = Time.unscaledTime;
-        if (toastPanel.activeSelf)
+        toasts.RemoveAll(waiting => now - waiting.at > ToastStale);
+        float hold = toasts.Count > 0 ? 2.4f : 4f;
+
+        foreach (ToastSlot slot in toastSlots)
         {
-            float age = now - toastShownAt;
-            float hold = toasts.Count > 0 ? 2.6f : 4.5f;
+            if (!slot.panel.activeSelf)
+                continue;
+            float age = now - slot.shownAt;
             if (age >= hold + ToastOut)
-                toastPanel.SetActive(false);
-            else
             {
-                float enter = Mathf.SmoothStep(0f, 1f, age / ToastIn);
-                float leave = 1f - Mathf.Clamp01((age - hold) / ToastOut);
-                toastFade.alpha = enter * leave;
-                toastRect.anchoredPosition = new Vector2(0f, -104f + (1f - enter) * 22f + (1f - leave) * 10f);
-                float pop = 1f + Mathf.Sin(Mathf.Clamp01(age / (ToastIn * 1.6f)) * Mathf.PI) * 0.04f;
-                toastRect.localScale = new Vector3(pop, pop, 1f);
-                return;
+                slot.panel.SetActive(false);
+                continue;
+            }
+            float enter = Mathf.SmoothStep(0f, 1f, age / ToastIn);
+            float leave = 1f - Mathf.Clamp01((age - hold) / ToastOut);
+            slot.fade.alpha = enter * leave;
+        }
+
+        // Free places filled from the queue, oldest first.
+        foreach (ToastSlot slot in toastSlots)
+        {
+            if (slot.panel.activeSelf || toasts.Count == 0)
+                continue;
+            var (text, kind, _) = toasts[0];
+            toasts.RemoveAt(0);
+            slot.text.text = text;
+            slot.text.color = UiTheme.TextPrimary;
+            slot.icon.sprite = WorldIcons.Get(kind);
+            Color edge = WorldIcons.ColorOf(kind);
+            slot.back.color = new Color(edge.r * 0.25f, edge.g * 0.25f, edge.b * 0.25f, 0.88f);
+            // Long notices wrap at 1100 px.
+            slot.text.GetComponent<LayoutElement>().preferredWidth = Mathf.Min(1100f, slot.text.preferredWidth);
+            slot.fade.alpha = 0f;
+            slot.panel.SetActive(true);
+            slot.shownAt = now;
+            slot.y = -104f - 70f * toastSlots.Count;
+            if (now - lastToastSound > 0.7f)
+            {
+                lastToastSound = now;
+                GameAudio.Notify(kind);
             }
         }
-        if (toasts.Count == 0)
-            return;
-        var (text, kind) = toasts.Dequeue();
-        toastText.text = text;
-        toastText.color = UiTheme.TextPrimary;
-        toastIcon.sprite = WorldIcons.Get(kind);
-        Color edge = WorldIcons.ColorOf(kind);
-        toastBack.color = new Color(edge.r * 0.25f, edge.g * 0.25f, edge.b * 0.25f, 0.88f);
-        // Long notices wrap at 1100 px.
-        toastText.GetComponent<LayoutElement>().preferredWidth = Mathf.Min(1100f, toastText.preferredWidth);
-        toastFade.alpha = 0f;
-        toastPanel.SetActive(true);
-        toastShownAt = now;
-        GameAudio.Notify(kind);
+
+        // Stacked by age, sliding into place.
+        var shown = new List<ToastSlot>();
+        foreach (ToastSlot slot in toastSlots)
+        {
+            if (slot.panel.activeSelf)
+                shown.Add(slot);
+        }
+        shown.Sort((a, b) => a.shownAt.CompareTo(b.shownAt));
+        float y = -104f;
+        foreach (ToastSlot slot in shown)
+        {
+            slot.y = Mathf.Lerp(slot.y, y, 1f - Mathf.Exp(-14f * Time.unscaledDeltaTime));
+            slot.rect.anchoredPosition = new Vector2(0f, slot.y);
+            y -= Mathf.Max(52f, slot.rect.sizeDelta.y) + 8f;
+        }
     }
 
     private static string Clock(float seconds)

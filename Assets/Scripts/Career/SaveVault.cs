@@ -20,7 +20,22 @@ public static class SaveVault
         ("Settings.MouseSensitivity", 'f'), ("Settings.MasterVolume", 'f'), ("Settings.MusicVolume", 'f'),
         ("Settings.EffectsVolume", 'f'), ("Settings.FieldOfView", 'f'), ("Settings.CameraDistance", 'f'),
         ("Settings.HeadBob", 'i'), ("Fleet.Owned", 's'), ("Fleet.Active", 's'),
+        ("Livery.CustomPaint", 'i'), ("Livery.Paint", 's'), ("Livery.Shape", 'i'), ("Livery.LogoColor", 's'),
+        ("Livery.LogoBack", 's'), ("Livery.Letters", 's'),
     };
+
+    // ... and every bus's modifications (BusMods: what's fitted, and what's been bought).
+    private static IEnumerable<(string key, char kind)> AllKeys()
+    {
+        foreach ((string key, char kind) entry in Keys)
+            yield return entry;
+        foreach (BusCatalog.Spec spec in BusCatalog.All)
+        {
+            yield return ($"Mods.{spec.id}", 's');
+            for (int half = 0; half < 4; half++)
+                yield return ($"Mods.{spec.id}.Owned{half}", 's');
+        }
+    }
 
     [System.Serializable]
     private class Entry
@@ -103,7 +118,7 @@ public static class SaveVault
         PlayerPrefs.Save();
 
         var snapshot = new Snapshot { stamp = stamp };
-        foreach ((string key, char kind) in Keys)
+        foreach ((string key, char kind) in AllKeys())
         {
             if (!PlayerPrefs.HasKey(key))
                 continue;

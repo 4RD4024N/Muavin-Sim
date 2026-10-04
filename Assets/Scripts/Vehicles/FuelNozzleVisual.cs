@@ -5,11 +5,15 @@ using UnityEngine;
 // figure for the others - or in the bus's filler, with the hose sagging back to the pump. Hidden
 // while it's on the pump (the pump's own resting nozzle shows then); the bus's filler flap and
 // cap are off while it's in. The model (Assets/Models/equipments/FuelNozzle.glb: Point_HoseAttach
-// where the hose goes in, Point_Spout at the tip) or a few placeholder shapes.
+// where the hose goes in, Point_Spout at the tip) or a few placeholder shapes. An electric bus
+// gets the charger's plug instead (ChargeConnector.glb: Point_CableAttach, Point_Plug) on a
+// thicker cable.
 [RequireComponent(typeof(BusFuel))]
 public class FuelNozzleVisual : MonoBehaviour
 {
     [SerializeField] private GameObject nozzleModel;
+    [SerializeField] private GameObject connectorModel;
+    [SerializeField] private float cableWidth = 0.05f;
     [SerializeField] private int hoseSegments = 18;
     [SerializeField] private float hoseWidth = 0.035f;
 
@@ -20,6 +24,7 @@ public class FuelNozzleVisual : MonoBehaviour
     private LineRenderer hose;
     private Transform handProxy; // another player's hand
     private GameObject[] fillerCovers = new GameObject[0]; // the model's FuelFlap and FuelCap, open while the nozzle is in
+    private bool builtElectric;
 
     private void Start()
     {
@@ -31,9 +36,7 @@ public class FuelNozzleVisual : MonoBehaviour
                 covers.Add(t.gameObject);
         }
         fillerCovers = covers.ToArray();
-        nozzle = BuildNozzle();
-        hoseAttach = FindChild(nozzle, "Point_HoseAttach");
-        spout = FindChild(nozzle, "Point_Spout");
+        BuildHandle();
 
         GameObject hoseObject = new GameObject("FuelHose");
         hoseObject.transform.SetParent(transform, false);
@@ -48,7 +51,47 @@ public class FuelNozzleVisual : MonoBehaviour
         rubber.SetColor("_BaseColor", new Color(0.06f, 0.06f, 0.07f));
         rubber.SetFloat("_Smoothness", 0.35f);
         hose.sharedMaterial = rubber;
+        hose.widthMultiplier = builtElectric ? cableWidth : hoseWidth;
         Show(false);
+    }
+
+    // The pump's nozzle, or the charger's plug for an electric bus (rebuilt if the bus's kind
+    // shows up only after Start).
+    private void BuildHandle()
+    {
+        if (nozzle != null)
+            Destroy(nozzle.gameObject);
+        builtElectric = fuel.Electric;
+        nozzle = builtElectric ? BuildConnector() : BuildNozzle();
+        hoseAttach = FindChild(nozzle, builtElectric ? "Point_CableAttach" : "Point_HoseAttach");
+        spout = FindChild(nozzle, builtElectric ? "Point_Plug" : "Point_Spout");
+        if (hose != null)
+            hose.widthMultiplier = builtElectric ? cableWidth : hoseWidth;
+    }
+
+    private Transform BuildConnector()
+    {
+        if (connectorModel != null)
+        {
+            GameObject model = Instantiate(connectorModel, transform);
+            model.name = "ChargeConnector";
+            foreach (Collider c in model.GetComponentsInChildren<Collider>())
+                Destroy(c);
+            return model.transform;
+        }
+        // Placeholder: a grip, a head and the plug face, pointing along +Z; the cable goes in at
+        // the back of the grip.
+        GameObject root = new GameObject("ChargeConnector");
+        root.transform.SetParent(transform, false);
+        Part(root.transform, PrimitiveType.Cube, new Vector3(0f, -0.07f, -0.04f), new Vector3(0.045f, 0.13f, 0.05f), new Color(0.08f, 0.08f, 0.09f));
+        Part(root.transform, PrimitiveType.Cube, new Vector3(0f, 0f, 0.03f), new Vector3(0.08f, 0.08f, 0.14f), new Color(0.1f, 0.1f, 0.11f));
+        GameObject face = Part(root.transform, PrimitiveType.Cylinder, new Vector3(0f, 0f, 0.11f), new Vector3(0.07f, 0.02f, 0.07f), new Color(0.1f, 0.6f, 0.3f));
+        face.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+        new GameObject("Point_CableAttach").transform.SetParent(root.transform, false);
+        root.transform.Find("Point_CableAttach").localPosition = new Vector3(0f, -0.13f, -0.06f);
+        new GameObject("Point_Plug").transform.SetParent(root.transform, false);
+        root.transform.Find("Point_Plug").localPosition = new Vector3(0f, 0f, 0.13f);
+        return root.transform;
     }
 
     private Transform BuildNozzle()
@@ -108,6 +151,8 @@ public class FuelNozzleVisual : MonoBehaviour
     {
         if (fuel == null || nozzle == null)
             return;
+        if (fuel.IsSpawned && fuel.Electric != builtElectric)
+            BuildHandle();
         BusFuel.NozzleState state = fuel.Nozzle;
         foreach (GameObject cover in fillerCovers)
         {
@@ -124,9 +169,9 @@ public class FuelNozzleVisual : MonoBehaviour
 
         if (state == BusFuel.NozzleState.InTank)
         {
-            // In the filler: the spout in, pointing into the bus.
+            // In the filler: the spout in, pointing into the bus (a plug goes in straight).
             Transform inlet = fuel.Inlet;
-            Quaternion into = Quaternion.LookRotation(-inlet.forward, Vector3.up) * Quaternion.Euler(-20f, 0f, 0f);
+            Quaternion into = Quaternion.LookRotation(-inlet.forward, Vector3.up) * Quaternion.Euler(builtElectric ? 0f : -20f, 0f, 0f);
             nozzle.SetPositionAndRotation(inlet.position, into);
             if (spout != null)
                 nozzle.position = inlet.position - (spout.position - nozzle.position);

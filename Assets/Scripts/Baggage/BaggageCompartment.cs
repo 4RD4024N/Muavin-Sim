@@ -37,14 +37,21 @@ public class BaggageCompartment : MonoBehaviour
     public float CellSize => compartmentData != null ? compartmentData.cellWorldSize : 0.14f;
     public Vector3Int GridSize => compartmentData != null ? compartmentData.gridSize : Vector3Int.one;
 
+    // The bay of this number on the bus in service: one on a bus that's on the network first
+    // (a bus left standing out of service must never take the bags).
     public static BaggageCompartment Get(int index)
     {
+        BaggageCompartment fallback = null;
         foreach (BaggageCompartment compartment in all)
         {
-            if (compartment != null && compartment.index == index)
+            if (compartment == null || compartment.index != index)
+                continue;
+            Vehicle bus = compartment.GetComponentInParent<Vehicle>();
+            if (bus == null || bus.IsSpawned)
                 return compartment;
+            fallback ??= compartment;
         }
-        return null;
+        return fallback;
     }
 
     // The grid lines only show while the local player has a bag in hand.

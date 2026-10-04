@@ -1,0 +1,1155 @@
+{
+ "part": "AnkaraEskisehir_P2",
+ "title": "Sincan - Polatlı",
+ "index": 2,
+ "units": "1 unit = 1 m; +Y north, +Z up (Blender); glb is +Y up",
+ "driving_side": "right",
+ "start": {
+  "lat": 39.88859226629425,
+  "lon": 32.66889149946697,
+  "elevation_m_abs": 892.9402040024629
+ },
+ "start_heading_deg": 228.21687750861145,
+ "end": {
+  "lat": 39.57801535749532,
+  "lon": 32.14884927730114,
+  "elevation_m_abs": 854.0405970218094,
+  "heading_deg": 241.0032907891433,
+  "local_m": {
+   "x": -44350.4128406282,
+   "y": -34534.624292580644,
+   "z": -38.899606980653516
+  }
+ },
+ "offset_from_prev_end_m": {
+  "x": 0.0,
+  "y": 0.0,
+  "z": 0.0
+ },
+ "origin_in_prev_local_m": {
+  "x": -12209.99927507274,
+  "y": -3292.123129863225,
+  "z": 12.065431221783797
+ },
+ "length_m": 58207.979283540146,
+ "section_spacing_m": 8.0,
+ "node_count": 7277,
+ "global_km_start": 13.942,
+ "cross_section_m": {
+  "asphalt": [
+   -6,
+   6
+  ],
+  "shoulder_R": [
+   6,
+   8.5
+  ],
+  "guardrail_R": 9.3,
+  "shoulder_L_in": [
+   -8,
+   -6
+  ],
+  "median": [
+   -12,
+   -8
+  ],
+  "median_barrier": -10,
+  "shoulder_Opp_in": [
+   -14,
+   -12
+  ],
+  "asphalt_Opp": [
+   -26,
+   -14
+  ],
+  "shoulder_Opp_out": [
+   -28.5,
+   -26
+  ],
+  "guardrail_L": -29.3
+ },
+ "towns": [
+  {
+   "name": "Sincan (D200 en yakın nokta)",
+   "km": 0.0,
+   "type": "anchor"
+  },
+  {
+   "name": "Polatlı",
+   "km": 58.21,
+   "type": "anchor"
+  }
+ ],
+ "neighbourhoods": [
+  {
+   "name": "Konutkent",
+   "km": 0.86,
+   "dist_to_road_m": 836
+  },
+  {
+   "name": "Fatih Sultan",
+   "km": 1.16,
+   "dist_to_road_m": 270
+  },
+  {
+   "name": "Yaşamkent",
+   "km": 3.72,
+   "dist_to_road_m": 1074
+  },
+  {
+   "name": "Orhun",
+   "km": 7.05,
+   "dist_to_road_m": 419
+  },
+  {
+   "name": "Turkuaz",
+   "km": 11.98,
+   "dist_to_road_m": 628
+  },
+  {
+   "name": "İstiklal",
+   "km": 32.68,
+   "dist_to_road_m": 183
+  },
+  {
+   "name": "Gazi",
+   "km": 32.75,
+   "dist_to_road_m": 418
+  },
+  {
+   "name": "Cumhuriyet",
+   "km": 33.12,
+   "dist_to_road_m": 97
+  }
+ ],
+ "files": [
+  "AnkaraEskisehir_P2_Road.glb",
+  "AnkaraEskisehir_P2_Road.blend"
+ ],
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "details": {
+  "lane_add_R_km": [
+   [
+    13.942,
+    14.774
+   ],
+   [
+    14.806,
+    15.126
+   ],
+   [
+    15.158,
+    17.206
+   ],
+   [
+    17.334,
+    69.558
+   ],
+   [
+    70.646,
+    72.15
+   ]
+  ],
+  "lane_add_L_km": [
+   [
+    13.942,
+    14.806
+   ],
+   [
+    14.966,
+    15.318
+   ],
+   [
+    15.478,
+    16.022
+   ],
+   [
+    16.086,
+    16.406
+   ],
+   [
+    16.438,
+    17.27
+   ],
+   [
+    17.302,
+    17.686
+   ],
+   [
+    17.718,
+    70.582
+   ],
+   [
+    70.646,
+    72.15
+   ]
+  ],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "structures": [
+   {
+    "type": "tunnel",
+    "km_start": 14.294,
+    "km_end": 14.358,
+    "name": "Dumlupınar Bulvarı"
+   },
+   {
+    "type": "tunnel",
+    "km_start": 16.758,
+    "km_end": 16.854,
+    "name": "Dumlupınar Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 41.91,
+    "km_end": 41.942,
+    "name": "Dumlupınar Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 44.63,
+    "km_end": 44.63,
+    "name": "Dumlupınar Bulvarı"
+   }
+  ],
+  "overpasses": [
+   {
+    "id": 1416813351,
+    "hw": "motorway",
+    "name": "Ankara Çevre Yolu",
+    "km": 18.414
+   },
+   {
+    "id": 188956312,
+    "hw": "secondary",
+    "name": "",
+    "km": 21.038
+   },
+   {
+    "id": 188956306,
+    "hw": "secondary",
+    "name": "",
+    "km": 21.054
+   },
+   {
+    "id": 210404792,
+    "hw": "tertiary",
+    "name": "",
+    "km": 23.174
+   },
+   {
+    "id": 210404807,
+    "hw": "tertiary",
+    "name": "",
+    "km": 23.19
+   },
+   {
+    "id": 633888729,
+    "hw": "secondary",
+    "name": "",
+    "km": 26.334
+   },
+   {
+    "id": 229547828,
+    "hw": "tertiary",
+    "name": "",
+    "km": 28.894
+   },
+   {
+    "id": 180967292,
+    "hw": "tertiary",
+    "name": "",
+    "km": 43.886
+   },
+   {
+    "id": 180967295,
+    "hw": "tertiary",
+    "name": "",
+    "km": 47.182
+   },
+   {
+    "id": 180967291,
+    "hw": "tertiary",
+    "name": "",
+    "km": 47.19
+   },
+   {
+    "id": 293427655,
+    "hw": "tertiary",
+    "name": "",
+    "km": 49.366
+   },
+   {
+    "id": 336834778,
+    "hw": "tertiary",
+    "name": "",
+    "km": 52.134
+   },
+   {
+    "id": 180967293,
+    "hw": "tertiary",
+    "name": "",
+    "km": 62.062
+   }
+  ],
+  "ramps": [
+   {
+    "id": 19725471,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "L",
+    "len": 723,
+    "loop": true,
+    "km": 18.798
+   },
+   {
+    "id": 22727028,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "L",
+    "len": 1054,
+    "loop": true,
+    "km": 18.35
+   },
+   {
+    "id": 22727039,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "L",
+    "len": 1704,
+    "loop": false,
+    "km": 17.838
+   },
+   {
+    "id": 22727076,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "R",
+    "len": 1601,
+    "loop": false,
+    "km": 19.006
+   },
+   {
+    "id": 22727077,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "L",
+    "len": 1146,
+    "loop": false,
+    "km": 19.238
+   },
+   {
+    "id": 22727099,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "R",
+    "len": 1574,
+    "loop": false,
+    "km": 17.358
+   },
+   {
+    "id": 40605743,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "R",
+    "len": 1112,
+    "loop": true,
+    "km": 18.11
+   },
+   {
+    "id": 40605745,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "R",
+    "len": 1187,
+    "loop": true,
+    "km": 18.35
+   },
+   {
+    "id": 180963676,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 214,
+    "loop": true,
+    "km": 30.87
+   },
+   {
+    "id": 180963677,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 349,
+    "loop": false,
+    "km": 31.134
+   },
+   {
+    "id": 180963683,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 385,
+    "loop": false,
+    "km": 30.654
+   },
+   {
+    "id": 180967305,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 153,
+    "loop": false,
+    "km": 47.022
+   },
+   {
+    "id": 180967306,
+    "type": "trunk_link",
+    "name": "Karayolları 45. Şube Şefliği Kargalı Asfalt Tesisi",
+    "side": "L",
+    "len": 330,
+    "loop": false,
+    "km": 66.598
+   },
+   {
+    "id": 180967309,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 217,
+    "loop": false,
+    "km": 62.278
+   },
+   {
+    "id": 180967310,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 125,
+    "loop": false,
+    "km": 46.95
+   },
+   {
+    "id": 180967312,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 458,
+    "loop": false,
+    "km": 43.67
+   },
+   {
+    "id": 180967313,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 205,
+    "loop": false,
+    "km": 66.07
+   },
+   {
+    "id": 180967314,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 634,
+    "loop": false,
+    "km": 44.15
+   },
+   {
+    "id": 180967315,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 228,
+    "loop": false,
+    "km": 61.838
+   },
+   {
+    "id": 210404806,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 38,
+    "loop": false,
+    "km": 37.95
+   },
+   {
+    "id": 210404893,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 139,
+    "loop": false,
+    "km": 23.078
+   },
+   {
+    "id": 210404947,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 190,
+    "loop": false,
+    "km": 23.414
+   },
+   {
+    "id": 210404966,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 229,
+    "loop": false,
+    "km": 23.422
+   },
+   {
+    "id": 210405002,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 147,
+    "loop": false,
+    "km": 23.022
+   },
+   {
+    "id": 226270084,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 430,
+    "loop": false,
+    "km": 28.702
+   },
+   {
+    "id": 226877745,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 149,
+    "loop": false,
+    "km": 26.158
+   },
+   {
+    "id": 226877748,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 185,
+    "loop": false,
+    "km": 26.526
+   },
+   {
+    "id": 229547834,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 421,
+    "loop": false,
+    "km": 28.702
+   },
+   {
+    "id": 293427605,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 421,
+    "loop": false,
+    "km": 49.758
+   },
+   {
+    "id": 293427607,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 226,
+    "loop": true,
+    "km": 49.39
+   },
+   {
+    "id": 293427693,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 60,
+    "loop": false,
+    "km": 49.366
+   },
+   {
+    "id": 293427774,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 406,
+    "loop": false,
+    "km": 49.182
+   },
+   {
+    "id": 293503711,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 191,
+    "loop": false,
+    "km": 38.166
+   },
+   {
+    "id": 293503715,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 292,
+    "loop": false,
+    "km": 37.622
+   },
+   {
+    "id": 336834775,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 479,
+    "loop": false,
+    "km": 51.91
+   },
+   {
+    "id": 336834787,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 478,
+    "loop": false,
+    "km": 57.574
+   },
+   {
+    "id": 336834788,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 424,
+    "loop": false,
+    "km": 57.622
+   },
+   {
+    "id": 699185693,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 79,
+    "loop": false,
+    "km": 34.294
+   },
+   {
+    "id": 699185694,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 226,
+    "loop": false,
+    "km": 34.51
+   },
+   {
+    "id": 734486488,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 475,
+    "loop": false,
+    "km": 42.238
+   },
+   {
+    "id": 734486489,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 367,
+    "loop": true,
+    "km": 42.014
+   },
+   {
+    "id": 734486490,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 464,
+    "loop": false,
+    "km": 42.254
+   },
+   {
+    "id": 734486491,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 449,
+    "loop": false,
+    "km": 41.622
+   },
+   {
+    "id": 734486492,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 384,
+    "loop": true,
+    "km": 41.846
+   },
+   {
+    "id": 734486493,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 378,
+    "loop": true,
+    "km": 42.006
+   },
+   {
+    "id": 734486494,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 313,
+    "loop": true,
+    "km": 41.814
+   },
+   {
+    "id": 734486495,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 410,
+    "loop": false,
+    "km": 41.63
+   },
+   {
+    "id": 755941388,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 340,
+    "loop": false,
+    "km": 38.302
+   },
+   {
+    "id": 755941391,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 39,
+    "loop": false,
+    "km": 37.926
+   },
+   {
+    "id": 755941395,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 37,
+    "loop": false,
+    "km": 37.95
+   },
+   {
+    "id": 755941396,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 38,
+    "loop": false,
+    "km": 37.926
+   },
+   {
+    "id": 755941398,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 23,
+    "loop": false,
+    "km": 37.926
+   },
+   {
+    "id": 755941399,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 21,
+    "loop": false,
+    "km": 37.95
+   },
+   {
+    "id": 755941419,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 61,
+    "loop": false,
+    "km": 38.126
+   },
+   {
+    "id": 755941420,
+    "type": "secondary_link",
+    "name": "",
+    "side": "R",
+    "len": 375,
+    "loop": false,
+    "km": 37.406
+   },
+   {
+    "id": 860309272,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 42,
+    "loop": false,
+    "km": 14.286
+   },
+   {
+    "id": 860309273,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 46,
+    "loop": false,
+    "km": 14.366
+   },
+   {
+    "id": 860309287,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 50,
+    "loop": false,
+    "km": 14.366
+   },
+   {
+    "id": 860309288,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 46,
+    "loop": false,
+    "km": 14.286
+   },
+   {
+    "id": 860309292,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 460,
+    "loop": false,
+    "km": 14.798
+   },
+   {
+    "id": 860309293,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "L",
+    "len": 474,
+    "loop": false,
+    "km": 14.806
+   },
+   {
+    "id": 860309296,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 29,
+    "loop": false,
+    "km": 15.742
+   },
+   {
+    "id": 860309297,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 108,
+    "loop": false,
+    "km": 15.606
+   },
+   {
+    "id": 860309298,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 35,
+    "loop": false,
+    "km": 15.686
+   },
+   {
+    "id": 860309299,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 66,
+    "loop": false,
+    "km": 15.742
+   },
+   {
+    "id": 860309300,
+    "type": "trunk_link",
+    "name": "Konutkent;Otogar;Kızılay",
+    "side": "R",
+    "len": 106,
+    "loop": false,
+    "km": 15.55
+   },
+   {
+    "id": 860309315,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 256,
+    "loop": false,
+    "km": 17.102
+   },
+   {
+    "id": 860309328,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 311,
+    "loop": false,
+    "km": 17.086
+   },
+   {
+    "id": 860309329,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "L",
+    "len": 202,
+    "loop": false,
+    "km": 16.558
+   },
+   {
+    "id": 864795729,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 1324,
+    "loop": false,
+    "km": 28.902
+   },
+   {
+    "id": 864915607,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 20,
+    "loop": false,
+    "km": 23.198
+   },
+   {
+    "id": 864915620,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 288,
+    "loop": false,
+    "km": 20.838
+   },
+   {
+    "id": 864922183,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 35,
+    "loop": false,
+    "km": 26.302
+   },
+   {
+    "id": 891547445,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "L",
+    "len": 321,
+    "loop": false,
+    "km": 17.198
+   },
+   {
+    "id": 891547446,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 346,
+    "loop": false,
+    "km": 16.43
+   },
+   {
+    "id": 909391268,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 224,
+    "loop": false,
+    "km": 14.062
+   },
+   {
+    "id": 1071657302,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 90,
+    "loop": false,
+    "km": 13.974
+   },
+   {
+    "id": 1073556073,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 29,
+    "loop": false,
+    "km": 15.558
+   },
+   {
+    "id": 1073556074,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 46,
+    "loop": false,
+    "km": 15.558
+   },
+   {
+    "id": 1073556075,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 39,
+    "loop": false,
+    "km": 15.654
+   },
+   {
+    "id": 1153052884,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 69,
+    "loop": false,
+    "km": 16.966
+   },
+   {
+    "id": 1203637855,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 211,
+    "loop": true,
+    "km": 20.974
+   },
+   {
+    "id": 1305226728,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 75,
+    "loop": false,
+    "km": 34.294
+   },
+   {
+    "id": 1305226729,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 63,
+    "loop": false,
+    "km": 34.294
+   },
+   {
+    "id": 1309326589,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 251,
+    "loop": false,
+    "km": 62.31
+   },
+   {
+    "id": 1309326598,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 339,
+    "loop": false,
+    "km": 66.606
+   },
+   {
+    "id": 1309326599,
+    "type": "trunk_link",
+    "name": "Karayolları 45. Şube Şefliği Kargalı Asfalt Tesisi",
+    "side": "L",
+    "len": 227,
+    "loop": false,
+    "km": 66.054
+   },
+   {
+    "id": 1416806142,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "L",
+    "len": 53,
+    "loop": false,
+    "km": 18.422
+   },
+   {
+    "id": 1416813350,
+    "type": "motorway_link",
+    "name": "Eskişehir Kavşağı",
+    "side": "R",
+    "len": 49,
+    "loop": false,
+    "km": 18.414
+   },
+   {
+    "id": 1469448992,
+    "type": "secondary_link",
+    "name": "3207. Cadde",
+    "side": "L",
+    "len": 49,
+    "loop": false,
+    "km": 16.838
+   },
+   {
+    "id": 1494517708,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 55,
+    "loop": false,
+    "km": 16.878
+   },
+   {
+    "id": 1494517709,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 53,
+    "loop": false,
+    "km": 16.766
+   },
+   {
+    "id": 1498514712,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 169,
+    "loop": false,
+    "km": 26.142
+   },
+   {
+    "id": 1498776636,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 41,
+    "loop": false,
+    "km": 26.302
+   }
+  ],
+  "registration": {
+   "shift_median_m": 0.2,
+   "shift_p90_m": 0.5,
+   "ramp_skips": {
+    "far": 17,
+    "median": 1,
+    "short": 12,
+    "end": 0
+   },
+   "n_ways": 532
+  }
+ }
+}

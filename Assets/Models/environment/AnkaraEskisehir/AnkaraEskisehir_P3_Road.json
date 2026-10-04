@@ -1,0 +1,614 @@
+{
+ "part": "AnkaraEskisehir_P3",
+ "title": "Polatlı - Sivrihisar",
+ "index": 3,
+ "units": "1 unit = 1 m; +Y north, +Z up (Blender); glb is +Y up",
+ "driving_side": "right",
+ "start": {
+  "lat": 39.57801535749532,
+  "lon": 32.14884927730114,
+  "elevation_m_abs": 854.0405970218094
+ },
+ "start_heading_deg": 241.0032907891433,
+ "end": {
+  "lat": 39.43672179381526,
+  "lon": 31.527916547285972,
+  "elevation_m_abs": 1019.4151200492895,
+  "heading_deg": 295.57326323528645,
+  "local_m": {
+   "x": -52954.59050947861,
+   "y": -15711.149149886165,
+   "z": 165.3745230274801
+  }
+ },
+ "offset_from_prev_end_m": {
+  "x": 0.0,
+  "y": 0.0,
+  "z": 0.0
+ },
+ "origin_in_prev_local_m": {
+  "x": -44350.4128406282,
+  "y": -34534.624292580644,
+  "z": -38.899606980653516
+ },
+ "length_m": 60511.9280257305,
+ "section_spacing_m": 8.0,
+ "node_count": 7565,
+ "global_km_start": 72.15,
+ "cross_section_m": {
+  "asphalt": [
+   -6,
+   6
+  ],
+  "shoulder_R": [
+   6,
+   8.5
+  ],
+  "guardrail_R": 9.3,
+  "shoulder_L_in": [
+   -8,
+   -6
+  ],
+  "median": [
+   -12,
+   -8
+  ],
+  "median_barrier": -10,
+  "shoulder_Opp_in": [
+   -14,
+   -12
+  ],
+  "asphalt_Opp": [
+   -26,
+   -14
+  ],
+  "shoulder_Opp_out": [
+   -28.5,
+   -26
+  ],
+  "guardrail_L": -29.3
+ },
+ "towns": [
+  {
+   "name": "Polatlı",
+   "km": 0.0,
+   "type": "anchor"
+  },
+  {
+   "name": "Sivrihisar",
+   "km": 60.51,
+   "type": "anchor"
+  }
+ ],
+ "neighbourhoods": [
+  {
+   "name": "Yeni",
+   "km": 0.14,
+   "dist_to_road_m": 82
+  },
+  {
+   "name": "Zafer",
+   "km": 0.51,
+   "dist_to_road_m": 305
+  },
+  {
+   "name": "Esentepe",
+   "km": 0.7,
+   "dist_to_road_m": 683
+  },
+  {
+   "name": "Şentepe",
+   "km": 0.78,
+   "dist_to_road_m": 1211
+  },
+  {
+   "name": "Kurtuluş",
+   "km": 0.79,
+   "dist_to_road_m": 676
+  },
+  {
+   "name": "Gülveren",
+   "km": 1.19,
+   "dist_to_road_m": 396
+  },
+  {
+   "name": "Fatih",
+   "km": 1.74,
+   "dist_to_road_m": 437
+  },
+  {
+   "name": "Şehitlik",
+   "km": 1.96,
+   "dist_to_road_m": 982
+  },
+  {
+   "name": "Kurşunlu Mah.",
+   "km": 60.13,
+   "dist_to_road_m": 1494
+  },
+  {
+   "name": "Yunusemre Mah.",
+   "km": 60.31,
+   "dist_to_road_m": 666
+  }
+ ],
+ "files": [
+  "AnkaraEskisehir_P3_Road.glb",
+  "AnkaraEskisehir_P3_Road.blend"
+ ],
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "details": {
+  "lane_add_R_km": [
+   [
+    72.15,
+    76.694
+   ]
+  ],
+  "lane_add_L_km": [
+   [
+    72.15,
+    76.694
+   ]
+  ],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "structures": [
+   {
+    "type": "bridge",
+    "km_start": 82.102,
+    "km_end": 82.102,
+    "name": "Nasreddin Hoca Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 87.766,
+    "km_end": 87.798,
+    "name": "Nasreddin Hoca Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 89.558,
+    "km_end": 89.59,
+    "name": "Nasreddin Hoca Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 132.47,
+    "km_end": 132.534,
+    "name": "Ankara - Eskişehir Yolu"
+   }
+  ],
+  "overpasses": [
+   {
+    "id": 1309326605,
+    "hw": "unclassified",
+    "name": "",
+    "km": 80.47
+   },
+   {
+    "id": 280274955,
+    "hw": "tertiary",
+    "name": "",
+    "km": 86.142
+   },
+   {
+    "id": 280274953,
+    "hw": "tertiary",
+    "name": "",
+    "km": 86.158
+   },
+   {
+    "id": 280295937,
+    "hw": "unclassified",
+    "name": "",
+    "km": 95.246
+   },
+   {
+    "id": 280274952,
+    "hw": "unclassified",
+    "name": "",
+    "km": 105.558
+   },
+   {
+    "id": 293648797,
+    "hw": "tertiary",
+    "name": "",
+    "km": 114.222
+   },
+   {
+    "id": 276795144,
+    "hw": "secondary",
+    "name": "",
+    "km": 117.862
+   },
+   {
+    "id": 196847434,
+    "hw": "tertiary",
+    "name": "",
+    "km": 130.358
+   }
+  ],
+  "ramps": [
+   {
+    "id": 28117023,
+    "type": "trunk_link",
+    "name": "Emirdağ;Afyonkarahisar;Antalya;İzmir",
+    "side": "L",
+    "len": 417,
+    "loop": false,
+    "km": 132.294
+   },
+   {
+    "id": 28502267,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 495,
+    "loop": false,
+    "km": 130.534
+   },
+   {
+    "id": 52325449,
+    "type": "trunk_link",
+    "name": "Yunus Emre Türbesi; Mihalıççık",
+    "side": "R",
+    "len": 375,
+    "loop": false,
+    "km": 118.022
+   },
+   {
+    "id": 90812309,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 341,
+    "loop": false,
+    "km": 78.022
+   },
+   {
+    "id": 90812316,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 487,
+    "loop": false,
+    "km": 77.918
+   },
+   {
+    "id": 90812406,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 176,
+    "loop": false,
+    "km": 77.518
+   },
+   {
+    "id": 126024209,
+    "type": "trunk_link",
+    "name": "Günyüzü",
+    "side": "R",
+    "len": 411,
+    "loop": false,
+    "km": 122.262
+   },
+   {
+    "id": 196847357,
+    "type": "trunk_link",
+    "name": "Emirdağ;Afyonkarahisar;Antalya;İzmir",
+    "side": "R",
+    "len": 435,
+    "loop": false,
+    "km": 131.79
+   },
+   {
+    "id": 196847379,
+    "type": "trunk_link",
+    "name": "Polatlı;Ankara",
+    "side": "L",
+    "len": 216,
+    "loop": true,
+    "km": 132.566
+   },
+   {
+    "id": 196847384,
+    "type": "trunk_link",
+    "name": "Sivrihisar;Eskişehir",
+    "side": "R",
+    "len": 218,
+    "loop": true,
+    "km": 130.302
+   },
+   {
+    "id": 196847391,
+    "type": "trunk_link",
+    "name": "Sivrihisar",
+    "side": "L",
+    "len": 210,
+    "loop": true,
+    "km": 132.414
+   },
+   {
+    "id": 196847549,
+    "type": "trunk_link",
+    "name": "Sivrihisar",
+    "side": "L",
+    "len": 127,
+    "loop": false,
+    "km": 132.486
+   },
+   {
+    "id": 196847550,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 179,
+    "loop": false,
+    "km": 132.502
+   },
+   {
+    "id": 196847598,
+    "type": "trunk_link",
+    "name": "Sanayi Sitesi",
+    "side": "R",
+    "len": 295,
+    "loop": false,
+    "km": 130.094
+   },
+   {
+    "id": 276795133,
+    "type": "trunk_link",
+    "name": "Günyüzü",
+    "side": "L",
+    "len": 391,
+    "loop": false,
+    "km": 122.614
+   },
+   {
+    "id": 276795135,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 503,
+    "loop": false,
+    "km": 127.31
+   },
+   {
+    "id": 276795136,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 642,
+    "loop": false,
+    "km": 127.798
+   },
+   {
+    "id": 276795137,
+    "type": "trunk_link",
+    "name": "Yunus Emre Türbesi; Mihalıççık",
+    "side": "L",
+    "len": 444,
+    "loop": false,
+    "km": 117.686
+   },
+   {
+    "id": 280274906,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 708,
+    "loop": false,
+    "km": 105.934
+   },
+   {
+    "id": 280274907,
+    "type": "trunk_link",
+    "name": "Yassıhöyük(Gordion);Sakarya Kışlası",
+    "side": "R",
+    "len": 789,
+    "loop": false,
+    "km": 90.63
+   },
+   {
+    "id": 280275011,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 447,
+    "loop": false,
+    "km": 101.886
+   },
+   {
+    "id": 280275027,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 498,
+    "loop": false,
+    "km": 86.374
+   },
+   {
+    "id": 280275031,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 549,
+    "loop": false,
+    "km": 86.414
+   },
+   {
+    "id": 280275038,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 620,
+    "loop": false,
+    "km": 101.838
+   },
+   {
+    "id": 280275047,
+    "type": "trunk_link",
+    "name": "Yassıhöyük(Gordion);Sakarya Kışlası",
+    "side": "L",
+    "len": 942,
+    "loop": false,
+    "km": 91.414
+   },
+   {
+    "id": 280275049,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 617,
+    "loop": false,
+    "km": 105.358
+   },
+   {
+    "id": 280296085,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 673,
+    "loop": false,
+    "km": 95.59
+   },
+   {
+    "id": 280296119,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 706,
+    "loop": false,
+    "km": 95.046
+   },
+   {
+    "id": 293648979,
+    "type": "trunk_link",
+    "name": "Nasrettin Hoca 4",
+    "side": "R",
+    "len": 432,
+    "loop": false,
+    "km": 114.03
+   },
+   {
+    "id": 293648980,
+    "type": "trunk_link",
+    "name": "Nasrettin Hoca 4",
+    "side": "L",
+    "len": 439,
+    "loop": false,
+    "km": 114.046
+   },
+   {
+    "id": 710514414,
+    "type": "trunk_link",
+    "name": "Polatlı;Ankara",
+    "side": "L",
+    "len": 446,
+    "loop": false,
+    "km": 132.206
+   },
+   {
+    "id": 710539106,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 342,
+    "loop": false,
+    "km": 132.502
+   },
+   {
+    "id": 710539107,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 189,
+    "loop": false,
+    "km": 132.486
+   },
+   {
+    "id": 1188454153,
+    "type": "trunk_link",
+    "name": "Eskişehir;Bursa",
+    "side": "R",
+    "len": 98,
+    "loop": false,
+    "km": 132.566
+   },
+   {
+    "id": 1188454154,
+    "type": "trunk_link",
+    "name": "Sivrihisar",
+    "side": "R",
+    "len": 122,
+    "loop": false,
+    "km": 132.406
+   },
+   {
+    "id": 1193292550,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 162,
+    "loop": false,
+    "km": 132.27
+   },
+   {
+    "id": 1193292551,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 161,
+    "loop": false,
+    "km": 132.35
+   },
+   {
+    "id": 1309326596,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 196,
+    "loop": false,
+    "km": 80.662
+   },
+   {
+    "id": 1309326597,
+    "type": "trunk_link",
+    "name": "Sakarya Meydan Muharebesi Tarihî Milli Parkı",
+    "side": "R",
+    "len": 174,
+    "loop": false,
+    "km": 80.294
+   },
+   {
+    "id": 1309326602,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 230,
+    "loop": false,
+    "km": 80.246
+   },
+   {
+    "id": 1309326603,
+    "type": "trunk_link",
+    "name": "Sakarya Meydan Muharebesi Tarihî Milli Parkı",
+    "side": "L",
+    "len": 233,
+    "loop": false,
+    "km": 80.702
+   }
+  ],
+  "registration": {
+   "shift_median_m": 0.2,
+   "shift_p90_m": 0.6,
+   "ramp_skips": {
+    "far": 6,
+    "median": 0,
+    "short": 0,
+    "end": 0
+   },
+   "n_ways": 320
+  }
+ }
+}

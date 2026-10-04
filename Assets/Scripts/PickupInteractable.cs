@@ -9,6 +9,9 @@ using UnityEngine.Events;
 // every client sees the same trajectory instead of each simulating it independently.
 [RequireComponent(typeof(Rigidbody))]
 [RequireComponent(typeof(NetworkTransform))]
+// After PlayerController's LateUpdate (riders placed in their bus), so a bag in someone else's
+// hands is put in front of where their figure now is.
+[DefaultExecutionOrder(1000)]
 public class PickupInteractable : Interactable
 {
     public const ulong UnheldSentinel = ulong.MaxValue;
@@ -58,7 +61,7 @@ public class PickupInteractable : Interactable
         {
             lastImpactTime = Time.time;
             Vector3 at = collision.contactCount > 0 ? collision.GetContact(0).point : transform.position;
-            ImpactClientRpc(at, Mathf.InverseLerp(1.8f, 12f, hit));
+            ImpactClientRpc(WorldOrigin.ToRoute(at), Mathf.InverseLerp(1.8f, 12f, hit));
         }
         float speed = flightVelocity.magnitude;
         if (speed < knockDownSpeed)
@@ -78,8 +81,9 @@ public class PickupInteractable : Interactable
     private float lastImpactTime;
 
     [ClientRpc]
-    private void ImpactClientRpc(Vector3 point, float strength)
+    private void ImpactClientRpc(Vector3 inRoute, float strength)
     {
+        Vector3 point = WorldOrigin.ToWorld(inRoute);
         // Unity null too: a runtime clip held only by a static field is unloaded with the scene
         // (back to the title and into another game), leaving destroyed clips behind.
         if (impactClips == null || impactClips[0] == null)
@@ -102,6 +106,26 @@ public class PickupInteractable : Interactable
         impactSource.PlayOneShot(impactClips[Random.Range(0, impactClips.Length)], Mathf.Lerp(0.25f, 1f, strength) * GameAudio.EffectsVolume);
     }
 
+    // Held by another player: in front of their figure on this peer. The network's world
+    // positions for it come a moment late - a bag in the hands of someone riding a moving bus
+    // trailed metres behind them, and lagged a little behind anyone walking.
+    private static readonly Vector3 HeldInFrontOfOthers = new Vector3(0f, 1.0f, 0.5f);
+
+    private void LateUpdate()
+    {
+        if (!IsSpawned || !IsHeld || holderClientId.Value == NetworkManager.LocalClientId)
+            return;
+        foreach (PlayerNetInfo player in PlayerNetInfo.All)
+        {
+            if (player != null && player.OwnerClientId == holderClientId.Value)
+            {
+                Transform holder = player.transform;
+                transform.SetPositionAndRotation(holder.TransformPoint(HeldInFrontOfOthers), holder.rotation);
+                return;
+            }
+        }
+    }
+
     private void Awake()
     {
         Body = GetComponent<Rigidbody>();
@@ -114,6 +138,7 @@ public class PickupInteractable : Interactable
 
     public override void OnNetworkSpawn()
     {
+        WorldOrigin.Shifted += OnWorldShifted;
         holderClientId.OnValueChanged += HandleHolderChanged;
         isPlaced.OnValueChanged += HandlePlacedChanged;
         ApplyHolderState(holderClientId.Value);
@@ -130,6 +155,7 @@ public class PickupInteractable : Interactable
 
     public override void OnNetworkDespawn()
     {
+        WorldOrigin.Shifted -= OnWorldShifted;
         holderClientId.OnValueChanged -= HandleHolderChanged;
         isPlaced.OnValueChanged -= HandlePlacedChanged;
         if (NetworkManager != null)
@@ -202,6 +228,23 @@ public class PickupInteractable : Interactable
             return;
         NetworkObject.ChangeOwnership(clientId);
         holderClientId.Value = clientId;
+    }
+
+    // The world's origin moved (WorldOrigin): lying out in the world, it moves with it - here
+    // where it's simulated (its owner); held, set down somewhere or parked out of the way
+    // under the world, it's left alone.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        if (!IsSpawned || !IsOwner || IsHeld || transform.parent != null || transform.position.y < -20f)
+            return;
+        Vector3 position = transform.position + delta;
+        if (Body != null)
+            Body.position = position;
+        NetworkTransform networkTransform = GetComponent<NetworkTransform>();
+        if (networkTransform != null)
+            networkTransform.Teleport(position, transform.rotation, transform.localScale);
+        else
+            transform.position = position;
     }
 
     // Only while the server has authority over it (not held by a client).

@@ -32,6 +32,7 @@ public class SkillTreeMenu : MonoBehaviour
 
     private void Awake()
     {
+        instance = this;
         panelRoot.SetActive(false);
 
         LoadState();
@@ -47,7 +48,24 @@ public class SkillTreeMenu : MonoBehaviour
             closeButton.onClick.AddListener(CloseMenu);
     }
 
-    private void OnDestroy() => CareerProgress.Changed -= HandleCareerChanged;
+    private void OnDestroy()
+    {
+        CareerProgress.Changed -= HandleCareerChanged;
+        if (instance == this)
+            instance = null;
+    }
+
+    private static SkillTreeMenu instance;
+    public static bool Visible => instance != null && instance.panelRoot != null && instance.panelRoot.activeSelf;
+
+    // ESC (SettingsMenu) closes it first.
+    public static bool CloseIfOpen()
+    {
+        if (!Visible)
+            return false;
+        instance.CloseMenu();
+        return true;
+    }
 
     // A level gained on a finished trip is a new point to spend.
     private void HandleCareerChanged()
@@ -59,7 +77,12 @@ public class SkillTreeMenu : MonoBehaviour
 
     private void Update()
     {
-        if (Keyboard.current != null && Keyboard.current.tKey.wasPressedThisFrame)
+        if (Keyboard.current == null || !Keyboard.current.tKey.wasPressedThisFrame || UiFocus.Typing)
+            return;
+        // In the game only, and not over another menu (T closes it again).
+        Unity.Netcode.NetworkManager network = Unity.Netcode.NetworkManager.Singleton;
+        bool inGame = network != null && network.IsListening && !MainMenu.Visible;
+        if (Visible || (inGame && !UiFocus.MenuOpen))
             ToggleMenu();
     }
 

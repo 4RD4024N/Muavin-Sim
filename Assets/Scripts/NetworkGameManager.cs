@@ -101,6 +101,11 @@ public class NetworkGameManager : MonoBehaviour
             Transform spawn = spawnPoints[connectedCount % spawnPoints.Length];
             response.Position = spawn.position;
             response.Rotation = spawn.rotation;
+            // Joining with the bus out on the road (or the world's origin moved along a long
+            // route - WorldOrigin): beside its front door instead of back at the start.
+            BusInterior bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+            if (bus != null && Vector3.Distance(bus.FrontDoorWorld, spawn.position) > 100f)
+                response.Position = bus.FrontDoorWorld + bus.DoorSideWorld * (1.5f + (connectedCount % 4) * 0.8f) + Vector3.up * 0.6f;
         }
 
         response.Pending = false;

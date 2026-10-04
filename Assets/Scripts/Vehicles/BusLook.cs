@@ -12,6 +12,8 @@ public static class BusLook
         if (bus == null)
             return;
         bool ownBody = spec.model == bus.BodyModel;
+        // The company's own paint (the livery editor) over the catalog's or the model's.
+        Color? custom = bus.TryGetComponent(out BusLivery livery) ? livery.CustomPaint : null;
         var block = new MaterialPropertyBlock();
         foreach (Renderer renderer in bus.GetComponentsInChildren<Renderer>(true))
         {
@@ -21,7 +23,9 @@ public static class BusLook
                 if (materials[m] == null || !materials[m].name.StartsWith("Bus_Paint"))
                     continue;
                 renderer.GetPropertyBlock(block, m);
-                if (ownBody)
+                if (custom.HasValue)
+                    block.SetColor(BaseColor, custom.Value);
+                else if (ownBody)
                     block.Clear();
                 else
                     block.SetColor(BaseColor, spec.paint);

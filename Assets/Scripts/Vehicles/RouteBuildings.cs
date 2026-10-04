@@ -9,7 +9,8 @@ using UnityEngine;
 // plaster (facadeMaterial, MuavinSim/Ground triplanar), tinted the model's or the box's color.
 // Windows and shop fronts are in windowMaterial (MuavinSim/Window: some lit after dark), on a
 // copy of the window parts' meshes that tells the windows apart (windowMeshes, standing in for
-// windowSources - from the scene builder).
+// windowSources - from the scene builder). One of these per route model (a long route has one
+// per section); placements are in this object's own space, so they go wherever the route is.
 public class RouteBuildings : MonoBehaviour
 {
     [System.Serializable]
@@ -35,6 +36,17 @@ public class RouteBuildings : MonoBehaviour
         new System.Collections.Generic.Dictionary<Material, Material>();
 
     public static RouteBuildings Instance { get; private set; }
+    private static readonly System.Collections.Generic.List<RouteBuildings> all = new System.Collections.Generic.List<RouteBuildings>();
+
+    // Every route's buildings (the inactive routes' too - harmless).
+    public static void ClearAreas(Bounds? area)
+    {
+        foreach (RouteBuildings buildings in all)
+        {
+            if (buildings != null)
+                buildings.ClearArea(area);
+        }
+    }
 
     // What's built, and where each one stands (for clearing a stop's area).
     private readonly System.Collections.Generic.List<(GameObject building, Bounds bounds)> built =
@@ -46,8 +58,22 @@ public class RouteBuildings : MonoBehaviour
 
     private void OnDestroy()
     {
+        all.Remove(this);
+        WorldOrigin.Shifted -= OnWorldShifted;
         if (Instance == this)
             Instance = null;
+    }
+
+    // The world's origin moved (WorldOrigin): the route carried the buildings along; their
+    // remembered extents follow.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        for (int i = 0; i < built.Count; i++)
+        {
+            (GameObject building, Bounds bounds) = built[i];
+            bounds.center += delta;
+            built[i] = (building, bounds);
+        }
     }
 
     // Hides the buildings reaching into 'area' (a stop's footprint, world space) and shows the
@@ -67,12 +93,15 @@ public class RouteBuildings : MonoBehaviour
     private void Awake()
     {
         Instance = this;
+        all.Add(this);
+        WorldOrigin.Shifted += OnWorldShifted;
         var block = new MaterialPropertyBlock();
         foreach (Placement placement in placements)
         {
             if (placement.model < 0 || placement.model >= models.Length || models[placement.model] == null)
                 continue;
-            GameObject building = Instantiate(models[placement.model], placement.position, Quaternion.Euler(0f, placement.yaw, 0f), transform);
+            GameObject building = Instantiate(models[placement.model], transform.TransformPoint(placement.position),
+                transform.rotation * Quaternion.Euler(0f, placement.yaw, 0f), transform);
             building.transform.localScale = placement.scale;
 
             bool windows = false;
@@ -101,7 +130,7 @@ public class RouteBuildings : MonoBehaviour
             lod.SetLODs(new[] { new LOD(cullScreenHeight, renderers) });
             lod.RecalculateBounds();
 
-            Bounds bounds = new Bounds(placement.position, Vector3.zero);
+            Bounds bounds = new Bounds(building.transform.position, Vector3.zero);
             foreach (Renderer renderer in renderers)
                 bounds.Encapsulate(renderer.bounds);
             built.Add((building, bounds));

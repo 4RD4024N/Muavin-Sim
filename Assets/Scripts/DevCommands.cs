@@ -21,6 +21,14 @@ public class DevCommands : NetworkBehaviour
         EmptyFuel,
         PowerDown,
         PowerUp,
+        AccidentAhead,
+        BreakdownAhead,
+        RoadsideStopAhead,
+        LosePassenger,
+        SkipAhead,
+        OtherRoute,
+        PassengerTrouble,
+        TollAhead,
     }
 
     public static DevCommands Instance { get; private set; }
@@ -79,6 +87,28 @@ public class DevCommands : NetworkBehaviour
                 }
                 bus.ServerDevScalePower((Command)command == Command.PowerUp ? 1.25f : 0.8f);
                 done = $"Otobüs gücü: %{bus.PowerScale * 100f:0}";
+                break;
+            case Command.AccidentAhead:
+            case Command.BreakdownAhead:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevIncident((Command)command == Command.AccidentAhead) : "yapılamadı (bulunamadı)";
+                break;
+            case Command.PassengerTrouble:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevTrouble() : "yapılamadı (bulunamadı)";
+                break;
+            case Command.TollAhead:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevToll() : "yapılamadı (bulunamadı)";
+                break;
+            case Command.RoadsideStopAhead:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevRoadsideStop() : "yapılamadı (bulunamadı)";
+                break;
+            case Command.LosePassenger:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevLosePassenger() : "yapılamadı (bulunamadı)";
+                break;
+            case Command.SkipAhead:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevSkipAhead(10000f) : "yapılamadı (bulunamadı)";
+                break;
+            case Command.OtherRoute:
+                done = TripManager.Instance != null ? TripManager.Instance.ServerDevOtherRoute() : "yapılamadı (bulunamadı)";
                 break;
             default:
                 return;

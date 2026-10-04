@@ -37,8 +37,9 @@ public static class BusCatalog
         public int seats;          // passenger seats (the model's)
         public float horsepower;
         public float topKmh;
-        public float tankLiters;
-        public float fuelUse;      // consumption, 1 = Bus_Big's
+        public float tankLiters;   // the battery in kWh on an electric one
+        public float fuelUse;      // consumption, 1 = Bus_Big's (an electric one's: 1 = the standard battery bus's)
+        public bool electric;      // battery-electric: charged at a stop's charger, not the diesel pump (BusFuel)
         public float comfort;      // 1 = Bus_Big's: harsh rides, waits and thirst wear patience down this many times slower
         public float moodPerMinute; // satisfaction gained every minute of a calm ride
         public float reliability;  // 1 = Bus_Big's: faults come this many times less often
@@ -52,7 +53,17 @@ public static class BusCatalog
 
         // Pull relative to Bus_Big's drivetrain (tuned for 430 hp).
         public float PowerFactor => horsepower / 430f;
+        public string EnergyUnit => electric ? "kWh" : "L";
+        // Rough, for the dealer: km on a full tank or battery at a steady 90, and TL per 100 km.
+        public float RangeKm => tankLiters / ((electric ? ElectricPer100 : DieselPer100) * Mathf.Max(0.1f, fuelUse)) * 100f;
+        public float CostPer100 => (electric ? ElectricPer100 * ChargePrice : DieselPer100 * DieselPrice) * Mathf.Max(0.1f, fuelUse);
     }
+
+    // What BusFuel comes to at a steady 90 with fuelUse 1, and the pump/charger prices (BusFuel).
+    public const float DieselPer100 = 28f;
+    public const float ElectricPer100 = 116f;
+    public const float DieselPrice = 12f;
+    public const float ChargePrice = 1.5f;
 
     public static readonly Spec[] All =
     {
@@ -105,7 +116,39 @@ public static class BusCatalog
             reliability = 3f, fareFactor = 1.6f, tipFactor = 2.5f, bays = 5, price = 450000, unlockLevel = 14,
             paint = new Color(0.95f, 0.95f, 0.97f),
             voice = new Voice { pitch = 0.8f, clatter = 0.35f, growl = 1.6f, exhaust = 1.3f, turbo = 0.75f, loudness = 1f, brightness = 0.78f, horn = 0.72f } },
+        // Battery-electric: half the running cost of diesel, but ~270 km on a charge and a slow
+        // charger (BusFuel) - top up while boarding, and on the long lines at the rest stop.
+        new Spec { id = "electric", name = "Elektrikli Şehirlerarası", model = "Bus_Electric",
+            blurb = "12,9 metre, tamamen elektrikli, sessiz bir otobüs. Egzoz yok, titreşim yok; frende enerjisini geri kazanır.",
+            perk = "Şarj yakıtın yarı fiyatına; ama ~270 km menzil ve şarj uzun sürer.",
+            seats = 28, horsepower = 400f, topKmh = 100f, tankLiters = 320f, fuelUse = 1f, electric = true, comfort = 1.2f, moodPerMinute = 1f,
+            reliability = 1.6f, fareFactor = 1.05f, tipFactor = 1.1f, bays = 3, price = 110000, unlockLevel = 7,
+            paint = new Color(0.92f, 0.95f, 0.93f),
+            // An electric motor: no knock, rumble or exhaust boom - a faint, high whine.
+            voice = new Voice { pitch = 1.7f, clatter = 0f, growl = 0.05f, exhaust = 0f, turbo = 0.9f, loudness = 0.3f, brightness = 1.4f, horn = 1.05f } },
+        // The 80s classic: ribbed sides, a ladder on the back, a wooden dash. Cheap and tired, but
+        // passengers love the nostalgia - their mood rises a little, and they tip.
+        new Spec { id = "retro80", name = "Retro 80'ler", model = "Bus_Retro80",
+            blurb = "80'lerin efsane şehirlerarası otobüsü: nervürlü yanlar, arka merdiven, ahşap gösterge paneli.",
+            perk = "Nostalji: yolcu keyiflenir ve bahşişi bol; ama eski motor çok yakar, sık bozulur.",
+            seats = 28, horsepower = 270f, topKmh = 95f, tankLiters = 300f, fuelUse = 1.3f, comfort = 0.85f, moodPerMinute = 0.8f,
+            reliability = 0.45f, fareFactor = 1f, tipFactor = 1.25f, bays = 3, price = 32000, unlockLevel = 3,
+            paint = new Color(0.85f, 0.82f, 0.74f),
+            voice = new Voice { pitch = 0.92f, clatter = 2.1f, growl = 1.35f, exhaust = 1.45f, turbo = 0.2f, loudness = 1.25f, brightness = 1.1f, horn = 1.1f } },
     };
+
+    // The dealer's list, cheapest first (All's order is the saved id, so new buses go at its end).
+    public static int[] DisplayOrder
+    {
+        get
+        {
+            int[] order = new int[All.Length];
+            for (int i = 0; i < order.Length; i++)
+                order[i] = i;
+            System.Array.Sort(order, (a, b) => All[a].price != All[b].price ? All[a].price.CompareTo(All[b].price) : a.CompareTo(b));
+            return order;
+        }
+    }
 
     public static Spec Get(int index) => All[Mathf.Clamp(index, 0, All.Length - 1)];
 

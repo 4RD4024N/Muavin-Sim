@@ -225,10 +225,11 @@ public class VehicleWheel : MonoBehaviour
         body.AddForceAtPosition(contactRight * pendingLateral, lateralPoint, ForceMode.Force);
     }
 
-    public void SetRemoteState(float forwardSpeed)
+    // On a peer that doesn't drive the bus: rolling and steered as the driver's machine says.
+    public void SetRemoteState(float forwardSpeed, float steerAngle)
     {
         springLength = suspensionTravel;
-        currentSteer = 0f;
+        currentSteer = isSteerable ? steerAngle : 0f;
         rollingSpeed = forwardSpeed;
     }
 
@@ -255,8 +256,14 @@ public class VehicleWheel : MonoBehaviour
             restCaptured = true;
             meshRestPosition = visualMesh.localPosition;
             meshRestRotation = visualMesh.localRotation;
-            // The axle in the wheel's root (the bus's axes) - the pivot's own, before steering.
-            spinAxisLocal = transform.InverseTransformDirection(Vector3.Cross(hullUp, hullForward)).normalized;
+            // The axle in the wheel's root (the bus's axes) - the pivot's own, before steering -
+            // from the bus as drawn, not its physics body: on a machine where the bus came over
+            // the network, the body's rotation could still be stale at this first look, and the
+            // wheel then spun about a slightly skewed axis - it wobbled on the driver's screen.
+            Vehicle bus = GetComponentInParent<Vehicle>();
+            spinAxisLocal = bus != null
+                ? transform.InverseTransformDirection(bus.transform.forward).normalized // the bus's lateral axis (front is -X)
+                : transform.InverseTransformDirection(Vector3.Cross(hullUp, hullForward)).normalized;
         }
         spinAngle = Mathf.Repeat(spinAngle + rollingSpeed / Mathf.Max(0.01f, radius) * Mathf.Rad2Deg * dt, 360f);
         Quaternion spin = Quaternion.AngleAxis(spinAngle, spinAxisLocal);

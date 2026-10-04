@@ -27,6 +27,18 @@ public class PoliceOfficer : MonoBehaviour
     private float nextLineAt;
     private float goneAt;
 
+    private void OnEnable() => WorldOrigin.Shifted += OnWorldShifted;
+    private void OnDisable() => WorldOrigin.Shifted -= OnWorldShifted;
+
+    // The world's origin moved (WorldOrigin): the post by the car too, and the officer once
+    // he's on his own (by the car he moves with it).
+    private void OnWorldShifted(Vector3 delta)
+    {
+        post += delta;
+        if (transform.parent == null)
+            transform.position += delta;
+    }
+
     public void Place(Vector3 position, Quaternion facing)
     {
         post = position;

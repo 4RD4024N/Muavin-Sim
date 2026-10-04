@@ -67,6 +67,34 @@ public class MainMenu : MonoBehaviour
 
     // --- Back to the title from a game (ESC menu) ---
 
+    // A join that SteamHub started (an invite, a code): the loading screen, from wherever we are.
+    public static void ShowJoining()
+    {
+        if (instance == null)
+            return;
+        instance.joining = true;
+        instance.BeginLoading();
+    }
+
+    // A Steam join that failed before connecting: why, in the lobby (or on the title).
+    public static void ReportJoinProblem(string reason)
+    {
+        if (instance == null)
+            return;
+        MultiplayerMenu lobby = FindAnyObjectByType<MultiplayerMenu>(FindObjectsInactive.Include);
+        if (instance.state == State.Lobby && lobby != null)
+        {
+            lobby.ReportJoinFailure(reason);
+            instance.SetState(State.Lobby);
+            return;
+        }
+        droppedReason = reason;
+        if (instance.state == State.Title)
+            instance.SetState(State.Title);
+        else
+            TripHud.Toast(reason, WorldIcons.Kind.Warning);
+    }
+
     public static void ReturnToMainMenu()
     {
         if (instance != null)
@@ -79,6 +107,7 @@ public class MainMenu : MonoBehaviour
     {
         SetState(State.Loading);
         loadingStatus.text = "Ana menüye dönülüyor...";
+        SteamHub.LeaveLobby();
         NetworkManager manager = NetworkManager.Singleton;
         if (manager != null)
         {
@@ -242,6 +271,7 @@ public class MainMenu : MonoBehaviour
     // back to the title.
     private void LoadingFailed(string reason)
     {
+        SteamHub.LeaveLobby();
         bool wasJoining = joining;
         joining = false;
         if (string.IsNullOrEmpty(reason))

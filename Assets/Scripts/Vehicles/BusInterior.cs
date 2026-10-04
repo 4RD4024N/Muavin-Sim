@@ -69,6 +69,7 @@ public class BusInterior : MonoBehaviour
 
     public int SeatCount => seats != null ? seats.Length : 0;
     public float AisleZ => aisleZ; // the aisle's middle, across the bus (local z)
+    public float FloorY => rideCenter != null ? transform.InverseTransformPoint(rideCenter.position).y : 0f; // the deck (local y)
     public float Speed { get; private set; }
     // Horizontal acceleration passengers feel (braking, cornering, crashes), smoothed - and its
     // parts: along the bus (+ speeding up) and across it (+ pushed to the right, i.e. turning left).
@@ -90,8 +91,20 @@ public class BusInterior : MonoBehaviour
         CreateSeatLabels();
     }
 
-    private void OnEnable() => All.Add(this);
-    private void OnDisable() => All.Remove(this);
+    private void OnEnable()
+    {
+        All.Add(this);
+        WorldOrigin.Shifted += OnWorldShifted;
+    }
+
+    private void OnDisable()
+    {
+        All.Remove(this);
+        WorldOrigin.Shifted -= OnWorldShifted;
+    }
+
+    // The world's origin moved (WorldOrigin) - the bus with it: not a step it drove.
+    private void OnWorldShifted(Vector3 delta) => lastRidePosition += delta;
 
     public void ApplyDoors(bool open)
     {
@@ -153,6 +166,8 @@ public class BusInterior : MonoBehaviour
             bool any = false;
             foreach (Renderer part in panel.GetComponentsInChildren<Renderer>())
             {
+                if (part.GetComponent<TextMesh>() != null)
+                    continue; // the company name riding on the leaf (BusLivery) isn't the door
                 Bounds own = part.localBounds;
                 for (int c = 0; c < 8; c++)
                 {
@@ -289,6 +304,8 @@ public class BusInterior : MonoBehaviour
     {
         float outAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(doorAmount / 0.3f));
         float slideAmount = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((doorAmount - 0.3f) / 0.7f));
+        if (doorClosedLocal == null || doorClosedLocal.Length != doorPanels.Length)
+            return; // not prepared for these leaves (PrepareDoors runs before the first pose)
         for (int i = 0; i < doorPanels.Length; i++)
         {
             if (doorPanels[i] == null)
@@ -400,6 +417,8 @@ public class BusInterior : MonoBehaviour
 
     public Vector3 DoorOutsideWorld => transform.TransformPoint(doorOutside);
     public Vector3 FrontDoorWorld => transform.TransformPoint(frontDoorOutside);
+    // The passenger doors' leaves (each slides on its own when the doors open).
+    public System.Collections.Generic.IReadOnlyList<GameObject> DoorPanels => doorPanels ?? new GameObject[0];
 
     // Walk from the door to a seat, in local space (the bus may move while they walk):
     // up the stairs, along the aisle, then sideways into the seat.

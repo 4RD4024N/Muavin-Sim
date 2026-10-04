@@ -16,11 +16,12 @@ public class GarageMenu : MonoBehaviour
     private Text listText;
     private readonly Button[] rows = new Button[BusCatalog.All.Length];
     private readonly Text[] rowLabels = new Text[BusCatalog.All.Length];
+    private readonly int[] displayOrder = BusCatalog.DisplayOrder;
     private Text title, blurb, perk, priceText, footer, notice;
     private readonly Image[] bars = new Image[StatCount];
     private readonly Text[] statNames = new Text[StatCount];
     private readonly Text[] statValues = new Text[StatCount];
-    private Button buyButton, useButton, sellButton;
+    private Button buyButton, useButton, sellButton, modButton;
     private Text buyLabel, useLabel, sellLabel;
     private int selected;
     private float noticeUntil;
@@ -28,9 +29,11 @@ public class GarageMenu : MonoBehaviour
     private const int StatCount = 11;
     private static readonly string[] StatNames =
     {
-        "Motor gücü", "Azami hız", "Koltuk", "Konfor", "Yolcu keyfi", "Dayanıklılık", "Yakıt deposu", "Yakıt verimi",
+        "Motor gücü", "Azami hız", "Koltuk", "Konfor", "Yolcu keyfi", "Dayanıklılık", "Depo / batarya", "Yakıt verimi",
         "Bilet ücreti", "Bahşiş", "Bagaj bölmesi",
     };
+
+    private const float DieselCost = BusCatalog.DieselPer100 * BusCatalog.DieselPrice;
 
     // The stat's value as shown, and as a number where more is better (for the bar).
     private static (string shown, float value) Stat(BusCatalog.Spec s, int i) => i switch
@@ -41,8 +44,10 @@ public class GarageMenu : MonoBehaviour
         3 => ($"%{s.comfort * 100f:0}", s.comfort),
         4 => (s.moodPerMinute > 0f ? $"+{s.moodPerMinute:0.#} / dk" : "-", s.moodPerMinute),
         5 => ($"%{s.reliability * 100f:0}", s.reliability),
-        6 => ($"{s.tankLiters:0} L", s.tankLiters),
-        7 => ($"%{100f / Mathf.Max(0.1f, s.fuelUse):0}", 1f / Mathf.Max(0.1f, s.fuelUse)),
+        // The tank in its own unit, the bar by its range (litres and kWh don't compare).
+        6 => ($"{s.tankLiters:0} {s.EnergyUnit}", s.RangeKm),
+        // Running cost against a standard diesel's (an electric one's charging is cheaper).
+        7 => ($"%{DieselCost / s.CostPer100 * 100f:0}", DieselCost / s.CostPer100),
         8 => ($"%{s.fareFactor * 100f:0}", s.fareFactor),
         9 => ($"%{s.tipFactor * 100f:0}", s.tipFactor),
         _ => ($"{s.bays}", s.bays),
@@ -118,16 +123,19 @@ public class GarageMenu : MonoBehaviour
         Label(card.transform, "OTOBÜS GALERİSİ", 36, FontStyle.Bold, new Vector2(0f, 350f), new Vector2(1280f, 50f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
         footer = Label(card.transform, "", 22, FontStyle.Normal, new Vector2(0f, 352f), new Vector2(1280f, 40f), TextAnchor.MiddleRight, UiTheme.TextMuted);
 
-        // Left: the catalog, worst to best.
-        for (int i = 0; i < BusCatalog.All.Length; i++)
+        // Left: the catalog, cheapest to dearest - the rows closer together the more buses there
+        // are, down to the card's bottom.
+        float step = Mathf.Min(78f, 620f / Mathf.Max(1, displayOrder.Length - 1));
+        for (int rank = 0; rank < displayOrder.Length; rank++)
         {
+            int i = displayOrder[rank];
             int index = i;
-            GameObject row = Box(card.transform, $"Row{i}", new Vector2(-440f, 270f - i * 78f), new Vector2(440f, 68f), UiTheme.SurfaceRaised, UiTheme.ButtonSprite);
+            GameObject row = Box(card.transform, $"Row{i}", new Vector2(-440f, 270f - rank * step), new Vector2(440f, step - 10f), UiTheme.SurfaceRaised, UiTheme.ButtonSprite);
             Button button = row.AddComponent<Button>();
             button.targetGraphic = row.GetComponent<Image>();
             button.onClick.AddListener(() => { selected = index; Refresh(); });
             rows[i] = button;
-            rowLabels[i] = Label(row.transform, "", 21, FontStyle.Normal, new Vector2(10f, 0f), new Vector2(400f, 64f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
+            rowLabels[i] = Label(row.transform, "", step < 70f ? 19 : 21, FontStyle.Normal, new Vector2(10f, 0f), new Vector2(400f, step - 14f), TextAnchor.MiddleLeft, UiTheme.TextPrimary);
         }
 
         // Right: the one picked.
@@ -156,6 +164,13 @@ public class GarageMenu : MonoBehaviour
         useButton = Action(card.transform, new Vector2(250f, -280f), "Seferde kullan", OnUse, out useLabel);
         sellButton = Action(card.transform, new Vector2(520f, -280f), "Sat", OnSell, out sellLabel);
         Action(card.transform, new Vector2(520f, -345f), "Kapat", Close, out _).GetComponent<Image>().color = UiTheme.SurfaceRaised;
+        Action(card.transform, new Vector2(250f, -345f), "Boya / Logo", () => { Close(); LiveryEditor.Open(); }, out _);
+        modButton = Action(card.transform, new Vector2(-20f, -345f), "Modifiye", () =>
+        {
+            int bus = selected;
+            Close();
+            ModMenu.Open(bus);
+        }, out _);
 
         root.SetActive(false);
         Fleet.Changed += () => { if (Visible) Refresh(); };
@@ -184,14 +199,15 @@ public class GarageMenu : MonoBehaviour
         Vehicle bus = FindAnyObjectByType<Vehicle>();
         int inService = bus != null && bus.IsSpawned ? bus.BusModel : Fleet.Active;
         footer.text = $"Kasa: <b>{CareerProgress.Money:N0} TL</b>   ·   Seviye {CareerProgress.Level}";
-        for (int i = 0; i < BusCatalog.All.Length; i++)
+        for (int rank = 0; rank < displayOrder.Length; rank++)
         {
+            int i = displayOrder[rank];
             BusCatalog.Spec s = BusCatalog.All[i];
             string tag = i == inService ? "<color=#5AC773>SEFERDE</color>"
                 : Fleet.Owns(i) ? "<color=#7FB2F0>FİLODA</color>"
                 : CareerProgress.Level < s.unlockLevel ? $"<color=#8F96A3>Seviye {s.unlockLevel}</color>"
                 : $"<color=#FFC94A>{s.price:N0} TL</color>";
-            rowLabels[i].text = $"<b>{i + 1}. {s.name}</b>   {tag}";
+            rowLabels[i].text = $"<b>{rank + 1}. {s.name}</b>   {tag}";
             rows[i].GetComponent<Image>().color = i == selected ? UiTheme.Accent * new Color(1f, 1f, 1f, 1f) : UiTheme.SurfaceRaised;
         }
 
@@ -225,6 +241,7 @@ public class GarageMenu : MonoBehaviour
         useButton.interactable = host && selected != inService;
         useLabel.text = selected == inService ? "Seferde" : "Seferde kullan";
         sellButton.gameObject.SetActive(owned);
+        modButton.gameObject.SetActive(owned); // its own buses only
         sellButton.interactable = host && Fleet.CanSell(selected, out _);
         sellLabel.text = "Sat";
         if (!host)

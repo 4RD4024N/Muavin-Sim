@@ -14,9 +14,13 @@ using UnityEngine;
 // Traffic keeps right: the bus's lane is the right half, and stops and radars (TripManager)
 // stand just past the right edge. Q (Vehicle.RoadEnabled) hides the whole road.
 //
-// Generating is on hold (generateRoad off): the road is the fixed Ankara - Kırıkkale route
-// (fixedRoute, set by the scene builder from the model), nothing is laid out or built, and the
-// same queries answer from the route's carriageway center line - the model itself is the road.
+// Generating is on hold (generateRoad off): the road is a fixed route - the active one of the
+// scene's RouteSet (Ankara - Kırıkkale, Ankara - Eskişehir; fixedRoute only in an older scene) -
+// nothing is laid out or built, and the same queries answer from the route's carriageway center
+// line - the model itself is the road. The center line is kept in route space; the queries take
+// and give world positions (WorldOrigin). On a long route the peer driving the bus moves the
+// world's origin along from section to section (KeepFrame), and says which in netFrame so the
+// others follow in step.
 [RequireComponent(typeof(Vehicle))]
 public class RoadGenerator : NetworkBehaviour
 {
@@ -86,9 +90,21 @@ public class RoadGenerator : NetworkBehaviour
 
     private NetworkList<RoadNode> nodes;
 
-    // The fixed route as nodes (every peer builds the same from the serialized points).
+    // The fixed route as nodes in route space (every peer builds the same from the route's
+    // points), rebuilt when another route becomes the road (RouteSet.Version).
     private RoadNode[] route;
+    private RoutePath routePath;
+    private int routeVersion = int.MinValue;
     private int routeHint; // nearest node last time, where the next search starts
+
+    // Which route and section the world's origin is at on the peer driving the bus (route << 8 |
+    // section): the other peers move theirs to match. Written by the bus's owner.
+    private readonly NetworkVariable<ushort> netFrame = new NetworkVariable<ushort>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // This far into the next section (or back into the last) before the origin moves - and only
+    // with the bus rolling (everyone's aboard then).
+    private const float SectionHysteresis = 300f;
+    private const float ShiftMinSpeed = 3f;
 
     // Server: how the road bends next.
     private float curve;
@@ -102,23 +118,53 @@ public class RoadGenerator : NetworkBehaviour
     private Vehicle vehicle;
     private bool shown = true;
 
-    public float RoadWidth => roadWidth;
-    public GameObject RouteRoot => fixedRouteRoot; // the fixed route's model
-    public bool IsFixedRoute => route != null && route.Length >= 2;
-    public float RouteLength => IsFixedRoute ? route[route.Length - 1].distance : 0f;
-    public float StartDistance => fixedRouteStart; // where the terminal is
+    public float RoadWidth => FixedPath != null ? FixedPath.width : roadWidth;
+    // The fixed route's model (hidden with Q).
+    public GameObject RouteRoot => RouteSet.ActiveRoot != null ? RouteSet.ActiveRoot : fixedRouteRoot;
+    public bool IsFixedRoute => Route != null && Route.Length >= 2;
+    public float RouteLength => IsFixedRoute ? Route[Route.Length - 1].distance : 0f;
+    public float StartDistance => FixedPath != null ? FixedPath.startDistance : fixedRouteStart; // where the terminal is
+    public float TownUntil => FixedPath != null ? FixedPath.townUntil : 16000f; // city streets from the start
     public bool HasRoad => NodeCount >= 2 && shown;
+    public RoutePath FixedPath
+    {
+        get
+        {
+            RefreshRoute();
+            return routePath;
+        }
+    }
 
-    private int NodeCount => IsFixedRoute ? route.Length : nodes != null ? nodes.Count : 0;
-    private RoadNode Node(int i) => IsFixedRoute ? route[i] : nodes[i];
+    private int NodeCount => IsFixedRoute ? Route.Length : nodes != null ? nodes.Count : 0;
+    private RoadNode Node(int i) => IsFixedRoute ? Route[i] : nodes[i];
+
+    private RoadNode[] Route
+    {
+        get
+        {
+            RefreshRoute();
+            return route;
+        }
+    }
+
+    // The active route's nodes, built again when it changed (or the scene did).
+    private void RefreshRoute()
+    {
+        if (routeVersion == RouteSet.Version)
+            return;
+        routeVersion = RouteSet.Version;
+        routePath = RouteSet.ActivePath;
+        route = BuildRoute(routePath != null ? routePath.points : fixedRoute);
+        routeHint = 0;
+    }
 
     private void Awake()
     {
         nodes = new NetworkList<RoadNode>();
         vehicle = GetComponent<Vehicle>();
         Instance = this;
-        route = BuildRoute(fixedRoute);
-        // A bus spawned from a prefab can't point at the scene's route model: found by name.
+        // A bus spawned from a prefab can't point at the scene's route model: found by name
+        // (an older scene without a RouteSet).
         if (fixedRouteRoot == null && fixedRoute != null && fixedRoute.Length > 1)
             fixedRouteRoot = GameObject.Find("Route_AnkaraKirikkale");
 
@@ -217,20 +263,141 @@ public class RoadGenerator : NetworkBehaviour
         nodes.OnListChanged += HandleNodesChanged;
         if (!IsFixedRoute && generateRoad)
             RebuildAll();
+        netFrame.OnValueChanged += OnFrameChanged;
+        RouteSet.Changed += OnRouteChanged;
+        if (IsOwner)
+            WriteFrame();
+        else
+            FollowFrame();
     }
 
     public override void OnNetworkDespawn()
     {
         nodes.OnListChanged -= HandleNodesChanged;
+        netFrame.OnValueChanged -= OnFrameChanged;
+        RouteSet.Changed -= OnRouteChanged;
         ClearBuilt();
+    }
+
+    public override void OnGainedOwnership()
+    {
+        base.OnGainedOwnership();
+        WriteFrame();
     }
 
     public override void OnDestroy()
     {
         if (Instance == this)
             Instance = null;
+        RouteSet.Changed -= OnRouteChanged;
         ClearBuilt();
         base.OnDestroy();
+    }
+
+    // --- The world's origin along a long route ---
+
+    private static ushort Frame(int route, int section) => (ushort)((route << 8) | (section & 0xFF));
+
+    // The owner: tells the others which frame it's in.
+    private void WriteFrame()
+    {
+        if (!IsSpawned || !IsOwner)
+            return;
+        ushort frame = Frame(RouteSet.ActiveIndex, WorldOrigin.Section);
+        if (netFrame.Value != frame)
+            netFrame.Value = frame;
+    }
+
+    private void OnFrameChanged(ushort previous, ushort current)
+    {
+        if (!IsOwner)
+            FollowFrame();
+    }
+
+    // Another route became the road (its origin back at the start): the owner says so; the
+    // others take up the owner's frame if it's on this route already (one who joined mid-trip).
+    private void OnRouteChanged()
+    {
+        if (!IsSpawned)
+            return;
+        if (IsOwner)
+            WriteFrame();
+        else
+            FollowFrame();
+    }
+
+    // Not the bus's owner: into the frame the owner is in - its bus arrives in that frame's
+    // positions (in the same network update, as a teleport), and the world here moves with it.
+    private void FollowFrame()
+    {
+        if (!isActiveAndEnabled || !IsSpawned)
+            return;
+        int frameRoute = netFrame.Value >> 8, section = netFrame.Value & 0xFF;
+        RoutePath path = FixedPath;
+        if (frameRoute != RouteSet.ActiveIndex || path == null)
+            return;
+        Vector3 origin = path.OriginOf(section);
+        if (section != WorldOrigin.Section || origin != WorldOrigin.Offset)
+            WorldOrigin.MoveTo(origin, section);
+    }
+
+    // The peer driving the bus: past the next section's start (or back before this one's), the
+    // world's origin moves there, the bus with it.
+    private void KeepFrame()
+    {
+        RoutePath path = FixedPath;
+        if (path == null || path.SectionCount < 2 || vehicle == null)
+            return;
+        if (IsSpawned && !IsOwner)
+            return;
+        Rigidbody body = vehicle.GetComponent<Rigidbody>();
+        if (body == null || body.isKinematic || Mathf.Abs(vehicle.ForwardSpeed) < ShiftMinSpeed)
+            return;
+        float along = ProgressAlong(BusPoint, out float off);
+        if (off > rebuildIfOffRoad)
+            return;
+        int current = WorldOrigin.Section;
+        int wanted = path.SectionAt(along);
+        if (wanted == current)
+            return;
+        if (wanted > current && along < path.sectionStarts[wanted] + SectionHysteresis)
+            return;
+        if (wanted < current && current < path.SectionCount && along > path.sectionStarts[current] - SectionHysteresis)
+            return;
+        ShiftFrame(wanted);
+    }
+
+    // The bus's peer: the world's origin to 'section', and the bus moved with the world (so for
+    // everyone aboard nothing seems to move). The others see the bus jump in the same update
+    // that tells them the frame (netFrame) and move their world alike.
+    private void ShiftFrame(int section)
+    {
+        RoutePath path = FixedPath;
+        Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
+        if (path == null || body == null)
+            return;
+        Vector3 origin = path.OriginOf(section);
+        Vector3 delta = WorldOrigin.Offset - origin;
+        if (delta != Vector3.zero)
+        {
+            Vector3 position = body.position + delta;
+            body.position = position;
+            transform.position = position;
+            Physics.SyncTransforms();
+            TeleportNetworked();
+        }
+        WorldOrigin.MoveTo(origin, section);
+        WriteFrame();
+    }
+
+    // The owner moved the bus at once: the others jump it there too, not slide it over.
+    private void TeleportNetworked()
+    {
+        if (!IsSpawned || !IsOwner)
+            return;
+        Unity.Netcode.Components.NetworkTransform networkTransform = GetComponent<Unity.Netcode.Components.NetworkTransform>();
+        if (networkTransform != null)
+            networkTransform.Teleport(transform.position, transform.rotation, transform.localScale);
     }
 
     // --- Server: laying the road out ---
@@ -297,9 +464,32 @@ public class RoadGenerator : NetworkBehaviour
             nodes.Add(new RoadNode { position = start + forward * d, heading = heading, distance = d, index = nextIndex++ });
     }
 
+    // How far right of the center line the road's right edge is 'distance' meters along: half
+    // the carriageway, plus an added lane where one runs along the shoulder (RoutePath).
+    public float RightEdgeAt(float distance) => RoadWidth * 0.5f + (FixedPath != null ? FixedPath.ExtraRightAt(distance) : 0f);
+
+    // ... the same 'ahead' meters on from a world point.
+    public float RightEdgeAhead(Vector3 from, float ahead) => IsFixedRoute ? RightEdgeAt(ProgressAlong(from, out _) + ahead) : RoadWidth * 0.5f;
+
+    // Server (dev tools): the bus 'along' meters along the fixed route, in its lane, stopped -
+    // on a long route the world's origin goes with it (PlaceBusInRoute).
+    public void ServerPutBusAt(float along, float busCenterFromRoadCenter)
+    {
+        if (!IsServer || !IsFixedRoute)
+            return;
+        along = Mathf.Clamp(along, StartDistance, RouteLength - 50f);
+        if (SampleAt(along, out Vector3 center, out Vector3 direction))
+            PutBusOnRoad(center + Vector3.Cross(Vector3.up, direction) * busCenterFromRoadCenter, direction);
+    }
+
     private void FixedUpdate()
     {
-        if (!IsServer || !IsSpawned || IsFixedRoute || !generateRoad)
+        if (IsFixedRoute)
+        {
+            KeepFrame();
+            return;
+        }
+        if (!IsServer || !IsSpawned || !generateRoad)
             return;
 
         if (nodes.Count < 2)
@@ -347,19 +537,20 @@ public class RoadGenerator : NetworkBehaviour
         if (!IsFixedRoute)
             return Nearest(point, 0, NodeCount - 1, false, out sideways, out _);
 
-        // The long fixed route: near where the last answer was, and the whole of it only when
-        // that misses (the first time, or after a jump).
+        // The long fixed route (in route space): near where the last answer was, and the whole
+        // of it only when that misses (the first time, or after a jump).
+        Vector3 inRoute = WorldOrigin.ToRoute(point);
         const int window = 150;
-        float progress = Nearest(point, routeHint - window, routeHint + window, true, out sideways, out int index);
+        float progress = Nearest(inRoute, routeHint - window, routeHint + window, true, out sideways, out int index);
         if (sideways > rebuildIfOffRoad * 0.5f)
-            progress = Nearest(point, 0, NodeCount - 1, true, out sideways, out index);
+            progress = Nearest(inRoute, 0, NodeCount - 1, true, out sideways, out index);
         routeHint = index;
         return progress;
     }
 
-    // Over the stretches from node 'first' to 'last'. With 'useHeight' a stretch far above or
-    // below the point counts as further away, so a road on a bridge overhead isn't taken for
-    // the one underneath.
+    // Over the stretches from node 'first' to 'last' (the fixed route's in route space). With
+    // 'useHeight' a stretch far above or below the point counts as further away, so a road on a
+    // bridge overhead isn't taken for the one underneath.
     private float Nearest(Vector3 point, int first, int last, bool useHeight, out float sideways, out int index)
     {
         sideways = float.MaxValue;
@@ -367,9 +558,10 @@ public class RoadGenerator : NetworkBehaviour
         float best = 0f, bestScore = float.MaxValue;
         first = Mathf.Max(first, 0);
         last = Mathf.Min(last, NodeCount - 1);
+        RoadNode[] fixedNodes = IsFixedRoute ? Route : null;
         for (int i = first; i < last; i++)
         {
-            RoadNode a = Node(i), b = Node(i + 1);
+            RoadNode a = fixedNodes != null ? fixedNodes[i] : nodes[i], b = fixedNodes != null ? fixedNodes[i + 1] : nodes[i + 1];
             Vector3 ab = Flat(b.position - a.position);
             Vector3 ap = Flat(point - a.position);
             float t = Mathf.Clamp01(Vector3.Dot(ap, ab) / Mathf.Max(0.0001f, ab.sqrMagnitude));
@@ -421,10 +613,13 @@ public class RoadGenerator : NetworkBehaviour
         }
         RoadNode a = Node(low - 1), b = Node(low);
         float t = Mathf.InverseLerp(a.distance, b.distance, distance);
-        center = Vector3.Lerp(a.position, b.position, t);
+        // Into the world before blending (small numbers: smooth steps along the way).
+        center = Vector3.Lerp(NodeWorld(a), NodeWorld(b), t);
         direction = Vector3.Slerp(a.Direction, b.Direction, t).normalized;
         return true;
     }
+
+    private Vector3 NodeWorld(RoadNode node) => IsFixedRoute ? WorldOrigin.ToWorld(node.position) : node.position;
 
     // --- Building it (every peer) ---
 
@@ -447,8 +642,8 @@ public class RoadGenerator : NetworkBehaviour
         if (show != shown)
         {
             shown = show;
-            if (fixedRouteRoot != null)
-                fixedRouteRoot.SetActive(show);
+            if (RouteRoot != null)
+                RouteRoot.SetActive(show);
             foreach (GameObject stretch in built.Values)
             {
                 if (stretch != null)
@@ -493,22 +688,43 @@ public class RoadGenerator : NetworkBehaviour
         offset.y = 0f;
         Quaternion rotation = Quaternion.LookRotation(right, Vector3.up); // local -X (the front) along the road
         Vector3 position = ground + Vector3.up * 0.5f + rotation * Quaternion.Inverse(transform.rotation) * offset;
+        // Sent and placed in route space: the owner may be in another frame of the world.
+        Vector3 inRoute = IsFixedRoute ? WorldOrigin.ToRoute(position) : position;
         if (body.isKinematic)
         {
             if (IsServer && IsSpawned && !IsOwner)
-                PlaceBusOwnerRpc(position, rotation);
+                PlaceBusOwnerRpc((byte)RouteSet.ActiveIndex, inRoute, rotation);
             return false;
         }
-        PlaceBus(body, position, rotation);
+        PlaceBusInRoute(body, inRoute, rotation);
         return true;
     }
 
     [Rpc(SendTo.Owner)]
-    private void PlaceBusOwnerRpc(Vector3 position, Quaternion rotation)
+    private void PlaceBusOwnerRpc(byte routeIndex, Vector3 inRoute, Quaternion rotation)
     {
         Rigidbody body = vehicle != null ? vehicle.GetComponent<Rigidbody>() : null;
-        if (body != null && !body.isKinematic)
-            PlaceBus(body, position, rotation);
+        if (body == null || body.isKinematic)
+            return;
+        // The server's route (its line's network variable may not be here yet).
+        RouteSet.Instance?.Activate(routeIndex);
+        PlaceBusInRoute(body, inRoute, rotation);
+    }
+
+    // At a route-space spot: on a long route the world's origin goes to the spot's section
+    // first (the bus with it), then the bus is put there.
+    private void PlaceBusInRoute(Rigidbody body, Vector3 inRoute, Quaternion rotation)
+    {
+        RoutePath path = IsFixedRoute ? FixedPath : null;
+        if (path != null && path.SectionCount > 1)
+        {
+            float along = Nearest(inRoute, 0, NodeCount - 1, true, out _, out int index);
+            routeHint = index;
+            int section = path.SectionAt(along);
+            if (section != WorldOrigin.Section || path.OriginOf(section) != WorldOrigin.Offset)
+                ShiftFrame(section);
+        }
+        PlaceBus(body, IsFixedRoute ? WorldOrigin.ToWorld(inRoute) : inRoute, rotation);
     }
 
     private void PlaceBus(Rigidbody body, Vector3 position, Quaternion rotation)
@@ -519,6 +735,7 @@ public class RoadGenerator : NetworkBehaviour
         body.rotation = rotation;
         transform.SetPositionAndRotation(position, rotation);
         Physics.SyncTransforms();
+        TeleportNetworked();
     }
 
     // Editor (scene builder): where the bus stands at the start of a fixed route - its hull

@@ -27,6 +27,10 @@ public class BusHatches : NetworkBehaviour
     private AudioSource[] sounds;
 
     public int Count => hatches.Length;
+
+    // How far from a hatch (or a luggage bay) a player outside may be and still reach it, with
+    // room for the server seeing them a moment late.
+    public const float ReachFromOutside = 4.5f;
     public bool IsOpen(int hatch) => hatch >= 0 && hatch < 16 && (openMask.Value & (1 << hatch)) != 0;
     public bool EngineOpen => IsOpen(engineHatch);
     public string Label(int hatch) => hatch >= 0 && hatch < labels.Length ? labels[hatch] : "Kapak";
@@ -108,11 +112,14 @@ public class BusHatches : NetworkBehaviour
         base.OnDestroy();
     }
 
-    // Anyone standing by it may open or close it.
+    // Anyone standing by it may open or close it - outside the bus, within reach.
     [Rpc(SendTo.Server)]
-    public void ToggleServerRpc(int hatch)
+    public void ToggleServerRpc(int hatch, RpcParams rpcParams = default)
     {
-        if (hatch < 0 || hatch >= hatches.Length || hatch >= 16)
+        if (hatch < 0 || hatch >= hatches.Length || hatch >= 16 || hatches[hatch] == null)
+            return;
+        PlayerController player = PlayerController.OfClient(rpcParams.Receive.SenderClientId);
+        if (player == null || player.InsideBusByPosition || Vector3.Distance(player.transform.position, hatches[hatch].position) > ReachFromOutside)
             return;
         openMask.Value = (ushort)(openMask.Value ^ (1 << hatch));
     }

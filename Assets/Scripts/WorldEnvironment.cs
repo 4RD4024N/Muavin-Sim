@@ -16,7 +16,7 @@ using UnityEngine.Rendering.Universal;
 // warms and strengthens and a lens flare comes in (the scene volume's profile, a runtime copy).
 public class WorldEnvironment : NetworkBehaviour
 {
-    public enum Weather : byte { Sunny, Cloudy, Rainy }
+    public enum Weather : byte { Sunny, Cloudy, Rainy, Snowy }
 
     public static WorldEnvironment Instance { get; private set; }
 
@@ -46,9 +46,14 @@ public class WorldEnvironment : NetworkBehaviour
 
     private float hour;
     private float writeTimer;
+    private float lastNetHour = -1f, lastNetHourAt;
     private float cloudiness = 0.15f; // 0 clear .. 1 overcast
     private float rain;               // 0 .. 1
     private float wetness;            // the road, 0 .. 1
+    private float snow;               // snowfall, 0 .. 1
+    private float snowCover;          // snow lying on the ground and the road (ice), 0 .. 1
+    private ParticleSystem snowParticles;
+    private static readonly int SnowId = Shader.PropertyToID("_MuavinSnow");
     private Material sky;
     private Transform cloudRoot;
     private readonly List<Renderer> clouds = new List<Renderer>();
@@ -80,6 +85,13 @@ public class WorldEnvironment : NetworkBehaviour
     // 0 in daylight, 1 at night - for headlights and such.
     public float Darkness { get; private set; }
     public float Rain => rain;
+    public float Snow => snow;
+    public float SnowCover => snowCover;
+
+    // How much grip the road gives (1 dry): a little less wet, far less on packed snow and ice.
+    // Vehicle scales its tires' friction by it; TrafficManager drives slower for it.
+    public static float RoadGrip => Instance == null ? 1f
+        : Mathf.Lerp(Mathf.Lerp(1f, 0.95f, Instance.wetness), 0.72f, Instance.snowCover); // a coach on good tires: careful, not skating
     public float Wetness => wetness;
     // 0..1: how thick the morning mist is now.
     public float MorningMist { get; private set; }
@@ -90,6 +102,7 @@ public class WorldEnvironment : NetworkBehaviour
     {
         Weather.Cloudy => "Bulutlu",
         Weather.Rainy => "Yağmurlu",
+        Weather.Snowy => "Karlı",
         _ => "Güneşli",
     };
 
@@ -124,13 +137,14 @@ public class WorldEnvironment : NetworkBehaviour
         FindPostEffects();
         BuildClouds();
         BuildRain();
+        BuildSnow();
         FindRoads();
         Apply();
     }
 
     // Dev tools (P).
     [Rpc(SendTo.Server)]
-    public void SetWeatherServerRpc(byte weather) => netWeather.Value = (byte)Mathf.Clamp(weather, 0, 2);
+    public void SetWeatherServerRpc(byte weather) => netWeather.Value = (byte)Mathf.Clamp(weather, 0, 3);
 
     [Rpc(SendTo.Server)]
     public void SetHourServerRpc(float value)
@@ -156,15 +170,30 @@ public class WorldEnvironment : NetworkBehaviour
                 netHour.Value = hour;
             }
         }
-        else if (IsSpawned && Mathf.Abs(Mathf.DeltaAngle(hour * 15f, netHour.Value * 15f)) > 0.02f * 15f)
+        else if (IsSpawned)
         {
-            hour = netHour.Value; // drifted (or the time was set) - catch up
+            // The server's hour as of now: what it last sent, moved on by the time since it came
+            // (compared as it stood, a second-old value pulled the clock back every frame at a
+            // high time scale - the sun stepping back and forth).
+            if (netHour.Value != lastNetHour)
+            {
+                lastNetHour = netHour.Value;
+                lastNetHourAt = Time.time;
+            }
+            float serverHour = Mathf.Repeat(lastNetHour + (Time.time - lastNetHourAt) * scale / Mathf.Max(1f, secondsPerHour), 24f);
+            if (Mathf.Abs(Mathf.DeltaAngle(hour * 15f, serverHour * 15f)) > 0.02f * 15f)
+                hour = serverHour; // drifted (or the time was set) - catch up
         }
 
         Weather weather = IsSpawned ? CurrentWeather : Weather.Sunny;
         float step = dt / Mathf.Max(0.1f, blendSeconds);
         cloudiness = Mathf.MoveTowards(cloudiness, TargetCloudiness(weather), step);
         rain = Mathf.MoveTowards(rain, weather == Weather.Rainy ? 1f : 0f, step);
+        snow = Mathf.MoveTowards(snow, weather == Weather.Snowy ? 1f : 0f, step);
+        // Snow settles over a couple of minutes and melts (to wet road) far slower.
+        snowCover = snow > 0.3f
+            ? Mathf.MoveTowards(snowCover, 1f, dt / 120f)
+            : Mathf.MoveTowards(snowCover, 0f, dt / 300f);
         wetness = rain > 0.3f
             ? Mathf.MoveTowards(wetness, 1f, dt / wetSeconds)
             : Mathf.MoveTowards(wetness, 0f, dt / drySeconds);
@@ -175,6 +204,7 @@ public class WorldEnvironment : NetworkBehaviour
     {
         Weather.Cloudy => 0.7f,
         Weather.Rainy => 1f,
+        Weather.Snowy => 0.9f,
         _ => 0.15f,
     };
 
@@ -273,7 +303,8 @@ public class WorldEnvironment : NetworkBehaviour
         foreach (var road in roads)
             road.material.SetFloat("_Smoothness", Mathf.Lerp(road.dry, 0.82f, wetness));
 
-        Shader.SetGlobalFloat(WetnessId, wetness);
+        Shader.SetGlobalFloat(WetnessId, Mathf.Max(wetness, snowCover * 0.3f));
+        Shader.SetGlobalFloat(SnowId, snowCover);
         Shader.SetGlobalFloat(RainId, rain);
         Shader.SetGlobalFloat(WindId, Mathf.Lerp(0.35f, 0.9f, cloudiness) + rain * 0.5f);
         float windAngle = (35f + Mathf.Sin(Time.time * 0.013f) * 40f) * Mathf.Deg2Rad;
@@ -496,6 +527,50 @@ public class WorldEnvironment : NetworkBehaviour
         rainMuffle.cutoffFrequency = 22000f;
     }
 
+    // Snowfall: slow, drifting flakes around the camera (like the rain, softer and wider).
+    private void BuildSnow()
+    {
+        GameObject snowObject = new GameObject("Snow");
+        snowObject.transform.SetParent(transform, false);
+        snowParticles = snowObject.AddComponent<ParticleSystem>();
+        snowParticles.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        var main = snowParticles.main;
+        main.loop = true;
+        main.startLifetime = 9f;
+        main.startSpeed = 0f;
+        main.startSize = new ParticleSystem.MinMaxCurve(0.03f, 0.07f);
+        main.startColor = new Color(1f, 1f, 1f, 0.85f);
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.maxParticles = 16000;
+        var velocity = snowParticles.velocityOverLifetime;
+        velocity.enabled = true;
+        velocity.space = ParticleSystemSimulationSpace.World;
+        velocity.x = new ParticleSystem.MinMaxCurve(-0.8f, 0.8f);
+        velocity.y = new ParticleSystem.MinMaxCurve(-1.6f, -0.9f);
+        velocity.z = new ParticleSystem.MinMaxCurve(-0.8f, 0.8f);
+        var noise = snowParticles.noise;
+        noise.enabled = true;
+        noise.strength = 0.6f;
+        noise.frequency = 0.4f;
+        var shape = snowParticles.shape;
+        shape.shapeType = ParticleSystemShapeType.Box;
+        shape.scale = new Vector3(50f, 1f, 50f);
+        var emission = snowParticles.emission;
+        emission.rateOverTime = 0f;
+        var collision = snowParticles.collision;
+        collision.enabled = true;
+        collision.type = ParticleSystemCollisionType.World;
+        collision.mode = ParticleSystemCollisionMode.Collision3D;
+        collision.quality = ParticleSystemCollisionQuality.Low;
+        collision.lifetimeLoss = 1f;
+        var renderer = snowObject.GetComponent<ParticleSystemRenderer>();
+        renderer.renderMode = ParticleSystemRenderMode.Billboard;
+        renderer.shadowCastingMode = ShadowCastingMode.Off;
+        if (rainMaterial != null)
+            renderer.sharedMaterial = rainMaterial; // the same soft white particle
+        snowParticles.Play();
+    }
+
     private void UpdateRain()
     {
         if (rainParticles == null)
@@ -509,10 +584,63 @@ public class WorldEnvironment : NetworkBehaviour
         }
         var emission = rainParticles.emission;
         emission.rateOverTime = rainPerSecond * rain;
+        if (snowParticles != null)
+        {
+            snowParticles.transform.position = rainParticles.transform.position - Vector3.up * 4f;
+            var snowEmission = snowParticles.emission;
+            snowEmission.rateOverTime = 1800f * snow;
+        }
+
+        KeepOutOfBuses(rainParticles, rain);
+        KeepOutOfBuses(snowParticles, snow);
 
         bool sheltered = camera != null && BusInterior.FindContaining(camera.transform.position) != null;
         rainSound.volume = rain * (sheltered ? 0.5f : 0.38f);
         rainMuffle.cutoffFrequency = Mathf.Lerp(rainMuffle.cutoffFrequency, sheltered ? 1400f : 22000f, 0.1f);
+    }
+
+    // No rain or snow in a bus: the falling drops met its thin roof collider only now and then
+    // (fast, at low collision quality, on a moving body) and fell through into the cabin - any
+    // inside a bus near the camera now go.
+    private ParticleSystem.Particle[] fallBuffer;
+    private readonly List<BusInterior> nearBuses = new List<BusInterior>();
+
+    private void KeepOutOfBuses(ParticleSystem fall, float amount)
+    {
+        if (fall == null || amount <= 0.01f || fall.particleCount == 0)
+            return;
+        nearBuses.Clear();
+        Vector3 around = fall.transform.position;
+        foreach (BusInterior bus in BusInterior.All)
+        {
+            if (bus == null || !bus.isActiveAndEnabled)
+                continue;
+            Vector3 offset = bus.transform.position - around;
+            offset.y = 0f;
+            if (offset.sqrMagnitude < 45f * 45f)
+                nearBuses.Add(bus);
+        }
+        if (nearBuses.Count == 0)
+            return;
+        if (fallBuffer == null || fallBuffer.Length < fall.main.maxParticles)
+            fallBuffer = new ParticleSystem.Particle[fall.main.maxParticles];
+        int count = fall.GetParticles(fallBuffer);
+        bool changed = false;
+        for (int i = 0; i < count; i++)
+        {
+            Vector3 position = fallBuffer[i].position;
+            foreach (BusInterior bus in nearBuses)
+            {
+                if (bus.Contains(position))
+                {
+                    fallBuffer[i].remainingLifetime = 0f;
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        if (changed)
+            fall.SetParticles(fallBuffer, count);
     }
 
     // The road's own materials (copies), to make glossy while wet.

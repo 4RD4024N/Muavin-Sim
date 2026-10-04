@@ -10,5 +10,10 @@ public abstract class Interactable : NetworkBehaviour
 
     public string Prompt => prompt;
 
+    // On the bus's outside skin (a hatch, the fuel filler, the engine through its cover): only
+    // reached from outside the bus, though it stands within the hull's box. Everything else is
+    // reached from the side of the bus's shell it's on (PlayerController).
+    public virtual bool OnBusOutside => false;
+
     public abstract void Interact(GameObject interactor);
 }

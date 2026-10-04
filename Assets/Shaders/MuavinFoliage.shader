@@ -73,10 +73,11 @@ Shader "MuavinSim/Foliage"
         #endif
 
             float t = _Time.y;
-            float phase = dot(pivot.xz, float2(0.071, 0.113));
+            float2 routeKey = MuavinRouteKey(pivot.xz); // unchanged by an origin shift
+            float phase = dot(routeKey, float2(0.071, 0.113));
             float gust = 0.55 + 0.45 * sin(t * 0.8 + phase) * sin(t * 0.37 + phase * 1.3);
             float sway = sin(t * 1.9 + phase * 3.0) * 0.35;
-            float flutter = sin(t * 6.3 + dot(positionWS, float3(1.3, 0.7, 1.1))) * 0.12;
+            float flutter = sin(t * 6.3 + dot(float3(routeKey.x, pivot.y, routeKey.y) + (positionWS - pivot), float3(1.3, 0.7, 1.1))) * 0.12;
             float2 direction = _MuavinWindDir.xz;
             direction = dot(direction, direction) > 1e-6 ? normalize(direction) : float2(1.0, 0.0);
             float amount = _WindStrength * _MuavinWind * weight;

@@ -33,7 +33,7 @@ public class Vehicle : Interactable
     // and stops more slowly. Suspension is re-sized for the new mass.
     [SerializeField] private float massPerPassenger = 75f;
     [SerializeField] private float massPerBag = 15f;
-    [SerializeField] private float maxSpeed = 41.7f;       // speed limiter, 150 km/h
+    [SerializeField] private float maxSpeed = 41.7f;       // reference speed (steering at speed, cruise) - not a limiter
     [SerializeField] private float reverseMaxSpeed = 6f;
     // Resistance a real bus fights: air (drag coefficient x frontal area, m²) and tire rolling.
     // 3.1 is a streamlined modern coach (Cd ~0.33 over ~9.4 m²); a boxier 4.8 held the engine
@@ -120,8 +120,10 @@ public class Vehicle : Interactable
     private BusFuel fuel;
     public VehicleWheel[] AllWheels => allWheels;
     private bool EngineDead => (engine != null && engine.Stalled) || (fuel != null && fuel.Empty);
-    private float TopSpeed => Mathf.Min(Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : maxSpeed,
-                                        engine != null ? engine.TopSpeedCap : maxSpeed), Spec.topKmh / 3.6f);
+    // No limiter: the engine, the gearing and the air decide how fast it goes. Only a flat tire
+    // or a weak engine hold it back.
+    private float TopSpeed => Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : float.MaxValue,
+                                        engine != null ? engine.TopSpeedCap : float.MaxValue);
 
     private readonly NetworkVariable<ulong> driverClientId = new NetworkVariable<ulong>(
         UnoccupiedSentinel,
@@ -180,6 +182,8 @@ public class Vehicle : Interactable
     private readonly NetworkVariable<float> netPowerScale = new NetworkVariable<float>(
         1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     public float PowerScale => netPowerScale.Value;
+    // What's fitted to this bus (BusMods, from BusLivery on every peer): engine tune, suspension.
+    public BusMods.Set Mods { get; set; }
 
     // The bus in service (a BusCatalog index): the host's pick (Fleet.Active), on every peer -
     // its power, top speed, seats, tank, comfort, reliability and luggage room are the game's.
@@ -191,6 +195,27 @@ public class Vehicle : Interactable
     // swaps in its own (the bus prefabs).
     [SerializeField] private string bodyModel = "Bus_Big";
     public string BodyModel => bodyModel;
+
+    // Server: 'client' at the wheel, no questions asked (the driver carried over to a bus swapped
+    // in on the road - TripManager).
+    public void ServerTakeDriver(ulong client)
+    {
+        if (!IsServer || IsOccupied)
+            return;
+        NetworkObject.ChangeOwnership(client);
+        driverClientId.Value = client;
+    }
+
+    // While this machine has the bus: moving at 'speed' along it (m/s), and saying so - the next
+    // owner carries on from netForwardSpeed (OnOwnershipChanged).
+    public void ServerCarrySpeed(float speed)
+    {
+        if (!IsOwner)
+            return;
+        netForwardSpeed.Value = speed;
+        if (body != null && !body.isKinematic)
+            body.linearVelocity = (FrontRotation * Vector3.forward) * speed;
+    }
 
     // Server: nobody at the wheel any more (before the bus is swapped for another).
     public void ServerForceExit()
@@ -311,12 +336,16 @@ public class Vehicle : Interactable
     private PlayerController currentDriverController;
     private Vector2 driveInput;
     private float currentSteerAngle;
-    // The keys are on/off: the wheel is turned in gradually (and back), then the front wheels
-    // follow it with a little lag - slower the faster the bus goes.
+    private float remoteSteer; // the steering shown on a peer that doesn't drive
+    // The keys are on/off: the wheel is turned in gradually (and back) - easing into the turn
+    // rather than at full rate the moment a key goes down - then the front wheels follow it with
+    // a little lag, slower the faster the bus goes.
     private float steerSmoothed;
+    private float steerTurnRate;   // how fast the wheel is being turned now (lock per second)
     private float steerVelocity;
-    [SerializeField] private float steerInRate = 1.8f;     // full lock from the keys in ~0.55 s
-    [SerializeField] private float steerOutRate = 3f;      // back to straight a bit quicker
+    [SerializeField] private float steerInRate = 1.5f;     // full lock from the keys in ~0.9 s
+    [SerializeField] private float steerOutRate = 2.6f;    // back to straight a bit quicker
+    [SerializeField] private float steerRateRise = 3.5f;   // how quickly the turning gets going (per s²)
     [SerializeField] private float steerLag = 0.12f;       // the wheels' smoothing (s)
     // Nobody at the wheel: a moving bus slows gently to a stop (not the parking brake slammed
     // on), then the parking brake comes on.
@@ -404,14 +433,54 @@ public class Vehicle : Interactable
         driverClientId.OnValueChanged -= HandleDriverChanged;
         netBusModel.OnValueChanged -= HandleBusModelChanged;
         DisableLocalDrivingInput();
+
+        // The scene's own bus taken out of service (TripManager.SwapBus) is only switched off on
+        // the server: Netcode despawns it on clients (and on late joiners) but leaves it standing,
+        // a ghost bus whose bays, hatches and tires the client's lookups would find instead of the
+        // bus in service. Not when the whole game is ending (the scene reloads anyway).
+        NetworkManager network = NetworkManager;
+        if (NetworkObject.IsSceneObject == true && network != null && network.IsListening && !network.ShutdownInProgress)
+        {
+            gameObject.name = "Bus (parked)";
+            gameObject.SetActive(false);
+        }
+    }
+
+    // A client that joined after the scene's bus was taken out of service (swapped for another
+    // one before it came in) never gets it spawned, nor despawned - it would stand there, a
+    // ghost bus whose bays took the bags this player stowed (and drew them where nobody else
+    // saw them). Once the client is in (its player spawned), an in-scene bus that isn't
+    // spawned is switched off like the despawned one.
+    private bool ParkIfGhost()
+    {
+        if (IsSpawned || NetworkObject == null || NetworkObject.IsSceneObject == false)
+            return false;
+        NetworkManager network = NetworkManager.Singleton;
+        if (network == null || !network.IsListening || network.IsServer || !network.IsConnectedClient
+            || network.LocalClient == null || network.LocalClient.PlayerObject == null)
+            return false;
+        gameObject.name = "Bus (parked)";
+        gameObject.SetActive(false);
+        return true;
     }
 
     protected override void OnOwnershipChanged(ulong previous, ulong current)
     {
         base.OnOwnershipChanged(previous, current);
+        bool wasKinematic = body != null && body.isKinematic;
         ApplyPhysicsAuthority();
         if (IsOwner)
+        {
             TakeOverDriverState();
+            // The body was kinematic here (moved by the network), so it has no speed of its own:
+            // carry on at the speed the last driver had it doing, not stop dead in the road
+            // (a driver getting out or dropping out while it rolls, or one taking a rolling bus).
+            if (wasKinematic && body != null && !body.isKinematic)
+            {
+                body.linearVelocity = (FrontRotation * Vector3.forward) * netForwardSpeed.Value;
+                body.angularVelocity = Vector3.zero;
+            }
+        }
     }
 
     // The new owner (the server when a driver gets out, or a new driver's machine) carries on
@@ -467,6 +536,11 @@ public class Vehicle : Interactable
             return;
 
         ulong requesterId = rpcParams.Receive.SenderClientId;
+        // From the cab, beside the seat - not through the windscreen from outside.
+        PlayerController player = PlayerController.OfClient(requesterId);
+        Vector3 seat = driverSeatCollider != null ? driverSeatCollider.bounds.center : transform.position;
+        if (player == null || !player.InsideBusByPosition || Vector3.Distance(player.transform.position, seat) > 3f)
+            return;
         NetworkObject.ChangeOwnership(requesterId);
         driverClientId.Value = requesterId;
     }
@@ -486,12 +560,92 @@ public class Vehicle : Interactable
         steeringWheel.localRotation = steeringWheelRest * Quaternion.AngleAxis(shownSteer * steeringWheelRatio, Vector3.up);
     }
 
+    // --- Who and what rides in it ---
+    // Other players, the passengers (on a client) and bags (where this machine doesn't simulate
+    // them) are put in place here by the network, not moved by physics: to the bus's rigid body
+    // on the machine driving it they'd be posts standing in its cabin, run into whenever an
+    // update set one down a little into a seat or the floor - the bus jerked to a stop every so
+    // often with another player aboard, standing or sitting. While one is inside the cabin the
+    // bus doesn't feel it; outside it still does. The local player is never among them (they
+    // walk on the bus's floor with their own controller).
+    private Collider[] hullColliders;
+    private readonly Dictionary<Collider, bool> riderIgnored = new Dictionary<Collider, bool>();
+    private float nextRiderCheck;
+
+    private void UpdateRiderCollisions()
+    {
+        if (interior == null || Time.time < nextRiderCheck)
+            return;
+        nextRiderCheck = Time.time + 0.2f;
+        if (hullColliders == null)
+        {
+            var solid = new List<Collider>();
+            foreach (Collider collider in GetComponentsInChildren<Collider>(true))
+            {
+                if (!collider.isTrigger)
+                    solid.Add(collider);
+            }
+            hullColliders = solid.ToArray();
+        }
+
+        foreach (PlayerNetInfo player in PlayerNetInfo.All)
+        {
+            if (player != null && !player.IsOwner && player.TryGetComponent(out CharacterController body))
+                SetRiderIgnored(body);
+        }
+        NetworkManager network = NetworkManager.Singleton;
+        if (network != null && !network.IsServer) // the server walks them itself (and not in the cabin)
+        {
+            foreach (Passenger passenger in Passenger.All)
+            {
+                if (passenger != null && passenger.TryGetComponent(out CharacterController body))
+                    SetRiderIgnored(body);
+            }
+        }
+        foreach (BaggagePickup bag in BaggagePickup.All)
+        {
+            if (bag != null && bag.TryGetComponent(out Rigidbody bagBody) && bagBody.isKinematic && bag.TryGetComponent(out Collider bagCollider))
+                SetRiderIgnored(bagCollider);
+        }
+    }
+
+    private void SetRiderIgnored(Collider rider)
+    {
+        bool inside = rider.enabled && interior.Contains(rider.bounds.center);
+        riderIgnored.TryGetValue(rider, out bool was);
+        if (inside == was)
+            return;
+        foreach (Collider hull in hullColliders)
+        {
+            if (hull != null)
+                Physics.IgnoreCollision(hull, rider, inside);
+        }
+        riderIgnored[rider] = inside;
+    }
+
     private void Update()
     {
+        if (ParkIfGhost())
+            return;
+        UpdateRiderCollisions();
+
         Keyboard keyboard = Keyboard.current;
         if (!IsDrivenByLocalPlayer || keyboard == null)
             return;
 
+        // A menu or a text field has the keys (and the scroll wheel): the controls are let go.
+        if (UiFocus.GameInputBlocked)
+        {
+            hornHeld = false;
+            flashHeld = false;
+        }
+        else
+            ReadDriverKeys(keyboard);
+        UpdateSignalsAndSync();
+    }
+
+    private void ReadDriverKeys(Keyboard keyboard)
+    {
         if (keyboard.qKey.wasPressedThisFrame)
             RequestToggleRoadServerRpc();
         if (keyboard.leftShiftKey.wasPressedThisFrame || keyboard.rightShiftKey.wasPressedThisFrame)
@@ -532,7 +686,10 @@ public class Vehicle : Interactable
             retarderStage = Mathf.Max(0, retarderStage - 1);
         if (keyboard.jKey.wasPressedThisFrame)
             retarderStage = 0;
+    }
 
+    private void UpdateSignalsAndSync()
+    {
         // A turn signal cancels itself once the wheel has turned that way and come back.
         if (signal == Signal.Left || signal == Signal.Right)
         {
@@ -579,7 +736,7 @@ public class Vehicle : Interactable
             CancelCruise();
             return;
         }
-        cruiseSpeed = Mathf.Min(ForwardSpeed, maxSpeed);
+        cruiseSpeed = ForwardSpeed;
         cruiseThrottle = Mathf.Clamp01(accelerator > 0.05f ? accelerator : 0.4f);
     }
 
@@ -759,11 +916,17 @@ public class Vehicle : Interactable
 
     private void OnDriveInput(InputAction.CallbackContext context)
     {
-        driveInput = context.ReadValue<Vector2>();
+        // The Move composite normalizes: A with W held came in as (-0.71, 0.71) - the throttle
+        // cut the steering lock by 29% at any speed. Stretched back to the square.
+        Vector2 value = context.ReadValue<Vector2>();
+        float longest = Mathf.Max(Mathf.Abs(value.x), Mathf.Abs(value.y));
+        driveInput = longest > 0.001f ? value / longest * Mathf.Min(1f, value.magnitude) : Vector2.zero;
     }
 
     private void OnExitPressed(InputAction.CallbackContext context)
     {
+        if (UiFocus.GameInputBlocked)
+            return;
         RequestExitServerRpc();
     }
 
@@ -798,11 +961,14 @@ public class Vehicle : Interactable
             float remoteSpeed = IsSpawned ? netForwardSpeed.Value : Vector3.Dot(transform.position - lastPosition, hullForward) / dt;
             lastPosition = transform.position;
             ForwardSpeed = Mathf.Lerp(ForwardSpeed, remoteSpeed, 0.3f);
+            // The front wheels turned as the driver turns them (the synced angle, eased between
+            // network updates) - they used to stay straight on every other machine.
+            remoteSteer = Mathf.Lerp(remoteSteer, netSteer.Value, 1f - Mathf.Exp(-12f * dt));
             foreach (VehicleWheel wheel in allWheels)
             {
                 if (wheel == null)
                     continue;
-                wheel.SetRemoteState(remoteSpeed);
+                wheel.SetRemoteState(remoteSpeed, remoteSteer);
                 wheel.UpdateVisual(hullForward, hullUp, dt);
             }
             return;
@@ -811,8 +977,10 @@ public class Vehicle : Interactable
         UpdateLoadMass();
 
         bool driving = IsSpawned && IsOwner && IsOccupied;
-        float throttle = driving ? driveInput.y : 0f;
-        float steerInput = driving ? driveInput.x : 0f;
+        // Hands off the wheel and pedals while a menu is up (W held as it opened would keep going).
+        bool handsOn = driving && !UiFocus.GameInputBlocked;
+        float throttle = handsOn ? driveInput.y : 0f;
+        float steerInput = handsOn ? driveInput.x : 0f;
         float forwardSpeed = Vector3.Dot(body.linearVelocity, hullForward);
         ForwardSpeed = forwardSpeed;
 
@@ -820,7 +988,13 @@ public class Vehicle : Interactable
         // stays - cutting it hard made the bus stop turning as soon as you accelerated.
         float speedFactor = Mathf.Clamp01(Mathf.Abs(forwardSpeed) / maxSpeed);
         bool turningIn = Mathf.Abs(steerInput) > Mathf.Abs(steerSmoothed) && steerInput * steerSmoothed >= 0f;
-        steerSmoothed = Mathf.MoveTowards(steerSmoothed, steerInput, (turningIn ? steerInRate : steerOutRate) * dt);
+        float maxRate = turningIn ? steerInRate : steerOutRate;
+        // The rate wanted eases off near the target; the rate itself builds up gently (and
+        // settles quicker), so the wheel starts turning softly instead of jumping.
+        float wantedRate = Mathf.Clamp((steerInput - steerSmoothed) * 6f, -maxRate, maxRate);
+        bool settling = Mathf.Abs(wantedRate) < Mathf.Abs(steerTurnRate) || wantedRate * steerTurnRate < 0f;
+        steerTurnRate = Mathf.MoveTowards(steerTurnRate, wantedRate, steerRateRise * (settling ? 3f : 1f) * dt);
+        steerSmoothed = Mathf.Clamp(steerSmoothed + steerTurnRate * dt, -1f, 1f);
         float targetSteer = steerSmoothed * maxSteerAngle * Mathf.Lerp(1f, 0.7f, speedFactor);
         float steerRate = steerSpeed * Mathf.Lerp(1f, 0.45f, speedFactor);
         currentSteerAngle = Mathf.SmoothDamp(currentSteerAngle, targetSteer, ref steerVelocity, steerLag, steerRate, dt);
@@ -890,7 +1064,7 @@ public class Vehicle : Interactable
 
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && !EngineDead,
             forwardSpeed, DriveWheelRadius, dt);
-        drive *= netPowerScale.Value * Spec.PowerFactor;
+        drive *= netPowerScale.Value * Spec.PowerFactor * Mods.PowerFactor;
 
         // Retarder: holds the bus back through the driveline while off the throttle.
         // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).
@@ -942,8 +1116,10 @@ public class Vehicle : Interactable
                 continue;
             wheel.SetFlat(tires != null && tires.IsFlat(w));
 
-            float wheelFriction = wheel.IsSteerable ? tireFriction * steeredWheelGrip : tireFriction;
-            wheel.UpdateContact(body, hullForward, hullUp, currentSteerAngle, lateralGrip, wheelFriction, massShare, dt);
+            // The road's grip (WorldEnvironment): wet a little less, packed snow and ice far less.
+            float road = WorldEnvironment.RoadGrip;
+            float wheelFriction = (wheel.IsSteerable ? tireFriction * steeredWheelGrip : tireFriction) * road;
+            wheel.UpdateContact(body, hullForward, hullUp, currentSteerAngle, lateralGrip * Mathf.Lerp(0.8f, 1f, Mathf.InverseLerp(0.72f, 1f, road)), wheelFriction, massShare, dt);
             if (wheel.IsGrounded)
                 groundedCount++;
         }
@@ -1241,7 +1417,7 @@ public class Vehicle : Interactable
     private void ApplyAntiRollBars(float massShare)
     {
         float omega = 2f * Mathf.PI * Mathf.Max(0.1f, suspensionFrequency);
-        float barStiffness = massShare * omega * omega * antiRollStiffness;
+        float barStiffness = massShare * omega * omega * antiRollStiffness * Mods.RollStiffness;
         Vector3 hullUp = body.rotation * Vector3.up;
 
         foreach (VehicleWheel[] axle in allAxles)

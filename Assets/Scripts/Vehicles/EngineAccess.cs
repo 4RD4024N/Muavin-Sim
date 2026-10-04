@@ -4,5 +4,6 @@ using UnityEngine;
 // (BusEngine). Its box only takes aim while the cover is up (BusHatches).
 public class EngineAccess : Interactable
 {
+    public override bool OnBusOutside => true;
     public override void Interact(GameObject interactor) => FindAnyObjectByType<BusEngine>()?.WorkServerRpc();
 }

@@ -10,6 +10,12 @@ using UnityEngine;
 // Passengers come from a pool placed in the scene: TripManager puts some of them on each trip
 // (InTrip) and the rest stay hidden until a later one needs them.
 //
+// Now and then one of them makes trouble on the road (TripManager picks who and what): feels
+// faint (water or cologne brings them round - or it's serious and an ambulance has to come),
+// lights a cigarette, shouts into their phone, has a crying baby (a bottle of water or juice
+// quiets it). The ones around them mind while it lasts; the conductor sees to it with E (and
+// what's in hand). Seen to: they're grateful (a tip). Left: it ends badly.
+//
 // Runs late so the seat snap in LateUpdate wins over NetworkTransform moving the NPC.
 [DefaultExecutionOrder(1000)]
 public class Passenger : NetworkBehaviour
@@ -63,9 +69,31 @@ public class Passenger : NetworkBehaviour
     // On the current trip (shown and running) or waiting in the pool (hidden).
     private readonly NetworkVariable<bool> inTrip = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // Picked up at a roadside stop: no ticket - the conductor sells one on board (E).
+    private readonly NetworkVariable<bool> ticketless = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    // Wandered off at the rest stop: won't come back by themselves - someone has to find them (E).
+    private readonly NetworkVariable<bool> lost = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     // How they look this trip (HumanAppearance): a new person every trip.
     private readonly NetworkVariable<int> appearanceSeed = new NetworkVariable<int>(
         0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+
+    public enum Trouble : byte { None, Sick, SeriouslyIll, AwaitingAmbulance, Smoking, LoudPhone, CryingBaby }
+    private readonly NetworkVariable<byte> trouble = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private float troubleSince;      // server
+    private bool troubleWarned;      // server: told once already (a smoker may need telling twice)
+    private float warnedAt;          // server
+    private float troubleNextLine;   // server
+    private ParticleSystem smoke;    // every peer, while they smoke
+    // With a baby in their arms for the rest of the trip, once it has cried.
+    private readonly NetworkVariable<bool> withBaby = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private GameObject baby, phoneAtEar, cigarette;
+    private Transform headBone, handBone;
+    private AudioSource cry;          // every peer, while the baby cries
+    private static AudioClip cryClip;
 
     private CharacterController controller;
     private HumanoidLimbAnimator limbAnimator;
@@ -99,6 +127,11 @@ public class Passenger : NetworkBehaviour
     public float Satisfaction => satisfaction.Value;
     public DrinkType WantedDrink => (DrinkType)wantedDrink.Value;
     public bool TicketChecked => ticketChecked.Value;
+    public bool IsTicketless => ticketless.Value;
+    public bool IsLost => lost.Value;
+    public Trouble CurrentTrouble => (Trouble)trouble.Value;
+    // Something the conductor can see to now (not just waiting for the ambulance).
+    public bool NeedsAttention => trouble.Value != 0 && trouble.Value != (byte)Trouble.AwaitingAmbulance;
     public string PassengerName => ticketHolder != null ? ticketHolder.PassengerName : name;
     public int BagCount => ticketHolder != null ? ticketHolder.Ticket.bagCount : 0;
     public int TicketSeat => ticketHolder != null ? ticketHolder.Ticket.seatIndex : -1;
@@ -116,7 +149,7 @@ public class Passenger : NetworkBehaviour
         ticketHolder = GetComponent<PassengerTicketHolder>();
         if (!TryGetComponent(out Footsteps steps))
             steps = gameObject.AddComponent<Footsteps>();
-        steps.Configure(0.3f);
+        steps.Configure(0.22f);
         if (!TryGetComponent(out PassengerLife _))
             gameObject.AddComponent<PassengerLife>();
         label = CreateLabel(transform);
@@ -171,11 +204,43 @@ public class Passenger : NetworkBehaviour
         satisfaction.Value = startingSatisfaction;
         wantedDrink.Value = 0;
         ticketChecked.Value = false;
+        ticketless.Value = false;
+        lost.Value = false;
         seatIndex.Value = -1;
         crashCooldownEnd = 0f;
         nextSpeedingComplaint = 0f;
+        trouble.Value = 0;
+        withBaby.Value = false;
         appearanceSeed.Value = appearance;
         inTrip.Value = true;
+    }
+
+    // Server: picked up at a roadside stop, with no ticket yet.
+    public void ServerSetTicketless(bool value)
+    {
+        if (IsServer)
+            ticketless.Value = value;
+    }
+
+    // Server: wandered off at the rest stop (TripManager) - until someone finds them.
+    public void ServerSetLost(bool value)
+    {
+        if (IsServer)
+            lost.Value = value;
+    }
+
+    // E on a lost passenger: they're found and head back to the bus.
+    public void RequestCallBack() => CallBackServerRpc();
+
+    [Rpc(SendTo.Server)]
+    private void CallBackServerRpc()
+    {
+        if (!lost.Value)
+            return;
+        lost.Value = false;
+        GetComponent<NpcFollower>()?.ServerComeBack();
+        SayClientRpc("Ay, kusura bakmayın - saati kaçırmışım, geliyorum!");
+        TripManager.Instance?.ServerLostPassengerFound(PassengerName);
     }
 
     // Server: back to the pool (left the destination, or the trip ended).
@@ -185,7 +250,13 @@ public class Passenger : NetworkBehaviour
             return;
         wantedDrink.Value = 0;
         seatIndex.Value = -1;
+        lost.Value = false;
+        ticketless.Value = false;
+        trouble.Value = 0;
+        withBaby.Value = false;
         inTrip.Value = false;
+        offersTaken = 0;
+        lastOfferTaken = -1000f;
     }
 
     private void HandleInTripChanged(bool previous, bool current) => ApplyVisible();
@@ -217,6 +288,15 @@ public class Passenger : NetworkBehaviour
         return true;
     }
 
+    // Server only - seated now in 'seat' of 'bus' (the bus swapped for another under them).
+    public void ServerMoveSeat(BusInterior bus, int seat)
+    {
+        if (!IsServer || bus == null || bus.GetSeat(seat) == null)
+            return;
+        interior = bus;
+        seatIndex.Value = seat;
+    }
+
     // Server only - getting up to leave the bus (rest stop or arrival). Any open request is
     // dropped; the seat stays theirs (the bus keeps the claim) for when they come back.
     public void Stand()
@@ -231,8 +311,10 @@ public class Passenger : NetworkBehaviour
     // up). A wrong item, or a cup that has mostly spilled, is refused.
     public bool TryServe(DrinkType drink, float cupFill)
     {
-        if (!IsServer || !IsSeated || drink == DrinkType.None || wantedDrink.Value == 0)
+        if (!IsServer || !IsSeated || drink == DrinkType.None)
             return false;
+        if (wantedDrink.Value == 0)
+            return TryOffer(drink, cupFill);
 
         if ((DrinkType)wantedDrink.Value != drink)
         {
@@ -266,6 +348,44 @@ public class Passenger : NetworkBehaviour
         return true;
     }
 
+    // Something they didn't ask for, offered to cheer them up: most take it (less glad than for
+    // what they wanted, and less each time), some don't care for that one, and nobody takes
+    // another right after the last. Refused: no harm done, the conductor keeps it.
+    [SerializeField] private float offeredBonus = 9f;
+    [SerializeField] private float offerCooldown = 90f;
+    private float lastOfferTaken = -1000f;
+    private int offersTaken;
+
+    private bool TryOffer(DrinkType drink, float cupFill)
+    {
+        if (Time.time - lastOfferTaken < offerCooldown)
+        {
+            SayClientRpc("Az önce aldım, sağ olun.");
+            return false;
+        }
+        if (DrinkTypes.CanSpill(drink) && cupFill < minimumCupFill)
+        {
+            SayClientRpc("Yarım bardak mı? Kalsın, teşekkürler.");
+            return false;
+        }
+        // Each passenger likes some things and not others (the same on every offer).
+        uint taste = (uint)(NetworkObjectId * 2654435761UL) ^ ((uint)drink * 40503u);
+        if (taste % 100 < 22)
+        {
+            SayClientRpc($"Teşekkürler, {DrinkTypes.DisplayName(drink).ToLowerInvariant()} sevmem.");
+            return false;
+        }
+        float fill = DrinkTypes.CanSpill(drink) ? Mathf.Clamp01(cupFill) : 1f;
+        serverSatisfaction += offeredBonus * fill * Mathf.Pow(0.6f, offersTaken);
+        offersTaken++;
+        lastOfferTaken = Time.time;
+        nextRequestTime = Mathf.Max(nextRequestTime, Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y) * 0.5f);
+        PushSatisfaction(force: true);
+        string[] thanks = { "Aa, ne ince düşünce, sağ olun!", "Tam da canım çekiyordu, teşekkürler.", "Eksik olmayın!", "Çok naziksiniz." };
+        SayClientRpc(thanks[Random.Range(0, thanks.Length)]);
+        return true;
+    }
+
     // E on a seated passenger: they hand over their ticket to be checked (the fare counts
     // at the end of the trip only for checked tickets).
     public void RequestTicketCheck() => CheckTicketServerRpc();
@@ -276,7 +396,15 @@ public class Passenger : NetworkBehaviour
         if (!IsSeated || ticketChecked.Value)
             return;
         ticketChecked.Value = true;
-        MoneyPopClientRpc(TripManager.Instance != null ? TripManager.Instance.FarePerTicket : 0);
+        int fare = TripManager.Instance != null ? TripManager.Instance.FarePerTicket : 0;
+        MoneyPopClientRpc(fare);
+        if (ticketless.Value)
+        {
+            // Picked up on the way: the ticket is sold here, for the seat they took.
+            ticketless.Value = false;
+            SayClientRpc($"Buyrun, {fare} TL. Bir bilet lütfen.");
+            return;
+        }
         bool rightSeat = seatIndex.Value == TicketSeat;
         SayClientRpc(rightSeat ? "Buyrun, biletim." : $"Buyrun... benim koltuğum {TicketSeat + 1} numaraymış.");
     }
@@ -291,7 +419,7 @@ public class Passenger : NetworkBehaviour
         {
             if (comfortBus == null || !comfortBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 comfortBus = FindAnyObjectByType<Vehicle>();
-            return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort) : 1f;
+            return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort * comfortBus.Mods.ComfortFactor) : 1f; // and its suspension (BusMods)
         }
     }
     private static float MoodPerSecond => comfortBus != null ? comfortBus.Spec.moodPerMinute / 60f : 0f;
@@ -314,7 +442,353 @@ public class Passenger : NetworkBehaviour
     private void Update()
     {
         if (IsServer && IsSpawned && inTrip.Value)
+        {
             UpdateSatisfaction(Time.deltaTime);
+            UpdateTrouble(Time.deltaTime);
+        }
+        ShowTrouble();
+    }
+
+    // --- Trouble on the road ---
+
+    // How much it bothers the passengers around (per second, within NeighborRadius), and
+    // how long before it ends by itself, badly.
+    private const float NeighborRadius = 4.5f;
+
+    private static float NeighborDrain(Trouble t) => t switch
+    {
+        Trouble.Smoking => 0.22f,
+        Trouble.LoudPhone => 0.14f,
+        Trouble.CryingBaby => 0.16f,
+        Trouble.Sick or Trouble.SeriouslyIll or Trouble.AwaitingAmbulance => 0.04f, // worried for them
+        _ => 0f,
+    };
+
+    private static float GivesUpAfter(Trouble t) => t switch
+    {
+        Trouble.Sick => 120f,
+        Trouble.SeriouslyIll => 100f,
+        Trouble.AwaitingAmbulance => float.MaxValue, // TripManager decides
+        _ => 150f,
+    };
+
+    private static string[] Lines(Trouble t) => t switch
+    {
+        Trouble.Sick => new[] { "Başım dönüyor... fenalaştım.", "Muavin bey... biraz su?", "Midem bulanıyor..." },
+        Trouble.SeriouslyIll => new[] { "Göğsüm... sıkışıyor...", "Nefes alamıyorum...", "Yardım edin..." },
+        Trouble.AwaitingAmbulance => new[] { "Ambulans geliyor mu?", "Dayanamıyorum..." },
+        Trouble.Smoking => new[] { "Bir tane yakayım bari...", "(sigarasını tüttürüyor)", "Camı açarım, bir şey olmaz." },
+        Trouble.LoudPhone => new[] { "ALO! DUYAMIYORUM! ALOOO!", "EVET OTOBÜSTEYİM! OTOBÜSTE DİYORUM!", "NE DEDİN? ÇEKMİYOR BURASI!" },
+        Trouble.CryingBaby => new[] { "Ingaaa! Ingaaa!", "Şşşt, tamam yavrum, tamam...", "Susmuyor ki... susuz kaldı galiba." },
+        _ => new string[0],
+    };
+
+    // Server (TripManager): starts it.
+    public void ServerStartTrouble(Trouble t)
+    {
+        if (!IsServer || !IsSeated)
+            return;
+        trouble.Value = (byte)t;
+        if (t == Trouble.CryingBaby)
+            withBaby.Value = true;
+        troubleSince = Time.time;
+        troubleWarned = false;
+        troubleNextLine = Time.time + 9f;
+        string[] lines = Lines(t);
+        if (lines.Length > 0)
+            SayClientRpc(lines[0]);
+    }
+
+    private void UpdateTrouble(float dt)
+    {
+        Trouble t = CurrentTrouble;
+        if (t == Trouble.None)
+            return;
+        if (!IsSeated)
+        {
+            trouble.Value = 0;
+            return;
+        }
+        // The ones around them mind; a sick one feels worse.
+        float drain = NeighborDrain(t);
+        foreach (Passenger other in All)
+        {
+            if (other == this || !other.InTrip || !other.IsSeated)
+                continue;
+            if ((other.transform.position - transform.position).sqrMagnitude < NeighborRadius * NeighborRadius)
+                other.ServerNudgeSatisfaction(-drain * dt);
+        }
+        if (t == Trouble.Sick || t == Trouble.SeriouslyIll)
+            ServerNudgeSatisfaction(-0.15f * dt);
+
+        if (Time.time >= troubleNextLine)
+        {
+            troubleNextLine = Time.time + Random.Range(10f, 16f);
+            string[] lines = Lines(t);
+            if (lines.Length > 0)
+                SayClientRpc(lines[Random.Range(0, lines.Length)]);
+        }
+        // Told once, a smoker finishes it and puts it out by themselves.
+        if (t == Trouble.Smoking && troubleWarned && Time.time - warnedAt > 40f)
+        {
+            SayClientRpc("Tamam, söndürdüm işte.");
+            ServerEndTrouble(true, 15);
+            return;
+        }
+        if (Time.time - troubleSince > GivesUpAfter(t))
+            ServerEndTrouble(false);
+    }
+
+    // Server: seen to (good) or left too long (bad). TripManager keeps the count.
+    public void ServerEndTrouble(bool good, int bonus = 0)
+    {
+        if (!IsServer || trouble.Value == 0)
+            return;
+        Trouble t = CurrentTrouble;
+        trouble.Value = 0;
+        if (good)
+        {
+            serverSatisfaction += t == Trouble.Smoking || t == Trouble.LoudPhone ? -5f : 20f;
+            TripManager.Instance?.ServerTroubleHandled(this, bonus);
+        }
+        else
+        {
+            serverSatisfaction -= t == Trouble.Sick || t == Trouble.SeriouslyIll || t == Trouble.AwaitingAmbulance ? 30f : 0f;
+            SayClientRpc(t switch
+            {
+                Trouble.Sick => "Kimse ilgilenmedi... neyse, geçti.",
+                Trouble.SeriouslyIll or Trouble.AwaitingAmbulance => "Allah'tan geçti... kimse yardım etmedi ama!",
+                Trouble.CryingBaby => "Sonunda uyudu...",
+                _ => "",
+            });
+            TripManager.Instance?.ServerTroubleIgnored(this, t);
+        }
+        PushSatisfaction(force: true);
+    }
+
+    // Server: E from the conductor with 'held' in hand - true if what they held was used up.
+    public bool ServerAttend(DrinkType held)
+    {
+        if (!IsServer || !NeedsAttention)
+            return false;
+        Trouble t = CurrentTrouble;
+        switch (t)
+        {
+            case Trouble.Sick:
+            case Trouble.SeriouslyIll:
+                if (held != DrinkType.Water && held != DrinkType.Cologne)
+                {
+                    SayClientRpc("Su... ya da biraz kolonya, lütfen...");
+                    return false;
+                }
+                if (t == Trouble.SeriouslyIll)
+                {
+                    // Better for a moment - but it's serious: an ambulance (TripManager).
+                    trouble.Value = (byte)Trouble.AwaitingAmbulance;
+                    troubleSince = Time.time;
+                    SayClientRpc("Sağ olun... ama çok kötüyüm, hastaneye gitmem lazım...");
+                    TripManager.Instance?.ServerNeedAmbulance(this);
+                    return true;
+                }
+                SayClientRpc(held == DrinkType.Cologne ? "Oh, kolonya iyi geldi... sağ olun." : "Su iyi geldi, toparlandım. Sağ olun.");
+                ServerEndTrouble(true, 60);
+                return true;
+            case Trouble.Smoking:
+                if (!troubleWarned && Random.value < 0.4f)
+                {
+                    troubleWarned = true;
+                    warnedAt = Time.time;
+                    SayClientRpc("Tamam abi, bitiriyorum şimdi...");
+                    return false;
+                }
+                SayClientRpc("Peki, söndürdüm. Kusura bakmayın.");
+                ServerEndTrouble(true, 30);
+                return false;
+            case Trouble.LoudPhone:
+                SayClientRpc("Pardon pardon... sonra ararım, kapatıyorum.");
+                ServerEndTrouble(true, 30);
+                return false;
+            case Trouble.CryingBaby:
+                if (held != DrinkType.Water && held != DrinkType.Juice)
+                {
+                    SayClientRpc("Bir su ya da meyve suyu olsa, susadı galiba...");
+                    return false;
+                }
+                SayClientRpc("Ay sağ olun, sustu bakın! Çok teşekkürler.");
+                ServerEndTrouble(true, 50);
+                return true;
+        }
+        return false;
+    }
+
+    // Server: a small change that's pushed to the peers only once it adds up.
+    public void ServerNudgeSatisfaction(float amount)
+    {
+        if (!IsServer)
+            return;
+        serverSatisfaction += amount;
+        PushSatisfaction(force: false);
+    }
+
+    // What the conductor should do, for the label and the prompt.
+    public string TroubleHint => CurrentTrouble switch
+    {
+        Trouble.Sick => "Fenalaştı - su ya da kolonya götür",
+        Trouble.SeriouslyIll => "Durumu ağır - su ya da kolonya götür",
+        Trouble.AwaitingAmbulance => "Ambulans bekliyor - emniyet şeridinde dur, dörtlüleri yak",
+        Trouble.Smoking => "Sigara içiyor - uyar",
+        Trouble.LoudPhone => "Telefonda bağırıyor - uyar",
+        Trouble.CryingBaby => "Bebeği ağlıyor - su ya da meyve suyu götür",
+        _ => "",
+    };
+
+    // Every peer: the cigarette's smoke and the baby's crying while they last.
+    private void ShowTrouble()
+    {
+        Trouble t = inTrip.Value ? CurrentTrouble : Trouble.None;
+        bool smoking = t == Trouble.Smoking;
+        if (smoking && smoke == null)
+            smoke = BuildSmoke(transform);
+        if (smoke != null)
+        {
+            var emission = smoke.emission;
+            emission.rateOverTime = smoking ? 9f : 0f;
+            smoke.transform.position = transform.position + Vector3.up * (IsSeated ? 1.45f : 1.7f) + transform.forward * 0.25f;
+        }
+        ShowHeld(t);
+        bool crying = t == Trouble.CryingBaby;
+        if (crying && cry == null)
+        {
+            if (cryClip == null)
+                cryClip = BuildCry();
+            GameObject host = new GameObject("BabyCry");
+            host.transform.SetParent(transform, false);
+            host.transform.localPosition = new Vector3(0f, 1.2f, 0.2f);
+            cry = ProceduralAudio.AddLoopSource(host, cryClip, 1.5f, 18f);
+            cry.volume = 0.5f;
+        }
+        if (cry != null)
+        {
+            if (crying && !cry.isPlaying)
+                cry.Play();
+            else if (!crying && cry.isPlaying)
+                cry.Stop();
+        }
+    }
+
+    // The baby in their lap (or arms, standing); the phone at the ear while they shout into it;
+    // the cigarette in the right hand while they smoke (PropKit's props; a stick for the latter).
+    private void ShowHeld(Trouble t)
+    {
+        bool inArms = inTrip.Value && withBaby.Value;
+        if (inArms && baby == null)
+            baby = PropKit.Spawn("Prop_Baby", transform);
+        if (baby != null)
+        {
+            if (baby.activeSelf != inArms)
+                baby.SetActive(inArms);
+            baby.transform.localPosition = IsSeated ? new Vector3(0f, 1.02f, 0.22f) : new Vector3(0.05f, 1.12f, 0.24f);
+            baby.transform.localRotation = Quaternion.Euler(0f, 0f, IsSeated ? 0f : 8f);
+        }
+
+        if (headBone == null || handBone == null)
+        {
+            foreach (Transform bone in GetComponentsInChildren<Transform>(true))
+            {
+                if (bone.name == "Head") headBone = bone;
+                else if (bone.name == "Hand.R") handBone = bone;
+            }
+        }
+        bool calling = t == Trouble.LoudPhone && headBone != null;
+        if (calling && phoneAtEar == null)
+            phoneAtEar = PropKit.Spawn("Prop_Phone", transform);
+        if (phoneAtEar != null)
+        {
+            if (phoneAtEar.activeSelf != calling)
+                phoneAtEar.SetActive(calling);
+            if (calling)
+            {
+                // Upright against the right ear, its screen to the cheek.
+                phoneAtEar.transform.SetPositionAndRotation(headBone.position + transform.right * 0.085f + transform.forward * 0.015f,
+                    Quaternion.LookRotation((transform.up * 0.9f + transform.forward * 0.35f).normalized, -transform.right));
+            }
+        }
+
+        bool smoking = t == Trouble.Smoking && handBone != null;
+        if (smoking && cigarette == null)
+        {
+            cigarette = RuntimeMaterials.Primitive(PrimitiveType.Cylinder);
+            Destroy(cigarette.GetComponent<Collider>());
+            cigarette.name = "Cigarette";
+            cigarette.transform.SetParent(handBone, false);
+            cigarette.transform.localPosition = new Vector3(0f, 0.08f, 0.03f);
+            cigarette.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            cigarette.transform.localScale = new Vector3(0.009f, 0.04f, 0.009f) / Mathf.Max(0.0001f, handBone.lossyScale.x);
+            Renderer paper = cigarette.GetComponent<Renderer>();
+            paper.material.SetColor("_BaseColor", new Color(0.95f, 0.93f, 0.88f));
+            paper.material.EnableKeyword("_EMISSION");
+            paper.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        }
+        if (cigarette != null && cigarette.activeSelf != smoking)
+            cigarette.SetActive(smoking);
+    }
+
+    private static ParticleSystem BuildSmoke(Transform parent)
+    {
+        GameObject host = new GameObject("CigaretteSmoke");
+        host.transform.SetParent(parent, false);
+        ParticleSystem system = host.AddComponent<ParticleSystem>();
+        system.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        var main = system.main;
+        main.loop = true;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(1.8f, 2.8f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(0.1f, 0.25f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.08f, 0.16f);
+        main.startColor = new Color(0.8f, 0.8f, 0.82f, 0.35f);
+        main.gravityModifier = -0.03f;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        main.maxParticles = 80;
+        var shape = system.shape;
+        shape.shapeType = ParticleSystemShapeType.Sphere;
+        shape.radius = 0.02f;
+        var size = system.sizeOverLifetime;
+        size.enabled = true;
+        size.size = new ParticleSystem.MinMaxCurve(1f, AnimationCurve.Linear(0f, 0.5f, 1f, 3f));
+        var color = system.colorOverLifetime;
+        color.enabled = true;
+        Gradient fade = new Gradient();
+        fade.SetKeys(new[] { new GradientColorKey(Color.white, 0f), new GradientColorKey(Color.white, 1f) },
+            new[] { new GradientAlphaKey(0f, 0f), new GradientAlphaKey(1f, 0.15f), new GradientAlphaKey(0f, 1f) });
+        color.color = fade;
+        var emission = system.emission;
+        emission.rateOverTime = 0f;
+        ParticleSystemRenderer renderer = host.GetComponent<ParticleSystemRenderer>();
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        Material material = BusSpray.BuildMaterial();
+        if (material != null)
+            renderer.sharedMaterial = material;
+        system.Play();
+        return system;
+    }
+
+    // A baby's cry: wailing bursts that rise and fall, with a breath between (2.4 s, looped).
+    private static AudioClip BuildCry()
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(rate * 2.4f);
+        float[] samples = new float[length];
+        double phase = 0.0;
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float burst = Mathf.Repeat(t, 1.2f);
+            float envelope = burst < 0.95f ? Mathf.Sin(Mathf.PI * burst / 0.95f) : 0f; // a breath after each
+            float hz = 420f + 140f * Mathf.Sin(Mathf.PI * burst / 0.95f) + 20f * Mathf.Sin(2f * Mathf.PI * 7f * t);
+            phase += 2.0 * System.Math.PI * hz / rate;
+            float p = (float)phase;
+            samples[i] = envelope * (Mathf.Sin(p) + 0.5f * Mathf.Sin(2f * p) + 0.3f * Mathf.Sin(3f * p) + 0.15f * Mathf.Sin(4f * p));
+        }
+        return ProceduralAudio.ToClip("BabyCry", samples, 0.6f);
     }
 
     private void UpdateSatisfaction(float dt)
@@ -467,6 +941,10 @@ public class Passenger : NetworkBehaviour
         float value = satisfaction.Value;
 
         var text = new System.Text.StringBuilder();
+        if (IsLost && distance < 25f)
+            text.Append("<color=#F2D24B><b>Kayboldu!</b> E ile otobüse çağır</color>\n");
+        if (CurrentTrouble != Trouble.None && distance < 12f)
+            text.Append($"<color=#FF8A5C><b>{TroubleHint}</b></color>\n");
         if (speaking)
             text.Append($"<color=#FFFFFF><i>\"{speech}\"</i></color>\n");
         if (lookedAt)
@@ -474,20 +952,21 @@ public class Passenger : NetworkBehaviour
             if (WantedDrink != DrinkType.None)
                 text.Append($"<color=#FFD58A>{DrinkTypes.DisplayName(WantedDrink)} istiyor ({RequestSecondsLeft:0})</color>\n");
             if (IsSeated && !TicketChecked)
-                text.Append("<color=#9FD3FF>Bileti kontrol edilmedi</color>\n");
+                text.Append(IsTicketless ? "<color=#FFB15C>Biletsiz - bilet kesilecek</color>\n" : "<color=#9FD3FF>Bileti kontrol edilmedi</color>\n");
             string color = value >= 70f ? "#6BE36B" : value >= 40f ? "#F2D24B" : "#F25A4B";
             text.Append($"<color={color}>Memnuniyet %{value:0}</color>");
         }
         label.text = text.ToString();
 
         // The icon: the most pressing thing about them, hidden while their words show.
-        WorldIcons.Kind? kind = WantedDrink != DrinkType.None ? WorldIcons.Kind.Drink
+        WorldIcons.Kind? kind = IsLost || CurrentTrouble != Trouble.None ? WorldIcons.Kind.Warning
+            : WantedDrink != DrinkType.None ? WorldIcons.Kind.Drink
             : IsSeated && !TicketChecked ? WorldIcons.Kind.Ticket
             : value < 40f ? WorldIcons.Kind.Unhappy
             : (WorldIcons.Kind?)null;
         if (icon != null)
         {
-            icon.enabled = kind.HasValue && !lookedAt && distance < 40f;
+            icon.enabled = kind.HasValue && !lookedAt && distance < (IsLost ? 120f : 40f);
             if (kind.HasValue)
                 icon.sprite = WorldIcons.Get(kind.Value);
         }

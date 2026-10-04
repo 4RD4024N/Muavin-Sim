@@ -2,8 +2,9 @@ using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
 
-// Road signs along the fixed Ankara - Kırıkkale route (Assets/Models/environment/RoadSigns.glb),
-// set up on every peer alike from the route's center line and the trip's lines:
+// Road signs along the active fixed route (Assets/Models/environment/RoadSigns.glb), set up on
+// every peer alike from the route's center line and the trip's lines on it - again when
+// another route becomes the road (RouteSet.Changed); they move with the world (WorldOrigin):
 //   - a kilometer stone every km on the right, counted from the terminal
 //   - the speed limit leaving the terminal and every 10 km
 //   - a blue distance sign every 6 km: the next three towns the lines go to, and how far
@@ -36,29 +37,71 @@ public class RouteSigns : MonoBehaviour
         }
     }
 
-    private void Awake() => Instance = this;
+    private GameObject kit;
 
-    private void Start()
+    private void Awake()
     {
+        Instance = this;
+        WorldOrigin.Shifted += OnWorldShifted;
+        RouteSet.Changed += Build;
+    }
+
+    private void OnDestroy()
+    {
+        WorldOrigin.Shifted -= OnWorldShifted;
+        RouteSet.Changed -= Build;
+        if (Instance == this)
+            Instance = null;
+    }
+
+    // The signs stand in the world: they move with it.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        transform.position += delta;
+        for (int i = 0; i < placed.Count; i++)
+        {
+            (GameObject sign, Bounds bounds) = placed[i];
+            bounds.center += delta;
+            placed[i] = (sign, bounds);
+        }
+    }
+
+    private void Start() => Build();
+
+    // The signs of the active route (the last route's taken down first).
+    private void Build()
+    {
+        foreach ((GameObject sign, Bounds _) in placed)
+        {
+            if (sign != null)
+                Destroy(sign);
+        }
+        placed.Clear();
         RoadGenerator road = RoadGenerator.Instance;
         TripManager trip = TripManager.Instance;
         if (signsModel == null || road == null || !road.IsFixedRoute)
             return;
-        GameObject kit = Instantiate(signsModel, new Vector3(0f, -500f, 0f), Quaternion.identity, transform);
-        kit.name = "RoadSignKit";
-        foreach (Transform child in kit.transform)
-            kinds[child.name] = child.gameObject;
-        kit.SetActive(false);
+        if (kit == null)
+        {
+            kit = Instantiate(signsModel, new Vector3(0f, -500f, 0f), Quaternion.identity, transform);
+            kit.name = "RoadSignKit";
+            foreach (Transform child in kit.transform)
+                kinds[child.name] = child.gameObject;
+            kit.SetActive(false);
+        }
 
         float start = road.StartDistance;
         float end = road.RouteLength - 50f;
 
-        // Where the lines end: the towns, by how far they are from the terminal.
+        // Where the lines on this route end: the towns, by how far they are from the terminal.
         var towns = new List<(string name, float at)>();
         if (trip != null)
         {
             foreach (TripManager.Line line in trip.Lines)
-                towns.Add((line.destination.ToUpper(Turkish), line.length));
+            {
+                if (line.route == RouteSet.ActiveIndex)
+                    towns.Add((line.destination.ToUpper(Turkish), line.length));
+            }
         }
         towns.Sort((a, b) => a.at.CompareTo(b.at));
 
@@ -109,7 +152,7 @@ public class RouteSigns : MonoBehaviour
         if (!kinds.TryGetValue(kind, out GameObject template) || !road.SampleRoute(distance, out Vector3 center, out Vector3 direction))
             return null;
         Vector3 right = Vector3.Cross(Vector3.up, direction).normalized;
-        Vector3 at = center + right * (road.RoadWidth * 0.5f + sideGap + extraGap);
+        Vector3 at = center + right * (road.RightEdgeAt(distance) + sideGap + extraGap);
         at.y = GroundY(at, center.y);
         GameObject sign = Instantiate(template, at, Quaternion.LookRotation(direction, Vector3.up), transform);
         sign.name = kind;

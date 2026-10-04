@@ -607,7 +607,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: d5a57f767e5e46a458fc5d3c628d0cbb, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Unity.Netcode.Runtime::Unity.Netcode.NetworkObject
-  GlobalObjectIdHash: 1620001789
+  GlobalObjectIdHash: 3326460055
   InScenePlacedSourceGlobalObjectIdHash: 0
   m_InScenePlacedDisabledByDefault: 0
   DeferredDespawnTick: 0
@@ -681,12 +681,15 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::PlayerController
   ShowTopMostFoldoutHeaderGroup: 1
-  moveSpeed: 5
-  sprintSpeed: 8
-  crouchSpeed: 2.5
-  rotationSpeed: 10
+  moveSpeed: 4.2
+  sprintSpeed: 6.6
+  crouchSpeed: 2.1
+  rotationSpeed: 7
   gravity: -9.81
-  jumpHeight: 1.2
+  jumpHeight: 0.9
+  groundAcceleration: 9
+  groundDeceleration: 13
+  airControl: 0.25
   crouchHeight: 1
   interactRange: 3
   cameraTransform: {fileID: 6637335083032756257}
@@ -717,6 +720,7 @@ MonoBehaviour:
   vehicleCameraLocalEuler: {x: 18, y: 0, z: 0}
   cockpitMaxYaw: 160
   cockpitPitchRange: {x: -50, y: 65}
+  mirrorLean: {x: 0.22, y: 0, z: 0.22}
   placementRange: 4
   knockedDownSeconds: 3.5
   rideSpillThreshold: 1.8

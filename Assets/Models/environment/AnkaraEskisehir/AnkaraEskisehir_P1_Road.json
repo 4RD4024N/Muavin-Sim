@@ -1,0 +1,648 @@
+{
+ "part": "AnkaraEskisehir_P1",
+ "title": "Ankara - Sincan",
+ "index": 1,
+ "units": "1 unit = 1 m; +Y north, +Z up (Blender); glb is +Y up",
+ "driving_side": "right",
+ "start": {
+  "lat": 39.918199,
+  "lon": 32.812063,
+  "elevation_m_abs": 880.8747727806791
+ },
+ "start_heading_deg": 359.6725546122169,
+ "end": {
+  "lat": 39.88859226629425,
+  "lon": 32.66889149946697,
+  "elevation_m_abs": 892.9402040024629,
+  "heading_deg": 228.21687750861145,
+  "local_m": {
+   "x": -12209.99927507274,
+   "y": -3292.123129863225,
+   "z": 12.065431221783797
+  }
+ },
+ "offset_from_prev_end_m": {
+  "x": 0.0,
+  "y": 0.0,
+  "z": 0.0
+ },
+ "origin_in_prev_local_m": null,
+ "length_m": 13942.32963725329,
+ "section_spacing_m": 8.0,
+ "node_count": 1744,
+ "global_km_start": 0.0,
+ "cross_section_m": {
+  "asphalt": [
+   -6,
+   6
+  ],
+  "shoulder_R": [
+   6,
+   8.5
+  ],
+  "guardrail_R": 9.3,
+  "shoulder_L_in": [
+   -8,
+   -6
+  ],
+  "median": [
+   -12,
+   -8
+  ],
+  "median_barrier": -10,
+  "shoulder_Opp_in": [
+   -14,
+   -12
+  ],
+  "asphalt_Opp": [
+   -26,
+   -14
+  ],
+  "shoulder_Opp_out": [
+   -28.5,
+   -26
+  ],
+  "guardrail_L": -29.3
+ },
+ "towns": [
+  {
+   "name": "Ankara (AŞTİ)",
+   "km": 0.0,
+   "type": "anchor"
+  },
+  {
+   "name": "Sincan (D200 en yakın nokta)",
+   "km": 13.94,
+   "type": "anchor"
+  }
+ ],
+ "neighbourhoods": [
+  {
+   "name": "Balgat",
+   "km": 0.0,
+   "dist_to_road_m": 1409
+  },
+  {
+   "name": "Nasuh Akar",
+   "km": 0.0,
+   "dist_to_road_m": 1192
+  },
+  {
+   "name": "Yukarı Bahçelievler",
+   "km": 0.07,
+   "dist_to_road_m": 1254
+  },
+  {
+   "name": "Emek",
+   "km": 0.1,
+   "dist_to_road_m": 600
+  },
+  {
+   "name": "Beştepe",
+   "km": 0.23,
+   "dist_to_road_m": 326
+  },
+  {
+   "name": "Kızılırmak",
+   "km": 0.69,
+   "dist_to_road_m": 1326
+  },
+  {
+   "name": "Söğütözü",
+   "km": 1.85,
+   "dist_to_road_m": 529
+  },
+  {
+   "name": "Mustafa Kemal",
+   "km": 4.29,
+   "dist_to_road_m": 708
+  },
+  {
+   "name": "Ümit",
+   "km": 11.54,
+   "dist_to_road_m": 1081
+  },
+  {
+   "name": "Koru",
+   "km": 13.01,
+   "dist_to_road_m": 583
+  }
+ ],
+ "files": [
+  "AnkaraEskisehir_P1_Road.glb",
+  "AnkaraEskisehir_P1_Road.blend"
+ ],
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "details": {
+  "lane_add_R_km": [
+   [
+    1.343,
+    2.271
+   ],
+   [
+    3.103,
+    7.071
+   ],
+   [
+    8.318,
+    9.31
+   ],
+   [
+    9.758,
+    10.814
+   ],
+   [
+    11.806,
+    12.286
+   ],
+   [
+    12.318,
+    13.79
+   ]
+  ],
+  "lane_add_L_km": [
+   [
+    1.343,
+    2.527
+   ],
+   [
+    3.167,
+    4.255
+   ],
+   [
+    4.287,
+    4.991
+   ],
+   [
+    5.023,
+    6.847
+   ],
+   [
+    6.879,
+    7.199
+   ],
+   [
+    8.19,
+    9.598
+   ],
+   [
+    9.79,
+    10.91
+   ],
+   [
+    11.102,
+    11.71
+   ],
+   [
+    11.934,
+    13.278
+   ],
+   [
+    13.502,
+    13.854
+   ]
+  ],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "structures": [
+   {
+    "type": "bridge",
+    "km_start": 1.279,
+    "km_end": 1.311,
+    "name": "Sakıp Sabancı Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 2.303,
+    "km_end": 2.303,
+    "name": "Sakıp Sabancı Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 3.103,
+    "km_end": 3.103,
+    "name": "Sakıp Sabancı Bulvarı"
+   },
+   {
+    "type": "bridge",
+    "km_start": 7.007,
+    "km_end": 7.007,
+    "name": "Sakıp Sabancı Bulvarı"
+   },
+   {
+    "type": "viaduct",
+    "km_start": 12.414,
+    "km_end": 13.182,
+    "name": "Dumlupınar Bulvarı"
+   }
+  ],
+  "overpasses": [
+   {
+    "id": 8740675,
+    "hw": "footway",
+    "name": "",
+    "km": 9.326
+   },
+   {
+    "id": 1016279401,
+    "hw": "footway",
+    "name": "",
+    "km": 10.494
+   },
+   {
+    "id": 1222762899,
+    "hw": "footway",
+    "name": "",
+    "km": 10.494
+   },
+   {
+    "id": 225379814,
+    "hw": "footway",
+    "name": "",
+    "km": 11.958
+   }
+  ],
+  "ramps": [
+   {
+    "id": 4636816,
+    "type": "primary_link",
+    "name": "Etimesgut;Sincan;Ümitköy;Eskişehir",
+    "side": "R",
+    "len": 308,
+    "loop": false,
+    "km": 3.367
+   },
+   {
+    "id": 4636820,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 390,
+    "loop": false,
+    "km": 9.974
+   },
+   {
+    "id": 4636835,
+    "type": "primary_link",
+    "name": "Balgat; Yüzüncü Yıl; Çukurambar",
+    "side": "L",
+    "len": 369,
+    "loop": false,
+    "km": 3.335
+   },
+   {
+    "id": 22945110,
+    "type": "primary_link",
+    "name": "Söğütözü;Beştepe",
+    "side": "L",
+    "len": 277,
+    "loop": false,
+    "km": 2.775
+   },
+   {
+    "id": 26008907,
+    "type": "trunk_link",
+    "name": "Çayyolu;Alacaatlı;Bağlıca;Etimesgut",
+    "side": "L",
+    "len": 230,
+    "loop": false,
+    "km": 13.23
+   },
+   {
+    "id": 28264294,
+    "type": "trunk_link",
+    "name": "Şehir Merkezi;Samsun",
+    "side": "L",
+    "len": 215,
+    "loop": true,
+    "km": 9.79
+   },
+   {
+    "id": 28264295,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 331,
+    "loop": true,
+    "km": 9.774
+   },
+   {
+    "id": 28264296,
+    "type": "trunk_link",
+    "name": "Konutkent;Eskişehir;Ümitköy",
+    "side": "R",
+    "len": 333,
+    "loop": true,
+    "km": 9.622
+   },
+   {
+    "id": 28264297,
+    "type": "trunk_link",
+    "name": "Otogar;Ümitköy;Etimesgut;Sincan",
+    "side": "L",
+    "len": 344,
+    "loop": true,
+    "km": 9.606
+   },
+   {
+    "id": 28264298,
+    "type": "trunk_link",
+    "name": "Şehir Merkezi;Samsun;Konya",
+    "side": "L",
+    "len": 367,
+    "loop": false,
+    "km": 9.454
+   },
+   {
+    "id": 28285147,
+    "type": "primary_link",
+    "name": "Havalimanı;Samsun;İstanbul",
+    "side": "R",
+    "len": 444,
+    "loop": false,
+    "km": 2.863
+   },
+   {
+    "id": 28285212,
+    "type": "primary_link",
+    "name": "Etimesgut;Sincan;Ümitköy;Eskişehir",
+    "side": "R",
+    "len": 266,
+    "loop": true,
+    "km": 3.047
+   },
+   {
+    "id": 28285221,
+    "type": "primary_link",
+    "name": "Havalimanı;Samsun;Atatürk Orman Çiftliği",
+    "side": "L",
+    "len": 211,
+    "loop": true,
+    "km": 2.999
+   },
+   {
+    "id": 28285222,
+    "type": "primary_link",
+    "name": "Söğütözü;Beştepe;Otogar (AŞTİ)",
+    "side": "L",
+    "len": 268,
+    "loop": true,
+    "km": 3.191
+   },
+   {
+    "id": 51280820,
+    "type": "primary_link",
+    "name": "Bangabandhu Bulvarı",
+    "side": "L",
+    "len": 70,
+    "loop": false,
+    "km": 12.766
+   },
+   {
+    "id": 51885587,
+    "type": "trunk_link",
+    "name": "Otogar;Sincan;Etimesgut",
+    "side": "R",
+    "len": 371,
+    "loop": false,
+    "km": 9.438
+   },
+   {
+    "id": 67605346,
+    "type": "primary_link",
+    "name": "Balgat;Çukurambar;Yüzüncüyıl",
+    "side": "R",
+    "len": 339,
+    "loop": true,
+    "km": 3.231
+   },
+   {
+    "id": 124897271,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 238,
+    "loop": false,
+    "km": 1.159
+   },
+   {
+    "id": 124897356,
+    "type": "primary_link",
+    "name": "",
+    "side": "L",
+    "len": 41,
+    "loop": false,
+    "km": 1.335
+   },
+   {
+    "id": 124897367,
+    "type": "primary_link",
+    "name": "",
+    "side": "L",
+    "len": 293,
+    "loop": false,
+    "km": 1.087
+   },
+   {
+    "id": 217928137,
+    "type": "trunk_link",
+    "name": "1596. Cadde",
+    "side": "L",
+    "len": 339,
+    "loop": false,
+    "km": 8.15
+   },
+   {
+    "id": 227093902,
+    "type": "secondary_link",
+    "name": "Ankaralılar Caddesi",
+    "side": "L",
+    "len": 31,
+    "loop": false,
+    "km": 11.494
+   },
+   {
+    "id": 227093913,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 26,
+    "loop": false,
+    "km": 11.414
+   },
+   {
+    "id": 240916495,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 417,
+    "loop": false,
+    "km": 13.246
+   },
+   {
+    "id": 240916496,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "L",
+    "len": 467,
+    "loop": false,
+    "km": 12.334
+   },
+   {
+    "id": 240916500,
+    "type": "trunk_link",
+    "name": "Dumlupınar Bulvarı",
+    "side": "R",
+    "len": 471,
+    "loop": false,
+    "km": 12.326
+   },
+   {
+    "id": 240916501,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 81,
+    "loop": false,
+    "km": 12.862
+   },
+   {
+    "id": 454545723,
+    "type": "primary_link",
+    "name": "Bangabandhu Bulvarı",
+    "side": "L",
+    "len": 72,
+    "loop": false,
+    "km": 12.854
+   },
+   {
+    "id": 749262026,
+    "type": "trunk_link",
+    "name": "Söğütözü;Otogar",
+    "side": "L",
+    "len": 343,
+    "loop": false,
+    "km": 7.742
+   },
+   {
+    "id": 824996402,
+    "type": "trunk_link",
+    "name": "Ümitköy;Çevreyolu",
+    "side": "L",
+    "len": 179,
+    "loop": true,
+    "km": 7.918
+   },
+   {
+    "id": 911000552,
+    "type": "trunk_link",
+    "name": "Ümitköy;Çevreyolu;Eskişehir",
+    "side": "R",
+    "len": 414,
+    "loop": false,
+    "km": 8.102
+   },
+   {
+    "id": 911000553,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 173,
+    "loop": false,
+    "km": 7.63
+   },
+   {
+    "id": 911000556,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 129,
+    "loop": false,
+    "km": 7.43
+   },
+   {
+    "id": 1147386384,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "L",
+    "len": 38,
+    "loop": true,
+    "km": 3.791
+   },
+   {
+    "id": 1207800339,
+    "type": "secondary_link",
+    "name": "Ankaralılar Caddesi",
+    "side": "L",
+    "len": 86,
+    "loop": false,
+    "km": 11.406
+   },
+   {
+    "id": 1420065644,
+    "type": "primary_link",
+    "name": "",
+    "side": "L",
+    "len": 20,
+    "loop": false,
+    "km": 12.798
+   },
+   {
+    "id": 1420065645,
+    "type": "trunk_link",
+    "name": "Konutkent;Çevre Yolu;Eskişehir",
+    "side": "R",
+    "len": 41,
+    "loop": false,
+    "km": 12.854
+   },
+   {
+    "id": 1420065646,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 43,
+    "loop": false,
+    "km": 12.726
+   },
+   {
+    "id": 1450930899,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 193,
+    "loop": true,
+    "km": 7.223
+   },
+   {
+    "id": 1450930900,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 201,
+    "loop": true,
+    "km": 6.999
+   },
+   {
+    "id": 1450930901,
+    "type": "primary_link",
+    "name": "",
+    "side": "R",
+    "len": 248,
+    "loop": false,
+    "km": 6.863
+   }
+  ],
+  "registration": {
+   "shift_median_m": 0.3,
+   "shift_p90_m": 3.2,
+   "ramp_skips": {
+    "far": 33,
+    "median": 2,
+    "short": 3,
+    "end": 2
+   },
+   "n_ways": 353
+  }
+ }
+}

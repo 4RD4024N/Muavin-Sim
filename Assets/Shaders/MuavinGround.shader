@@ -236,6 +236,16 @@ Shader "MuavinSim/Ground"
                     normalWS = normalize(normalWS + half3(slope.x, 0.0, slope.y) * (0.35 * rippling));
                 }
 
+                // Snow: lying white on what faces up, patchy while it settles, matte.
+                if (_MuavinSnow > 0.01)
+                {
+                    float drift = MuavinFbm(ground / 6.0 + 21.7, SNAP_TILES / 6.0);
+                    half snowy = smoothstep(0.25, 0.6, drift + _MuavinSnow * 0.9 - 0.45) * saturate(_MuavinSnow * 1.5) * up;
+                    albedo = lerp(albedo, half3(0.86, 0.88, 0.92), snowy);
+                    smoothness = lerp(smoothness, 0.25, snowy);
+                    normalWS = normalize(lerp(normalWS, n, snowy * 0.7));
+                }
+
                 SurfaceData surface = (SurfaceData)0;
                 surface.albedo = albedo;
                 surface.metallic = 0.0;

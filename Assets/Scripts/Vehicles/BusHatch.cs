@@ -7,6 +7,7 @@ public class BusHatch : Interactable
     [SerializeField] private int index;
 
     public int Index => index;
+    public override bool OnBusOutside => true;
 
     public override void Interact(GameObject interactor) => BusHatches.Instance?.ToggleServerRpc(index);
 }

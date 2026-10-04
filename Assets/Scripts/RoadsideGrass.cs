@@ -34,12 +34,48 @@ public class RoadsideGrass : MonoBehaviour
     private float totalWeight;
     private Bounds? cleared; // a stop's footprint: no grass in it
 
-    private void Awake() => Instance = this;
+    private void Awake()
+    {
+        Instance = this;
+        WorldOrigin.Shifted += OnWorldShifted;
+        RouteSet.Changed += OnRouteChanged;
+    }
 
     private void OnDestroy()
     {
+        WorldOrigin.Shifted -= OnWorldShifted;
+        RouteSet.Changed -= OnRouteChanged;
         if (Instance == this)
             Instance = null;
+    }
+
+    // The world's origin moved (WorldOrigin): the clumps move with the ground they stand on.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        if (cleared.HasValue)
+            cleared = new Bounds(cleared.Value.center + delta, cleared.Value.size);
+        foreach (List<Matrix4x4>[] chunk in chunks.Values)
+        {
+            foreach (List<Matrix4x4> list in chunk)
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    Matrix4x4 m = list[i];
+                    m.m03 += delta.x;
+                    m.m13 += delta.y;
+                    m.m23 += delta.z;
+                    list[i] = m;
+                }
+            }
+        }
+        dirty = true;
+    }
+
+    private void OnRouteChanged()
+    {
+        chunks.Clear();
+        dirty = true;
+        progress = float.NaN;
     }
 
     // No grass in 'area' (a stop's footprint, world space) from now on; null lifts it. The

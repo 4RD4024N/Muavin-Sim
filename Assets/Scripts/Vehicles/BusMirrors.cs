@@ -1,30 +1,30 @@
 using UnityEngine;
+using UnityEngine.Rendering;
 using UnityEngine.Rendering.Universal;
 
-// The bus's outside mirrors, working: each glass shows what a mirror there would - a camera at
-// the driver's eye reflected in the glass's plane, looking through it, the near plane laid on
-// the glass (oblique), rendered into a texture on the glass, flipped left to right. The glass
-// is set a few degrees in toward the bus (adjustment) and down (tilt), so it shows down the bus's side to the
-// road behind. The eye: the local player's head when they drive this bus in the cockpit view,
-// else the driver's seat's eye point.
+// The bus's outside mirrors, working: each glass shows the road behind, as a bus's convex mirror
+// does - a camera on the glass looking back along the bus's side, its picture rendered into a
+// texture on the glass, flipped left to right. Both show the same wide view whichever side
+// they're on (the far one on the door side isn't narrower): the bus's own flank down the inner
+// edge (bodyShare of the width), the lane beside it and the road behind, a little down so the
+// horizon sits above the middle. The mirrors' own arms and heads are left out of the picture.
 // Rendered only with the local camera nearby - in the cab, or someone standing at the front.
 public class BusMirrors : MonoBehaviour
 {
     [SerializeField] private Renderer[] glasses = new Renderer[0];   // a quad each, facing back
-    [SerializeField] private Transform driverEye;
-    [SerializeField] private float adjustment = 12f;  // degrees the glass turns in toward the bus
-    [SerializeField] private float tilt = 11f;        // and down (the eye is under the glass: down the road, not the sky)
+    [SerializeField] private float viewAngle = 32f;   // vertical field of view (degrees): a convex glass
+    [SerializeField] private float bodyShare = 0.2f;  // how much of the width the bus's own side takes
+    [SerializeField] private float downTilt = 3.5f;   // degrees the view points below level
     [SerializeField] private int resolution = 384;    // texture height; width by the glass's shape
     [SerializeField] private float activeDistance = 25f;
 
     private Camera[] cameras = new Camera[0];
     private RenderTexture[] textures = new RenderTexture[0];
-    private Vehicle vehicle;
+    private Renderer[] ownParts = new Renderer[0];   // the mirrors' arms, heads and glasses
     private float nextCheck;
 
     private void Start()
     {
-        vehicle = GetComponent<Vehicle>();
         cameras = new Camera[glasses.Length];
         textures = new RenderTexture[glasses.Length];
         for (int i = 0; i < glasses.Length; i++)
@@ -48,7 +48,7 @@ public class BusMirrors : MonoBehaviour
             Camera camera = holder.AddComponent<Camera>();
             camera.targetTexture = textures[i];
             camera.enabled = false;
-            camera.nearClipPlane = 0.05f;
+            camera.nearClipPlane = 0.12f; // clear of the mirror's own housing
             camera.farClipPlane = 600f;
             camera.depth = -10f;
             var data = holder.AddComponent<UniversalAdditionalCameraData>();
@@ -58,14 +58,41 @@ public class BusMirrors : MonoBehaviour
             data.requiresColorTexture = false;
             cameras[i] = camera;
         }
+
+        var parts = new System.Collections.Generic.List<Renderer>();
+        foreach (Renderer renderer in GetComponentsInChildren<Renderer>(true))
+        {
+            if (renderer.name.StartsWith("Mirror"))
+                parts.Add(renderer);
+        }
+        ownParts = parts.ToArray();
+        RenderPipelineManager.beginCameraRendering += HideOwnParts;
+        RenderPipelineManager.endCameraRendering += ShowOwnParts;
     }
 
     private void OnDestroy()
     {
+        RenderPipelineManager.beginCameraRendering -= HideOwnParts;
+        RenderPipelineManager.endCameraRendering -= ShowOwnParts;
         foreach (RenderTexture texture in textures)
         {
             if (texture != null)
                 texture.Release();
+        }
+    }
+
+    // A mirror doesn't see itself (or the other one's back).
+    private void HideOwnParts(ScriptableRenderContext context, Camera camera) => SetPartsHidden(camera, true);
+    private void ShowOwnParts(ScriptableRenderContext context, Camera camera) => SetPartsHidden(camera, false);
+
+    private void SetPartsHidden(Camera camera, bool hidden)
+    {
+        if (System.Array.IndexOf(cameras, camera) < 0)
+            return;
+        foreach (Renderer part in ownParts)
+        {
+            if (part != null)
+                part.forceRenderingOff = hidden;
         }
     }
 
@@ -86,55 +113,31 @@ public class BusMirrors : MonoBehaviour
             }
         }
 
-        bool driving = vehicle != null && vehicle.IsOccupied && vehicle.IsSpawned
-                       && vehicle.DriverClientId == vehicle.NetworkManager.LocalClientId;
-        // The driver's own head in the cockpit view (it turns and leans); else the seat's eye
-        // point (the outside camera, someone else driving, or nobody).
-        Vector3 eye = driverEye != null ? driverEye.position : viewer.transform.position;
-        if (driving && (viewer.transform.position - eye).sqrMagnitude < 1f)
-            eye = viewer.transform.position;
         for (int i = 0; i < cameras.Length; i++)
         {
             if (cameras[i] != null && cameras[i].enabled && glasses[i] != null)
-                Aim(cameras[i], glasses[i].transform, eye);
+                Aim(cameras[i], glasses[i].transform);
         }
     }
 
-    private void Aim(Camera camera, Transform glass, Vector3 eye)
+    private void Aim(Camera camera, Transform glass)
     {
-        Vector3 center = glass.position;
-        // The glass faces the driver; turned in toward the bus by the adjustment.
-        Vector3 normal = glass.forward;
-        if (Vector3.Dot(eye - center, normal) < 0f)
-            normal = -normal;
-        Vector3 inward = Vector3.ProjectOnPlane(transform.position - center, transform.up);
-        float turn = Mathf.Sign(Vector3.Dot(Vector3.Cross(normal, inward), transform.up)) * adjustment;
-        normal = Quaternion.AngleAxis(turn, transform.up) * normal;
-        Vector3 across = Vector3.Cross(normal, transform.up).normalized;
-        normal = Quaternion.AngleAxis(-tilt, across) * normal;
+        Vector3 up = transform.up;
+        Vector3 back = transform.right; // the bus's front is its local -X
+        // The side this mirror is on, away from the bus's middle.
+        Vector3 outward = transform.forward * Mathf.Sign(Vector3.Dot(glass.position - transform.position, transform.forward));
 
-        // The eye's reflection, looking through the glass's middle.
-        Vector3 mirrored = eye - 2f * Vector3.Dot(eye - center, normal) * normal;
-        Vector3 look = center - mirrored;
-        float distance = look.magnitude;
-        camera.transform.SetPositionAndRotation(mirrored, Quaternion.LookRotation(look, transform.up));
-        float height = Mathf.Abs(glass.lossyScale.y);
         float width = Mathf.Abs(glass.lossyScale.x);
-        camera.aspect = width / Mathf.Max(0.001f, height);
-        camera.fieldOfView = Mathf.Clamp(2f * Mathf.Atan(height * 0.5f / Mathf.Max(0.05f, distance)) * Mathf.Rad2Deg, 5f, 120f);
-        camera.ResetProjectionMatrix();
-
-        // Nothing between the reflected eye and the glass: the near plane on the glass, keeping
-        // the driver's side of it.
-        Vector4 plane = CameraSpacePlane(camera, center, normal);
-        camera.projectionMatrix = camera.CalculateObliqueMatrix(plane);
-    }
-
-    private static Vector4 CameraSpacePlane(Camera camera, Vector3 point, Vector3 normal)
-    {
-        Matrix4x4 world = camera.worldToCameraMatrix;
-        Vector3 p = world.MultiplyPoint(point + normal * 0.01f);
-        Vector3 n = world.MultiplyVector(normal).normalized;
-        return new Vector4(n.x, n.y, n.z, -Vector3.Dot(p, n));
+        float height = Mathf.Max(0.001f, Mathf.Abs(glass.lossyScale.y));
+        camera.aspect = width / height;
+        camera.fieldOfView = viewAngle;
+        // Turned out from straight back so the bus's side fills only the inner bodyShare.
+        float halfWidth = Mathf.Atan(Mathf.Tan(viewAngle * 0.5f * Mathf.Deg2Rad) * camera.aspect) * Mathf.Rad2Deg;
+        float turnOut = halfWidth * (1f - 2f * bodyShare);
+        Vector3 view = Quaternion.AngleAxis(turnOut, up) * back;
+        if (Vector3.Dot(view, outward) < 0f)
+            view = Quaternion.AngleAxis(-turnOut, up) * back;
+        view = Quaternion.AngleAxis(downTilt, Vector3.Cross(up, view)) * view;
+        camera.transform.SetPositionAndRotation(glass.position, Quaternion.LookRotation(view, up));
     }
 }

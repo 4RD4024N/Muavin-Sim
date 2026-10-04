@@ -59,6 +59,8 @@ public class SettingsMenu : MonoBehaviour
     // The bus and the road (the server's): one per DevCommands.Command, in its order.
     [SerializeField] private Button[] commandButtons = new Button[0];
 
+    private Button inviteButton;
+
     // In a game, everyone playing beside the settings (PlayerListPanel).
     private PlayerListPanel playerList;
     private RectTransform settingsCard;
@@ -104,6 +106,20 @@ public class SettingsMenu : MonoBehaviour
         playerList = PlayerListPanel.Build(settingsRoot.transform, new Vector2(320f, 0f), new Vector2(600f, 880f));
         resumeButton?.onClick.AddListener(CloseAll);
         controlsButton?.onClick.AddListener(() => { CloseAll(); ControlsHelp.Show(); });
+        if (controlsButton != null)
+        {
+            // In a Steam game: the friends list to invite from, and the room's code to share.
+            inviteButton = Instantiate(controlsButton.gameObject, controlsButton.transform.parent).GetComponent<Button>();
+            inviteButton.transform.SetSiblingIndex(controlsButton.transform.GetSiblingIndex() + 1);
+            inviteButton.onClick.RemoveAllListeners();
+            inviteButton.onClick.AddListener(() =>
+            {
+                GUIUtility.systemCopyBuffer = SteamHub.LobbyCode;
+                SteamHub.InviteFriends();
+                TripHud.Toast($"Steam oda kodu panoya kopyalandı: {SteamHub.LobbyCode}", WorldIcons.Kind.Info);
+            });
+            inviteButton.gameObject.SetActive(false);
+        }
         mainMenuButton?.onClick.AddListener(() => { CloseAll(); MainMenu.ReturnToMainMenu(); });
         quitButton?.onClick.AddListener(Application.Quit);
 
@@ -145,7 +161,108 @@ public class SettingsMenu : MonoBehaviour
             hourSlider.maxValue = 24f;
             hourSlider.onValueChanged.AddListener(value => WorldEnvironment.Instance?.SetHourServerRpc(value));
         }
+        AddDevExtras();
+        // Taller than the screen (900 high): the rows scroll inside the card instead of running
+        // off its bottom.
+        MakeScrollable(devRoot.transform.Find("DevCard") as RectTransform, 840f);
+        MakeScrollable(settingsCard, 860f); // with the Steam button it may not fit either
         UpdateLabels();
+    }
+
+    // Tools added after the scene's panel was built: snow, and the road's events.
+    private void AddDevExtras()
+    {
+        if (weatherButtons.Length > 0 && weatherButtons[weatherButtons.Length - 1] != null)
+        {
+            Button snow = CloneButton(weatherButtons[weatherButtons.Length - 1], "Karlı");
+            snow.onClick.AddListener(() => WorldEnvironment.Instance?.SetWeatherServerRpc((byte)WorldEnvironment.Weather.Snowy));
+        }
+        Button template = commandButtons.Length > 0 ? commandButtons[commandButtons.Length - 1] : null;
+        if (template == null)
+            return;
+        Transform row = template.transform.parent;
+        AddCommandRow(row, (DevCommands.Command.AccidentAhead, "Kaza (ileride)"), (DevCommands.Command.BreakdownAhead, "Arıza (ileride)"));
+        AddCommandRow(row, (DevCommands.Command.RoadsideStopAhead, "Ara durak (ileride)"), (DevCommands.Command.LosePassenger, "Yolcu kaybolsun"));
+        AddCommandRow(row, (DevCommands.Command.SkipAhead, "10 km ileri"), (DevCommands.Command.OtherRoute, "Diğer güzergâh"));
+        AddCommandRow(row, (DevCommands.Command.PassengerTrouble, "Yolcu olayı"), (DevCommands.Command.TollAhead, "Gişe (ileride)"));
+    }
+
+    // A copy of the row 'like' (its buttons relabelled, wired to these commands), after the rows.
+    private static void AddCommandRow(Transform like, params (DevCommands.Command command, string label)[] buttons)
+    {
+        Transform row = Instantiate(like.gameObject, like.parent).transform;
+        row.SetSiblingIndex(like.GetSiblingIndex() + 1);
+        Button[] copies = row.GetComponentsInChildren<Button>(true);
+        for (int i = 0; i < copies.Length; i++)
+        {
+            copies[i].onClick.RemoveAllListeners();
+            if (i >= buttons.Length)
+            {
+                copies[i].gameObject.SetActive(false);
+                continue;
+            }
+            DevCommands.Command command = buttons[i].command;
+            copies[i].onClick.AddListener(() => DevCommands.Instance?.Run(command));
+            Text label = copies[i].GetComponentInChildren<Text>();
+            if (label != null)
+                label.text = buttons[i].label;
+        }
+    }
+
+    private static Button CloneButton(Button like, string label)
+    {
+        Button copy = Instantiate(like.gameObject, like.transform.parent).GetComponent<Button>();
+        copy.onClick.RemoveAllListeners();
+        Text text = copy.GetComponentInChildren<Text>();
+        if (text != null)
+            text.text = label;
+        return copy;
+    }
+
+    // The card keeps its size up to maxHeight; its rows go into a scrolling list inside it.
+    private static void MakeScrollable(RectTransform card, float maxHeight)
+    {
+        if (card == null || card.sizeDelta.y <= maxHeight || !card.TryGetComponent(out VerticalLayoutGroup layout))
+            return;
+        RectOffset padding = layout.padding;
+        float spacing = layout.spacing;
+        var rows = new System.Collections.Generic.List<Transform>();
+        foreach (Transform child in card)
+            rows.Add(child);
+        DestroyImmediate(layout);
+        card.sizeDelta = new Vector2(card.sizeDelta.x, maxHeight);
+
+        var viewport = new GameObject("Viewport", typeof(RectTransform), typeof(Image), typeof(RectMask2D)).GetComponent<RectTransform>();
+        viewport.SetParent(card, false);
+        viewport.anchorMin = Vector2.zero;
+        viewport.anchorMax = Vector2.one;
+        viewport.offsetMin = new Vector2(padding.left, padding.bottom);
+        viewport.offsetMax = new Vector2(-padding.right, -padding.top);
+        viewport.GetComponent<Image>().color = new Color(0f, 0f, 0f, 0f); // catches the scroll wheel
+
+        var content = new GameObject("Content", typeof(RectTransform)).GetComponent<RectTransform>();
+        content.SetParent(viewport, false);
+        content.anchorMin = new Vector2(0f, 1f);
+        content.anchorMax = new Vector2(1f, 1f);
+        content.pivot = new Vector2(0.5f, 1f);
+        content.sizeDelta = Vector2.zero;
+        VerticalLayoutGroup list = content.gameObject.AddComponent<VerticalLayoutGroup>();
+        list.spacing = spacing;
+        list.childAlignment = TextAnchor.UpperCenter;
+        list.childForceExpandHeight = false;
+        list.childForceExpandWidth = true;
+        list.childControlHeight = true;
+        list.childControlWidth = true;
+        content.gameObject.AddComponent<ContentSizeFitter>().verticalFit = ContentSizeFitter.FitMode.PreferredSize;
+        foreach (Transform row in rows)
+            row.SetParent(content, false);
+
+        ScrollRect scroll = card.gameObject.AddComponent<ScrollRect>();
+        scroll.viewport = viewport;
+        scroll.content = content;
+        scroll.horizontal = false;
+        scroll.movementType = ScrollRect.MovementType.Clamped;
+        scroll.scrollSensitivity = 40f;
     }
 
     private static void Setup(Slider slider, float min, float max, float value, UnityEngine.Events.UnityAction<float> changed)
@@ -174,14 +291,17 @@ public class SettingsMenu : MonoBehaviour
         {
             if (devRoot.activeSelf || settingsRoot.activeSelf)
                 CloseAll();
-            else if (!MainMenu.Visible && !GarageMenu.Visible && GarageMenu.ClosedFrame != Time.frameCount)
+            // The skill tree or a ticket on screen: ESC closes that, it doesn't open this over it.
+            else if (!SkillTreeMenu.CloseIfOpen() && !TicketMenu.CloseIfOpen()
+                     && !MainMenu.Visible && !GarageMenu.Visible && GarageMenu.ClosedFrame != Time.frameCount
+                     && !LiveryEditor.Visible && LiveryEditor.ClosedFrame != Time.frameCount)
                 OpenSettings();
         }
-        if (keyboard != null && keyboard.pKey.wasPressedThisFrame && InGame && !MainMenu.Visible)
+        if (keyboard != null && keyboard.pKey.wasPressedThisFrame && InGame && !MainMenu.Visible && !UiFocus.Typing)
         {
             if (devRoot.activeSelf)
                 CloseAll();
-            else
+            else if (settingsRoot.activeSelf || !UiFocus.MenuOpen) // not over the skill tree, a ticket, the garage
                 Open(devRoot);
         }
 
@@ -206,6 +326,14 @@ public class SettingsMenu : MonoBehaviour
         Cursor.visible = true;
         // The in-game buttons only in the game - and the players beside the settings.
         mainMenuButton?.gameObject.SetActive(InGame);
+        if (inviteButton != null)
+        {
+            bool steam = InGame && SteamHub.IsSteamGame && SteamHub.InLobby;
+            inviteButton.gameObject.SetActive(steam);
+            Text label = inviteButton.GetComponentInChildren<Text>();
+            if (steam && label != null)
+                label.text = $"Steam'den davet et (kod: {SteamHub.LobbyCode})";
+        }
         playerList.gameObject.SetActive(InGame);
         if (settingsCard != null)
             settingsCard.anchoredPosition = new Vector2(InGame ? -310f : 0f, 0f);
@@ -219,7 +347,8 @@ public class SettingsMenu : MonoBehaviour
     {
         settingsRoot.SetActive(false);
         devRoot.SetActive(false);
-        if (InGame && !MainMenu.Visible)
+        // Back to the game - unless something under it still wants the mouse (the trip report).
+        if (InGame && !UiFocus.MenuOpen)
         {
             Cursor.lockState = CursorLockMode.Locked;
             Cursor.visible = false;

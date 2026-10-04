@@ -27,14 +27,27 @@ public class BusRadio : NetworkBehaviour
     [SerializeField] private TextMesh display;
     [SerializeField] private float volume = 0.8f;
 
+    // The channel, when it was tuned (server time) and the seed its programme was shuffled with:
+    // every peer works out the same programme from these and plays where it stands now, so
+    // everyone in the bus hears the same song at the same moment (a late joiner too) - not each
+    // machine its own shuffle.
     private readonly NetworkVariable<byte> channel = new NetworkVariable<byte>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<double> tunedAt = new NetworkVariable<double>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<int> seed = new NetworkVariable<int>(0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
 
     private Vehicle vehicle;
     private AudioSource speaker;
     private AudioClip sting;
-    private readonly Queue<AudioClip> playlist = new Queue<AudioClip>();
-    private int playing = -1;
-    private float gapUntil;
+
+    // The programme as worked out so far: each item a clip (null: a pause) from its start, in
+    // seconds since tuning.
+    private readonly List<(AudioClip clip, double start, double length)> programme = new List<(AudioClip, double, double)>();
+    private double programmeEnd;
+    private System.Random shuffle;
+    private bool opened;
+    private int programmeChannel = -1;
+    private double programmeTunedAt = -1;
+    private int programmeSeed;
 
     public int Channel => channel.Value;
     public string ChannelName => Names[Mathf.Clamp(channel.Value, 0, Names.Length - 1)];
@@ -56,56 +69,90 @@ public class BusRadio : NetworkBehaviour
     private void Update()
     {
         if (vehicle.IsDrivenByLocalPlayer && UnityEngine.InputSystem.Keyboard.current != null
-            && UnityEngine.InputSystem.Keyboard.current.rKey.wasPressedThisFrame)
+            && UnityEngine.InputSystem.Keyboard.current.rKey.wasPressedThisFrame && !UiFocus.GameInputBlocked)
             NextChannelServerRpc();
 
         int wanted = IsSpawned ? channel.Value : 0;
-        if (wanted != playing)
-            Tune(wanted);
         if (display != null)
             display.text = wanted == 0 ? "" : Names[wanted].ToUpperInvariant();
+        speaker.volume = volume * GameAudio.MusicVolume * (CabinVoice.Talking ? 0.3f : 1f); // down under an announcement
 
-        speaker.volume = volume * GameAudio.MusicVolume;
-        if (playing <= 0 || speaker.isPlaying || Time.time < gapUntil)
+        if (wanted != programmeChannel || tunedAt.Value != programmeTunedAt || seed.Value != programmeSeed)
+            StartProgramme(wanted);
+        if (wanted == 0)
+        {
+            if (speaker.isPlaying)
+                speaker.Stop();
             return;
-        if (playlist.Count == 0)
-            Refill(playing, false);
-        if (playlist.Count == 0)
+        }
+
+        // Where the programme stands now.
+        double now = NetworkManager.ServerTime.Time - tunedAt.Value;
+        while (programmeEnd <= now + 1.0)
+            AddRound();
+        while (programme.Count > 1 && programme[0].start + programme[0].length <= now)
+            programme.RemoveAt(0);
+        (AudioClip clip, double start, double length) item = programme[0];
+        if (now < item.start || item.clip == null)
+        {
+            if (speaker.isPlaying)
+                speaker.Stop(); // a pause between bulletins
             return;
-        AudioClip next = playlist.Dequeue();
-        speaker.clip = next;
-        speaker.Play();
-        // The news: a breath between items.
-        if (playing == 3 && next != sting)
-            gapUntil = Time.time + next.length + Random.Range(1.5f, 3.5f);
+        }
+        float at = Mathf.Clamp((float)(now - item.start), 0f, Mathf.Max(0f, item.clip.length - 0.05f));
+        if (speaker.clip != item.clip || !speaker.isPlaying)
+        {
+            speaker.clip = item.clip;
+            speaker.time = at;
+            speaker.Play();
+        }
+        else if (Mathf.Abs(speaker.time - at) > 0.6f)
+        {
+            speaker.time = at; // drifted from the shared clock
+        }
     }
 
     [Rpc(SendTo.Server, InvokePermission = RpcInvokePermission.Everyone)]
     public void NextChannelServerRpc()
     {
         channel.Value = (byte)((channel.Value + 1) % Names.Length);
+        tunedAt.Value = NetworkManager.ServerTime.Time;
+        seed.Value = Random.Range(1, int.MaxValue);
         ToastClientRpc(channel.Value == 0 ? "Radyo kapatıldı" : $"Radyo: {Names[channel.Value]}");
     }
 
-    private void Tune(int wanted)
+    private void StartProgramme(int which)
     {
-        playing = wanted;
+        programmeChannel = which;
+        programmeTunedAt = tunedAt.Value;
+        programmeSeed = seed.Value;
+        programme.Clear();
+        programmeEnd = 0;
+        opened = false;
+        shuffle = new System.Random(seed.Value);
         speaker.Stop();
-        playlist.Clear();
-        gapUntil = 0f;
-        if (wanted > 0)
-            Refill(wanted, true);
+        speaker.clip = null;
     }
 
-    private void Refill(int which, bool opening)
+    private void Add(AudioClip clip, double length)
     {
-        if (opening)
+        programme.Add((clip, programmeEnd, length));
+        programmeEnd += length;
+    }
+
+    // The channel's ident and a sting the first time, then its tracks once through in a shuffled
+    // order - the news with a pause and a sting after each bulletin.
+    private void AddRound()
+    {
+        int which = programmeChannel;
+        if (!opened)
         {
+            opened = true;
             AudioClip ident = Resources.Load<AudioClip>("Audio/Radio/Idents/" + Idents[which]);
             if (ident != null)
-                playlist.Enqueue(ident);
+                Add(ident, ident.length);
             if (sting != null)
-                playlist.Enqueue(sting);
+                Add(sting, sting.length);
         }
         var clips = new List<AudioClip>();
         foreach (string name in Tracks[which])
@@ -114,23 +161,31 @@ public class BusRadio : NetworkBehaviour
             if (clip != null)
                 clips.Add(clip);
         }
-        // Any extra tracks dropped into the folder too.
-        foreach (AudioClip extra in Resources.LoadAll<AudioClip>($"Audio/Radio/{Folders[which]}"))
+        // Any extra tracks dropped into the folder too (by name, the same order everywhere).
+        var extras = new List<AudioClip>(Resources.LoadAll<AudioClip>($"Audio/Radio/{Folders[which]}"));
+        extras.Sort((a, b) => string.CompareOrdinal(a.name, b.name));
+        foreach (AudioClip extra in extras)
         {
             if (!clips.Contains(extra))
                 clips.Add(extra);
         }
         for (int i = clips.Count - 1; i > 0; i--)
         {
-            int j = Random.Range(0, i + 1);
+            int j = shuffle.Next(i + 1);
             (clips[i], clips[j]) = (clips[j], clips[i]);
         }
         foreach (AudioClip clip in clips)
         {
-            playlist.Enqueue(clip);
-            if (which == 3 && sting != null)
-                playlist.Enqueue(sting);
+            Add(clip, clip.length);
+            if (which == 3)
+            {
+                Add(null, 1.5 + shuffle.NextDouble() * 2.0); // a breath between bulletins
+                if (sting != null)
+                    Add(sting, sting.length);
+            }
         }
+        if (clips.Count == 0)
+            Add(null, 60.0); // nothing to play on this channel: silence, checked again later
     }
 
     [Rpc(SendTo.ClientsAndHost)]

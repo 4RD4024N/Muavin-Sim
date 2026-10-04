@@ -40,8 +40,10 @@ public static class PlayerSceneSetup
         DestroyMissingPrefabInstances(scene);
         SetupRuntimeMaterials();
 
-        // The fixed route goes first: it has a "Ground" of its own.
-        DestroyIfExists(RouteRootName);
+        // The fixed routes go first: they have a "Ground" of their own.
+        foreach (RouteDef def in Routes)
+            DestroyRootIfExists(def.root);
+        DestroyIfExists("Routes");
         bool fixedRoute = AssetDatabase.LoadAssetAtPath<GameObject>(RouteModelPath) != null;
 
         GameObject ground = GameObject.Find("Ground");
@@ -74,7 +76,7 @@ public static class PlayerSceneSetup
         SetupDrinkProps();
         Transform busBoardingPoint = SetupBusModel();
         if (fixedRoute)
-            SetupFixedRoute();
+            SetupRoutes();
         var (smallBag, cabinBag, largeBag) = BaggageSceneSetup.SetupBaggageData();
         BaggageSceneSetup.SpawnBagPool(smallBag, cabinBag, largeBag);
         SetupNpcFollowers(busBoardingPoint);
@@ -97,6 +99,8 @@ public static class PlayerSceneSetup
         DestroyIfExists("PropKit");
         GameObject propKit = new GameObject("PropKit");
         PropKit kitComponent = propKit.AddComponent<PropKit>();
+        typeof(PropKit).GetField("eventProps", PrivateInstance)?.SetValue(kitComponent,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/equipments/PassengerEventProps.glb"));
         typeof(PropKit).GetField("passengerProps", PrivateInstance)?.SetValue(kitComponent,
             AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/equipments/PassengerProps.glb"));
         typeof(TripManager).GetField("teaGlassModel", PrivateInstance)?.SetValue(tripManager,
@@ -118,6 +122,16 @@ public static class PlayerSceneSetup
         // The terminals' and rest stops' diesel pump when there is a model for it.
         typeof(TripManager).GetField("fuelStationModel", PrivateInstance)?.SetValue(tripManager,
             AssetDatabase.LoadAssetAtPath<GameObject>(FuelStationModelPath));
+        // And the electric buses' charger beside it.
+        typeof(TripManager).GetField("chargerModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>(ChargerModelPath));
+        // The terminals' sellers, the rest stops' fountain and tea garden, the motorway toll.
+        typeof(TripManager).GetField("vendorsModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/stops/TerminalVendors.glb"));
+        typeof(TripManager).GetField("restStopExtrasModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/stops/RestStopExtras.glb"));
+        typeof(TripManager).GetField("tollModel", PrivateInstance)?.SetValue(tripManager,
+            AssetDatabase.LoadAssetAtPath<GameObject>("Assets/Models/environment/TollPlaza.glb"));
 
         SetupEnvironment();
         SetupPostProcessing();
@@ -173,6 +187,18 @@ public static class PlayerSceneSetup
         GameObject existing = GameObject.Find(name);
         if (existing != null)
             Object.DestroyImmediate(existing);
+    }
+
+    // The same for a root object that may be switched off (GameObject.Find skips those): the
+    // routes that aren't the road at the start.
+    private static void DestroyRootIfExists(string name)
+    {
+        DestroyIfExists(name);
+        foreach (GameObject root in SceneManager.GetActiveScene().GetRootGameObjects())
+        {
+            if (root != null && root.name == name)
+                Object.DestroyImmediate(root);
+        }
     }
 
     // GameObject.Find can't locate a "Missing Prefab" stub by name - Unity doesn't resolve
@@ -807,7 +833,7 @@ public static class PlayerSceneSetup
         VehicleBrakeAudio brakeAudio = brakeSound.AddComponent<VehicleBrakeAudio>();
         typeof(VehicleBrakeAudio).GetField("vehicle", PrivateInstance)?.SetValue(brakeAudio, vehicle);
 
-        // The road: the fixed route (SetupFixedRoute), generating is on hold. The props kit
+        // The road: the fixed routes (SetupRoutes), generating is on hold. The props kit
         // still gives the speed signs by the radars.
         RoadGenerator road = bus.AddComponent<RoadGenerator>();
         typeof(RoadGenerator).GetField("propsKit", PrivateInstance)?.SetValue(road, BuildRoadsidePropsPrefab());
@@ -828,79 +854,315 @@ public static class PlayerSceneSetup
     public const string TireMechanicModelPath = "Assets/Models/people/TireMechanic.glb";
     public const string SupplyCrateModelPath = "Assets/Models/equipments/SupplyCrate.glb";
     public const string TrafficModelFolder = "Assets/Models/vehicles/traffic";
-    public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road.glb";
+    // v2: the same road (same origin) with its surroundings in detail - added lanes on the
+    // shoulders, bridges, tunnels, overpasses and slip roads.
+    public const string RouteModelPath = "Assets/Models/environment/AnkaraKirikkale_Road_v2.glb";
     private const string RouteRootName = "Route_AnkaraKirikkale";
     private const float RouteStartDistance = 40f;
     private static readonly string[] RouteColliderParts =
     {
         "Road_Asphalt", "Road_Asphalt_Opp", "Road_Shoulder_R", "Road_Shoulder_L_in", "Road_Shoulder_Opp_in",
         "Road_Shoulder_Opp_out", "Road_Median", "Median_Barrier", "Ground", "Ground_Fill",
+        "Road_Lane_Add_R", "Road_Lane_Add_L", "Median_Shared", "Median_Barrier_Shared",
     };
+
+    // What no stop may stand on (RoutePath.noStops), and how far right of the center line it
+    // has to come to count: the shoulder's added lane and slip roads, overpass piers and
+    // embankments on the right; bridges and tunnels whichever side.
+    private static readonly (string part, float from, float to)[] NoStopParts =
+    {
+        ("Ramps", 5f, 50f), ("Overpass_Embankments", 5f, 50f), ("Overpass_Structure", 5f, 50f),
+        ("Bridge_Piers", 5f, 50f), ("Bridge_Decks", -30f, 50f), ("Tunnel_Structures", -30f, 50f),
+    };
+    private const float NoStopMargin = 45f; // along the road each way (a rest stop is ~40 m long)
+    private const float AddedLaneTaper = 90f; // where an added lane narrows to nothing
 
     public const string RoadSignsModelPath = "Assets/Models/environment/RoadSigns.glb";
 
-    private static void SetupFixedRoute()
+    // The routes the lines run on (TripManager.Line.route), in RouteSet order. A long route
+    // comes in sections, a model each (Blender's export: each section's origin at its own
+    // start), laid end to end here by their center lines.
+    private struct RouteDef
+    {
+        public string root, title;
+        public string[] sections;
+        public float townUntil;
+        public float frameLength; // 0: one frame (the world's origin never moves on it)
+    }
+
+    private static readonly RouteDef[] Routes =
+    {
+        new RouteDef
+        {
+            root = RouteRootName, title = "Ankara - Kırıkkale", sections = new[] { RouteModelPath }, townUntil = 16000f, frameLength = 0f,
+        },
+        new RouteDef
+        {
+            root = "Route_AnkaraEskisehir", title = "Ankara - Eskişehir",
+            sections = new[]
+            {
+                "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P1_Road.glb",
+                "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P2_Road.glb",
+                "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P3_Road.glb",
+                "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P4A_Road.glb",
+                "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P4B_Road.glb",
+            },
+            townUntil = 13800f,
+            frameLength = 30000f,
+        },
+    };
+
+    private const string RoutePathFolder = "Assets/Routes";
+
+    // Every route: its model(s) under a root with colliders and buildings, its road read into a
+    // RoutePath asset, all in a RouteSet ("Routes"). The first is the road at the start (the bus
+    // parked at its terminal); the others' roots are switched off until a line needs them.
+    private static void SetupRoutes()
     {
         GameObject bus = GameObject.Find("Bus");
         RoadGenerator road = bus != null ? bus.GetComponent<RoadGenerator>() : null;
-        GameObject routeAsset = AssetDatabase.LoadAssetAtPath<GameObject>(RouteModelPath);
-        if (road == null || routeAsset == null)
+        if (road == null)
             return;
+        if (!AssetDatabase.IsValidFolder(RoutePathFolder))
+            AssetDatabase.CreateFolder("Assets", "Routes");
 
-        // A prefab instance (not unpacked): the model has ~26,000 objects, which the scene
-        // file then only references.
-        GameObject route = (GameObject)PrefabUtility.InstantiatePrefab(routeAsset);
-        route.name = RouteRootName;
-        route.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
-
-        int colliders = 0;
-        foreach (string part in RouteColliderParts)
+        var entries = new List<RouteSet.Entry>();
+        foreach (RouteDef def in Routes)
         {
-            Transform node = FindDeep(route.transform, part);
-            if (node == null)
-                continue;
-            foreach (MeshFilter filter in node.GetComponentsInChildren<MeshFilter>(true))
+            RoutePath path = BuildRoute(def, out GameObject root);
+            if (path == null)
             {
-                MeshCollider collider = filter.gameObject.AddComponent<MeshCollider>();
-                collider.sharedMesh = filter.sharedMesh;
-                colliders++;
+                if (root != null)
+                    Object.DestroyImmediate(root);
+                continue;
             }
+            entries.Add(new RouteSet.Entry { path = path, root = root });
         }
-
-        Vector3[] centerLine = RouteCenterLine(route.transform, out float width);
-        if (centerLine == null)
+        if (entries.Count == 0)
         {
-            Debug.LogError("[Route] Couldn't read the center line from Road_Asphalt - the bus has no road.");
+            Debug.LogError("[Route] No route could be read - the bus has no road.");
             return;
         }
 
-        SetupRouteBuildings(route, centerLine);
+        DestroyIfExists("Routes");
+        GameObject holder = new GameObject("Routes");
+        RouteSet set = holder.AddComponent<RouteSet>();
+        typeof(RouteSet).GetField("routes", PrivateInstance)?.SetValue(set, entries.ToArray());
+        for (int i = 0; i < entries.Count; i++)
+            entries[i].root.SetActive(i == 0);
 
-        // Road signs along it (RouteSigns, built at run time from the center line).
+        // Road signs along the active one (RouteSigns, built at run time from the center line).
         DestroyIfExists("RouteSigns");
         GameObject signs = new GameObject("RouteSigns");
         RouteSigns routeSigns = signs.AddComponent<RouteSigns>();
         typeof(RouteSigns).GetField("signsModel", PrivateInstance)?.SetValue(routeSigns, AssetDatabase.LoadAssetAtPath<GameObject>(RoadSignsModelPath));
 
-        typeof(RoadGenerator).GetField("fixedRoute", PrivateInstance)?.SetValue(road, centerLine);
-        typeof(RoadGenerator).GetField("fixedRouteRoot", PrivateInstance)?.SetValue(road, route);
-        typeof(RoadGenerator).GetField("roadWidth", PrivateInstance)?.SetValue(road, width);
+        // The bus carries no route of its own any more (prefabs copy it): RouteSet has them.
+        RoutePath first = entries[0].path;
+        typeof(RoadGenerator).GetField("fixedRoute", PrivateInstance)?.SetValue(road, new Vector3[0]);
+        typeof(RoadGenerator).GetField("fixedRouteRoot", PrivateInstance)?.SetValue(road, null);
+        typeof(RoadGenerator).GetField("roadWidth", PrivateInstance)?.SetValue(road, first.width);
         typeof(RoadGenerator).GetField("fixedRouteStart", PrivateInstance)?.SetValue(road, RouteStartDistance);
 
-        // The bus at the start, hull centered in the right lane, facing along the road.
-        if (RoadGenerator.RoutePose(centerLine, RouteStartDistance, width * 0.25f, out Vector3 point, out Vector3 direction))
+        // The bus at the first route's start, hull centered in the right lane, facing along it.
+        if (RoadGenerator.RoutePose(first.points, RouteStartDistance, first.width * 0.25f, out Vector3 point, out Vector3 direction))
         {
             BoxCollider hull = bus.GetComponent<BoxCollider>();
             Quaternion rotation = Quaternion.LookRotation(Vector3.Cross(Vector3.up, direction), Vector3.up); // local -X forward
             Vector3 hullOffset = hull != null ? rotation * new Vector3(hull.center.x, 0f, hull.center.z) : Vector3.zero;
             bus.transform.SetPositionAndRotation(point - hullOffset + Vector3.up * 0.05f, rotation);
         }
+        Debug.Log($"[Route] {entries.Count} routes; bus at {bus.transform.position}.");
+    }
 
-        float length = 0f;
+    // One route: its section models laid end to end under 'root', colliders, buildings, and its
+    // road (center line, frames) saved as a RoutePath. Null when a model is missing or its road
+    // can't be read.
+    private static RoutePath BuildRoute(RouteDef def, out GameObject root)
+    {
+        DestroyRootIfExists(def.root);
+        root = null;
+        var models = new List<GameObject>();
+        foreach (string section in def.sections)
+        {
+            GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(section);
+            if (model == null)
+            {
+                Debug.LogWarning($"[Route] {def.title}: no model at {section} - route left out.");
+                return null;
+            }
+            models.Add(model);
+        }
+
+        // One model: it is the root (as the scene always had it). Several: a root holding them.
+        bool single = models.Count == 1;
+        if (!single)
+        {
+            root = new GameObject(def.root);
+            root.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+        }
+
+        var line = new List<Vector3>();
+        var sectionStartIndex = new List<int>();
+        float width = 0f;
+        int colliders = 0;
+        for (int s = 0; s < models.Count; s++)
+        {
+            // A prefab instance (not unpacked): a model has thousands of objects, which the
+            // scene file then only references.
+            GameObject section = (GameObject)PrefabUtility.InstantiatePrefab(models[s]);
+            if (single)
+            {
+                root = section;
+                section.name = def.root;
+            }
+            else
+            {
+                section.name = System.IO.Path.GetFileNameWithoutExtension(def.sections[s]);
+                section.transform.SetParent(root.transform, false);
+            }
+            section.transform.localPosition = Vector3.zero;
+            section.transform.localRotation = Quaternion.identity;
+
+            foreach (string part in RouteColliderParts)
+            {
+                Transform node = FindDeep(section.transform, part);
+                if (node == null)
+                    continue;
+                foreach (MeshFilter filter in node.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    MeshCollider collider = filter.gameObject.AddComponent<MeshCollider>();
+                    collider.sharedMesh = filter.sharedMesh;
+                    colliders++;
+                }
+            }
+
+            // Its road where it is now (at the root's origin), running on from the last one's
+            // end: the section moved so its first point is there.
+            Vector3? after = line.Count > 0 ? line[line.Count - 1] : (Vector3?)null;
+            Vector3[] own = RouteCenterLine(section.transform, out float sectionWidth, after);
+            if (own == null)
+            {
+                Debug.LogError($"[Route] {def.title}: couldn't read the center line of {section.name} from Road_Asphalt.");
+                Object.DestroyImmediate(root);
+                root = null;
+                return null;
+            }
+            Vector3 shift = after.HasValue ? after.Value - own[0] : Vector3.zero;
+            section.transform.localPosition = shift;
+            sectionStartIndex.Add(line.Count);
+            for (int i = 0; i < own.Length; i++)
+            {
+                Vector3 p = own[i] + shift;
+                if (line.Count > 0 && (p - line[line.Count - 1]).sqrMagnitude < 0.25f)
+                    continue; // the joint, both sections' point
+                line.Add(p);
+            }
+            width = Mathf.Max(width, sectionWidth);
+            Debug.Log($"[Route] {def.title} / {section.name}: {own.Length} points, placed at {shift}, " +
+                      $"{(after.HasValue ? $"joint gap {(own[0] + shift - after.Value).magnitude:0.00} m" : "start")}.");
+        }
+
+        Vector3[] centerLine = line.ToArray();
+        // The far terrain once every section is in place: at the joints a section's terrain lies
+        // under the next one's ground too.
+        for (int s = 0; s < models.Count; s++)
+        {
+            Transform section = single ? root.transform : root.transform.GetChild(s);
+            SinkUnderRoad(section, def.sections[s], root.transform);
+            SinkFarTerrain(section, def.sections[s], line, root.transform);
+        }
+        // Buildings section by section, each against its own stretch of road (and a bit of its
+        // neighbors'), placed in its own space.
+        var sections = new List<Transform>();
+        if (single)
+            sections.Add(root.transform);
+        else
+        {
+            foreach (Transform child in root.transform)
+                sections.Add(child);
+        }
+        for (int s = 0; s < sections.Count; s++)
+        {
+            int from = Mathf.Max(0, sectionStartIndex[s] - 200);
+            int to = Mathf.Min(centerLine.Length, (s + 1 < sectionStartIndex.Count ? sectionStartIndex[s + 1] : centerLine.Length) + 200);
+            var stretch = new Vector3[to - from];
+            System.Array.Copy(centerLine, from, stretch, 0, stretch.Length);
+            SetupRouteBuildings(sections[s].gameObject, stretch);
+        }
+
+        // Distances along it (flat, as RoadGenerator counts them), and the frames: the first at
+        // zero (where the trips start); the others centered on their stretch, in whole 1024 m
+        // steps (the ground texture's tiling).
+        var distances = new float[centerLine.Length];
         for (int i = 1; i < centerLine.Length; i++)
-            length += Vector3.Distance(centerLine[i - 1], centerLine[i]);
-        Debug.Log($"[Route] {RouteRootName}: {centerLine.Length} points, {length / 1000f:0.0} km, carriageway {width:0.0} m, " +
-                  $"{colliders} colliders, bus at {bus.transform.position}.");
+        {
+            Vector3 d = centerLine[i] - centerLine[i - 1];
+            distances[i] = distances[i - 1] + new Vector2(d.x, d.z).magnitude;
+        }
+        float length = distances[distances.Length - 1];
+        var starts = new List<float> { 0f };
+        var origins = new List<Vector3> { Vector3.zero };
+        if (def.frameLength > 0f)
+        {
+            int frames = Mathf.Max(1, Mathf.RoundToInt(length / def.frameLength));
+            float step = length / frames;
+            for (int f = 1; f < frames; f++)
+            {
+                float start = f * step, end = (f + 1) * step;
+                Bounds box = new Bounds();
+                bool any = false;
+                for (int i = 0; i < centerLine.Length; i++)
+                {
+                    if (distances[i] < start || distances[i] > end)
+                        continue;
+                    if (!any)
+                        box = new Bounds(centerLine[i], Vector3.zero);
+                    box.Encapsulate(centerLine[i]);
+                    any = true;
+                }
+                starts.Add(start);
+                origins.Add(new Vector3(Mathf.Round(box.center.x / 1024f) * 1024f, 0f, Mathf.Round(box.center.z / 1024f) * 1024f));
+            }
+        }
+
+        string assetPath = $"{RoutePathFolder}/{def.root.Replace("Route_", "")}.asset";
+        RoutePath path = AssetDatabase.LoadAssetAtPath<RoutePath>(assetPath);
+        if (path == null)
+        {
+            path = ScriptableObject.CreateInstance<RoutePath>();
+            AssetDatabase.CreateAsset(path, assetPath);
+        }
+        path.title = def.title;
+        path.points = centerLine;
+        path.width = width;
+        path.startDistance = RouteStartDistance;
+        path.townUntil = def.townUntil;
+        path.sectionStarts = starts.ToArray();
+        path.sectionOrigins = origins.ToArray();
+        path.noStops = NoStopStretches(root.transform, centerLine, distances, out Vector2[] addedLane);
+        path.addedLaneRight = addedLane;
+        path.addedLaneWidth = 3f;
+        EditorUtility.SetDirty(path);
+        AssetDatabase.SaveAssets();
+
+        float farthest = 0f;
+        for (int i = 0; i < centerLine.Length; i++)
+        {
+            Vector3 origin = origins[0];
+            for (int f = starts.Count - 1; f >= 0; f--)
+            {
+                if (distances[i] >= starts[f])
+                {
+                    origin = origins[f];
+                    break;
+                }
+            }
+            farthest = Mathf.Max(farthest, new Vector2(centerLine[i].x - origin.x, centerLine[i].z - origin.z).magnitude);
+        }
+        Debug.Log($"[Route] {def.title}: {centerLine.Length} points, {length / 1000f:0.0} km, carriageway {width:0.0} m, " +
+                  $"{colliders} colliders, {starts.Count} frames (farthest from its origin {farthest / 1000f:0.0} km) -> {assetPath}.");
+        return path;
     }
 
     // The route's buildings: its "Buildings" mesh is one mesh of plain boxes (walls by color -
@@ -992,7 +1254,8 @@ public static class PlayerSceneSetup
                     placements.Add(new RouteBuildings.Placement
                     {
                         model = (int)choice,
-                        position = new Vector3(spot.x, plot.baseY, spot.y),
+                        // In the holder's space (it sits at the route model's origin).
+                        position = route.transform.InverseTransformPoint(new Vector3(spot.x, plot.baseY, spot.y)),
                         yaw = yaw,
                         scale = scale,
                         wallTint = tint,
@@ -1226,7 +1489,412 @@ public static class PlayerSceneSetup
     // Road_Asphalt's vertices run edge, edge per cross-section (the second and later sections
     // repeated for flat shading): the midpoint of each pair is the center line. Null when the
     // mesh isn't laid out like that. Ordered from the route's "00.00km_depart" marker.
-    private static Vector3[] RouteCenterLine(Transform route, out float width)
+    // A section's coarse far terrain (Terrain_Far: the land out to the horizon) also lies under
+    // the detailed ground along the road, and where the road runs in a cutting it pokes up
+    // through the road and the near ground. So every vertex of it over the near ground (the
+    // route's own ground, road and median - their colliders) is sunk 2 m under it: hidden there,
+    // and the same as before beyond. A copy of the mesh, saved next to the model (Generated/).
+    // Its triangles are mostly ~110 m, but some span kilometers - right over the road, their
+    // corners far out where nothing covers them: those near the road are split (to ~100 m)
+    // first, so their middles can sink too.
+    private const float FarTerrainSplitEdge = 100f;
+    private const float FarTerrainSplitReach = 700f; // from the road's center line
+
+    private static void SinkFarTerrain(Transform section, string modelPath, List<Vector3> roadLine, Transform route)
+    {
+        Transform far = FindDeep(section, "Terrain_Far");
+        MeshFilter filter = far != null ? far.GetComponentInChildren<MeshFilter>(true) : null;
+        if (filter == null || filter.sharedMesh == null || filter.sharedMesh.subMeshCount != 1)
+            return;
+        Physics.SyncTransforms();
+        Mesh source = filter.sharedMesh;
+        Matrix4x4 toWorld = filter.transform.localToWorldMatrix, toLocal = filter.transform.worldToLocalMatrix;
+
+        // The road's points on a 200 m grid, for "how far from the road" (world x/z).
+        const float cell = 200f;
+        var grid = new Dictionary<Vector2Int, List<Vector2>>();
+        foreach (Vector3 p in roadLine)
+        {
+            var key = new Vector2Int(Mathf.FloorToInt(p.x / cell), Mathf.FloorToInt(p.z / cell));
+            if (!grid.TryGetValue(key, out List<Vector2> list))
+                grid[key] = list = new List<Vector2>();
+            list.Add(new Vector2(p.x, p.z));
+        }
+        bool NearRoad(Vector3 world, float reach)
+        {
+            Vector2 at = new Vector2(world.x, world.z);
+            int r = Mathf.CeilToInt(reach / cell);
+            var key = new Vector2Int(Mathf.FloorToInt(at.x / cell), Mathf.FloorToInt(at.y / cell));
+            for (int x = -r; x <= r; x++)
+            {
+                for (int y = -r; y <= r; y++)
+                {
+                    if (!grid.TryGetValue(new Vector2Int(key.x + x, key.y + y), out List<Vector2> list))
+                        continue;
+                    foreach (Vector2 p in list)
+                    {
+                        if ((p - at).sqrMagnitude < reach * reach)
+                            return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        // Split: long-edged triangles that come near the road, into four (edge midpoints shared
+        // between neighbors), again until short enough.
+        var positions = new List<Vector3>(source.vertices);
+        Vector2[] sourceUv = source.uv;
+        var uvs = sourceUv != null && sourceUv.Length == positions.Count ? new List<Vector2>(sourceUv) : null;
+        var midpoints = new Dictionary<long, int>();
+        int Midpoint(int a, int b)
+        {
+            long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+            if (midpoints.TryGetValue(key, out int index))
+                return index;
+            index = positions.Count;
+            positions.Add((positions[a] + positions[b]) * 0.5f);
+            uvs?.Add((uvs[a] + uvs[b]) * 0.5f);
+            midpoints[key] = index;
+            return index;
+        }
+        var triangles = new List<int>();
+        var pending = new Stack<(int a, int b, int c, int depth)>();
+        int[] sourceTriangles = source.triangles;
+        for (int t = sourceTriangles.Length - 3; t >= 0; t -= 3)
+            pending.Push((sourceTriangles[t], sourceTriangles[t + 1], sourceTriangles[t + 2], 0));
+        int split = 0;
+        while (pending.Count > 0)
+        {
+            (int a, int b, int c, int depth) = pending.Pop();
+            Vector3 pa = toWorld.MultiplyPoint3x4(positions[a]), pb = toWorld.MultiplyPoint3x4(positions[b]), pc = toWorld.MultiplyPoint3x4(positions[c]);
+            float longest = Mathf.Max((pa - pb).magnitude, Mathf.Max((pb - pc).magnitude, (pc - pa).magnitude));
+            bool near = depth < 7 && longest > FarTerrainSplitEdge
+                        && (NearRoad((pa + pb + pc) / 3f, FarTerrainSplitReach + longest * 0.5f));
+            if (!near)
+            {
+                triangles.Add(a);
+                triangles.Add(b);
+                triangles.Add(c);
+                continue;
+            }
+            split++;
+            int ab = Midpoint(a, b), bc = Midpoint(b, c), ca = Midpoint(c, a);
+            pending.Push((a, ab, ca, depth + 1));
+            pending.Push((ab, b, bc, depth + 1));
+            pending.Push((ca, bc, c, depth + 1));
+            pending.Push((ab, bc, ca, depth + 1));
+        }
+        Vector3[] vertices = positions.ToArray();
+
+        int sunk = 0;
+        var covered = new bool[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3 world = toWorld.MultiplyPoint3x4(vertices[i]);
+            float lowest = float.MaxValue;
+            foreach (RaycastHit hit in Physics.RaycastAll(new Vector3(world.x, world.y + 400f, world.z), Vector3.down, 1200f, ~0, QueryTriggerInteraction.Ignore))
+            {
+                if (!hit.collider.transform.IsChildOf(route) || hit.collider.name.StartsWith("Terrain_Far"))
+                    continue;
+                lowest = Mathf.Min(lowest, hit.point.y);
+            }
+            covered[i] = lowest != float.MaxValue;
+            if (lowest == float.MaxValue || world.y < lowest - 2f)
+                continue;
+            world.y = lowest - 2f;
+            vertices[i] = toLocal.MultiplyPoint3x4(world);
+            sunk++;
+        }
+        // Wholly under the near ground (every corner covered): it can't be seen there - and in a
+        // cutting, a triangle across the road from its banks to both sides rose over it.
+        int dropped = 0;
+        var kept = new List<int>(triangles.Count);
+        for (int k = 0; k < triangles.Count; k += 3)
+        {
+            if (covered[triangles[k]] && covered[triangles[k + 1]] && covered[triangles[k + 2]])
+            {
+                dropped++;
+                continue;
+            }
+            kept.Add(triangles[k]);
+            kept.Add(triangles[k + 1]);
+            kept.Add(triangles[k + 2]);
+        }
+        triangles = kept;
+        if (sunk == 0 && split == 0 && dropped == 0)
+            return;
+
+        string folder = $"{Path.GetDirectoryName(modelPath).Replace('\\', '/')}/Generated";
+        if (!AssetDatabase.IsValidFolder(folder))
+            AssetDatabase.CreateFolder(Path.GetDirectoryName(modelPath).Replace('\\', '/'), "Generated");
+        string assetPath = $"{folder}/{Path.GetFileNameWithoutExtension(modelPath)}_TerrainFar.asset";
+        var mesh = new Mesh { name = $"{source.name} (sunk under the road)" };
+        mesh.indexFormat = vertices.Length > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
+        mesh.vertices = vertices;
+        if (uvs != null)
+            mesh.SetUVs(0, uvs);
+        mesh.SetTriangles(triangles, 0);
+        mesh.RecalculateNormals();
+        mesh.RecalculateBounds();
+        AssetDatabase.DeleteAsset(assetPath);
+        AssetDatabase.CreateAsset(mesh, assetPath);
+        filter.sharedMesh = mesh;
+        Debug.Log($"[Route] {section.name}: far terrain - {split} triangles split near the road, sunk under the near ground at {sunk} of {vertices.Length} vertices, {dropped} triangles under it dropped -> {assetPath}.");
+    }
+
+    // The near ground (and overpass embankments) standing up through the road here and there -
+    // where the model's ground follows the land and the road was cut into it: every vertex of
+    // theirs that lies under the road's own surfaces (Road_*, the median) and above them is put
+    // just under them. Their colliders take the new shape too.
+    private static readonly string[] SunkUnderRoadParts = { "Ground", "Ground_Fill", "Overpass_Embankments" };
+
+    private static void SinkUnderRoad(Transform section, string modelPath, Transform route)
+    {
+        Physics.SyncTransforms();
+        int total = 0, meshes = 0;
+        foreach (string part in SunkUnderRoadParts)
+        {
+            Transform node = FindDeep(section, part);
+            if (node == null)
+                continue;
+            int piece = 0;
+            foreach (MeshFilter filter in node.GetComponentsInChildren<MeshFilter>(true))
+            {
+                if (filter.sharedMesh == null || filter.sharedMesh.subMeshCount != 1)
+                    continue;
+                Mesh source = filter.sharedMesh;
+                Matrix4x4 toWorld = filter.transform.localToWorldMatrix, toLocal = filter.transform.worldToLocalMatrix;
+
+                // The road's surface under a point, near its height (not a bridge far over it).
+                float RoadUnder(Vector3 world)
+                {
+                    float road = float.MinValue;
+                    foreach (RaycastHit hit in Physics.RaycastAll(new Vector3(world.x, world.y + 60f, world.z), Vector3.down, 120f, ~0, QueryTriggerInteraction.Ignore))
+                    {
+                        string name = hit.collider.name;
+                        if (!hit.collider.transform.IsChildOf(route) || !(name.StartsWith("Road_") || name.StartsWith("Median")))
+                            continue;
+                        if (Mathf.Abs(hit.point.y - world.y) < 8f && (road == float.MinValue || Mathf.Abs(hit.point.y - world.y) < Mathf.Abs(road - world.y)))
+                            road = hit.point.y;
+                    }
+                    return road;
+                }
+                bool Pokes(Vector3 world)
+                {
+                    float road = RoadUnder(world);
+                    return road != float.MinValue && world.y > road - 0.02f;
+                }
+
+                // Triangles reaching over the road from its banks (corners outside it, the middle
+                // over it): split until short, so their middles can go under it too.
+                var positions = new List<Vector3>(source.vertices);
+                Vector2[] sourceUv = source.uv;
+                var uvs = sourceUv != null && sourceUv.Length == positions.Count ? new List<Vector2>(sourceUv) : null;
+                var midpoints = new Dictionary<long, int>();
+                int Midpoint(int a, int b)
+                {
+                    long key = a < b ? ((long)a << 32) | (uint)b : ((long)b << 32) | (uint)a;
+                    if (midpoints.TryGetValue(key, out int index))
+                        return index;
+                    index = positions.Count;
+                    positions.Add((positions[a] + positions[b]) * 0.5f);
+                    uvs?.Add((uvs[a] + uvs[b]) * 0.5f);
+                    midpoints[key] = index;
+                    return index;
+                }
+                var triangles = new List<int>();
+                var pending = new Stack<(int a, int b, int c, int depth)>();
+                int[] sourceTriangles = source.triangles;
+                for (int k = sourceTriangles.Length - 3; k >= 0; k -= 3)
+                    pending.Push((sourceTriangles[k], sourceTriangles[k + 1], sourceTriangles[k + 2], 0));
+                int split = 0;
+                while (pending.Count > 0)
+                {
+                    (int a, int b, int c, int depth) = pending.Pop();
+                    Vector3 pa = toWorld.MultiplyPoint3x4(positions[a]), pb = toWorld.MultiplyPoint3x4(positions[b]), pc = toWorld.MultiplyPoint3x4(positions[c]);
+                    float longest = Mathf.Max((pa - pb).magnitude, Mathf.Max((pb - pc).magnitude, (pc - pa).magnitude));
+                    bool over = depth < 6 && longest > 3f && (Pokes((pa + pb + pc) / 3f) || Pokes((pa + pb) * 0.5f) || Pokes((pb + pc) * 0.5f) || Pokes((pc + pa) * 0.5f));
+                    if (!over)
+                    {
+                        triangles.Add(a);
+                        triangles.Add(b);
+                        triangles.Add(c);
+                        continue;
+                    }
+                    split++;
+                    int ab = Midpoint(a, b), bc = Midpoint(b, c), ca = Midpoint(c, a);
+                    pending.Push((a, ab, ca, depth + 1));
+                    pending.Push((ab, b, bc, depth + 1));
+                    pending.Push((ca, bc, c, depth + 1));
+                    pending.Push((ab, bc, ca, depth + 1));
+                }
+                Vector3[] vertices = positions.ToArray();
+                int sunk = 0;
+                for (int i = 0; i < vertices.Length; i++)
+                {
+                    Vector3 world = toWorld.MultiplyPoint3x4(vertices[i]);
+                    float road = RoadUnder(world);
+                    if (road == float.MinValue || world.y < road - 0.02f)
+                        continue;
+                    world.y = road - 0.06f;
+                    vertices[i] = toLocal.MultiplyPoint3x4(world);
+                    sunk++;
+                }
+                if (sunk == 0 && split == 0)
+                    continue;
+                string folder = $"{Path.GetDirectoryName(modelPath).Replace('\\', '/')}/Generated";
+                if (!AssetDatabase.IsValidFolder(folder))
+                    AssetDatabase.CreateFolder(Path.GetDirectoryName(modelPath).Replace('\\', '/'), "Generated");
+                string assetPath = $"{folder}/{Path.GetFileNameWithoutExtension(modelPath)}_{part}_{piece++}.asset";
+                var mesh = new Mesh { name = $"{source.name} (under the road)" };
+                mesh.indexFormat = vertices.Length > 65000 ? UnityEngine.Rendering.IndexFormat.UInt32 : UnityEngine.Rendering.IndexFormat.UInt16;
+                mesh.vertices = vertices;
+                if (uvs != null)
+                    mesh.SetUVs(0, uvs);
+                mesh.SetTriangles(triangles, 0);
+                mesh.RecalculateNormals();
+                mesh.RecalculateBounds();
+                AssetDatabase.DeleteAsset(assetPath);
+                AssetDatabase.CreateAsset(mesh, assetPath);
+                filter.sharedMesh = mesh;
+                if (filter.TryGetComponent(out MeshCollider collider))
+                    collider.sharedMesh = mesh;
+                total += sunk;
+                meshes++;
+            }
+        }
+        if (total > 0)
+            Debug.Log($"[Route] {section.name}: ground under the road at {total} vertices ({meshes} meshes).");
+    }
+
+    // The stretches of the route (meters along it, merged) where something of NoStopParts comes
+    // into the stops' strip on the right; and where the added lane on the right shoulder runs
+    // (its tapers - the ends where it narrows - are no-stop too).
+    private static Vector2[] NoStopStretches(Transform route, Vector3[] centerLine, float[] distances, out Vector2[] addedLane)
+    {
+        const float cell = 50f;
+        var grid = new Dictionary<Vector2Int, List<int>>();
+        for (int i = 0; i < centerLine.Length; i++)
+        {
+            var key = new Vector2Int(Mathf.FloorToInt(centerLine[i].x / cell), Mathf.FloorToInt(centerLine[i].z / cell));
+            if (!grid.TryGetValue(key, out List<int> list))
+                grid[key] = list = new List<int>();
+            list.Add(i);
+        }
+
+        // Every vertex of 'part' between 'from' and 'to' meters right of the center line: how
+        // far along the route it is.
+        List<float> Along(string part, float from, float to)
+        {
+            var found = new List<float>();
+            foreach (Transform node in route.GetComponentsInChildren<Transform>(true))
+            {
+                if (node.name != part)
+                    continue;
+                foreach (MeshFilter filter in node.GetComponentsInChildren<MeshFilter>(true))
+                {
+                    if (filter.sharedMesh == null)
+                        continue;
+                    Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+                    foreach (Vector3 local in filter.sharedMesh.vertices)
+                    {
+                        Vector3 v = toWorld.MultiplyPoint3x4(local);
+                        var key = new Vector2Int(Mathf.FloorToInt(v.x / cell), Mathf.FloorToInt(v.z / cell));
+                        int best = -1;
+                        float bestDistance = float.MaxValue;
+                        for (int x = -2; x <= 2; x++)
+                        {
+                            for (int y = -2; y <= 2; y++)
+                            {
+                                if (!grid.TryGetValue(new Vector2Int(key.x + x, key.y + y), out List<int> list))
+                                    continue;
+                                foreach (int i in list)
+                                {
+                                    float d = new Vector2(v.x - centerLine[i].x, v.z - centerLine[i].z).sqrMagnitude;
+                                    if (d < bestDistance)
+                                    {
+                                        bestDistance = d;
+                                        best = i;
+                                    }
+                                }
+                            }
+                        }
+                        if (best < 0 || Mathf.Abs(v.y - centerLine[best].y) > 25f)
+                            continue;
+                        Vector3 dir = centerLine[Mathf.Min(best + 1, centerLine.Length - 1)] - centerLine[Mathf.Max(best - 1, 0)];
+                        Vector3 right = Vector3.Cross(Vector3.up, new Vector3(dir.x, 0f, dir.z)).normalized;
+                        float side = Vector3.Dot(v - centerLine[best], right);
+                        if (side >= from && side <= to)
+                            found.Add(distances[best]);
+                    }
+                }
+            }
+            return found;
+        }
+
+        List<Vector2> Merge(List<Vector2> ranges, float gap)
+        {
+            ranges.Sort((a, b) => a.x.CompareTo(b.x));
+            var merged = new List<Vector2>();
+            foreach (Vector2 range in ranges)
+            {
+                if (merged.Count > 0 && range.x <= merged[merged.Count - 1].y + gap)
+                    merged[merged.Count - 1] = new Vector2(merged[merged.Count - 1].x, Mathf.Max(merged[merged.Count - 1].y, range.y));
+                else
+                    merged.Add(range);
+            }
+            return merged;
+        }
+
+        var blocked = new List<Vector2>();
+        string partsFound = "";
+        foreach ((string part, float from, float to) in NoStopParts)
+        {
+            List<float> at = Along(part, from, to);
+            if (at.Count > 0)
+                partsFound += $"{part} {at.Count}, ";
+            foreach (float d in at)
+                blocked.Add(new Vector2(d - NoStopMargin, d + NoStopMargin));
+        }
+
+        // The added lane: where its vertices are (they come every few meters along it), its
+        // full-width part (the tapers trimmed off - and kept clear of stops).
+        var lane = new List<Vector2>();
+        foreach (float d in Along("Road_Lane_Add_R", 5f, 12.5f))
+            lane.Add(new Vector2(d, d));
+        var lanes = new List<Vector2>();
+        float last = distances[distances.Length - 1];
+        foreach (Vector2 range in Merge(lane, 40f))
+        {
+            // At the route's very start or end it runs on past it: no taper there.
+            bool fromStart = range.x < 100f, toEnd = range.y > last - 100f;
+            float from = fromStart ? -100f : range.x + AddedLaneTaper;
+            float to = toEnd ? last + 100f : range.y - AddedLaneTaper;
+            if (!fromStart)
+                blocked.Add(new Vector2(range.x - 30f, range.x + AddedLaneTaper));
+            if (!toEnd)
+                blocked.Add(new Vector2(range.y - AddedLaneTaper, range.y + 30f));
+            if (to - from > 60f)
+                lanes.Add(new Vector2(from, to));
+        }
+        addedLane = lanes.ToArray();
+
+        List<Vector2> merged2 = Merge(blocked, 30f);
+        string list2 = "";
+        foreach (Vector2 range in merged2)
+            list2 += $"{range.x / 1000f:0.00}-{range.y / 1000f:0.00} ";
+        string laneList = "";
+        foreach (Vector2 range in lanes)
+            laneList += $"{range.x / 1000f:0.00}-{range.y / 1000f:0.00} ";
+        Debug.Log($"[Route] no stops on {merged2.Count} stretches ({partsFound.TrimEnd(',', ' ')}): {list2}");
+        Debug.Log($"[Route] added lane on the right on {lanes.Count} stretches: {laneList}");
+        return merged2.ToArray();
+    }
+
+    // 'after': the section runs on from this point (the last section's end) - the end nearer to
+    // it is its start (and the departure marker isn't looked for).
+    private static Vector3[] RouteCenterLine(Transform route, out float width, Vector3? after = null)
     {
         width = 0f;
         Transform asphalt = FindDeep(route, "Road_Asphalt");
@@ -1260,6 +1928,14 @@ public static class PlayerSceneSetup
             return null;
         width = sum / center.Length;
 
+        if (after.HasValue)
+        {
+            // A later section: exported with its origin at its start (where the last one ended).
+            Vector3 start = route.position;
+            if (Vector3.Distance(start, center[center.Length - 1]) < Vector3.Distance(start, center[0]))
+                System.Array.Reverse(center);
+            return center;
+        }
         Transform depart = null;
         foreach (Transform child in route)
         {
@@ -1328,6 +2004,29 @@ public static class PlayerSceneSetup
         hatches.Add(engineHatch);
         labels.Add("Motor");
         bayOf.Add(-1);
+
+        // The company name across the back, where it lands on the engine cover, goes on the
+        // cover itself - else it's left hanging in the air when the cover slides up.
+        BusLivery livery = bus.GetComponent<BusLivery>();
+        TextMesh[] signs = livery != null ? (TextMesh[])typeof(BusLivery).GetField("letters", PrivateInstance)?.GetValue(livery) : null;
+        if (signs != null)
+        {
+            Bounds coverBounds = CombinedRendererBounds(engineHatch.gameObject, null);
+            coverBounds.Expand(new Vector3(0.1f, 0f, 0f));
+            foreach (TextMesh sign in signs)
+            {
+                // Only the back one (the sides face along Z).
+                if (sign == null || Mathf.Abs(Vector3.Dot(sign.transform.forward, busTransform.right)) < 0.7f)
+                    continue;
+                Vector3 p = sign.transform.position;
+                bool onCover = p.y > coverBounds.min.y && p.y < coverBounds.max.y
+                               && p.z > coverBounds.min.z && p.z < coverBounds.max.z
+                               && Mathf.Abs(p.x - coverBounds.max.x) < 0.12f;
+                if (onCover)
+                    sign.transform.SetParent(engineHatch, true);
+                Debug.Log($"[Livery] back sign {(onCover ? "on the engine cover" : "on the body")} (cover {coverBounds.min:F2}..{coverBounds.max:F2}, sign {p:F2}).");
+            }
+        }
 
         // A trigger box on each hatch, a little proud of it, moving with it.
         for (int i = 0; i < hatches.Count; i++)
@@ -1528,7 +2227,20 @@ public static class PlayerSceneSetup
         Transform busTransform = bus.transform;
         GameObject depot = new GameObject("RefreshmentDepot");
         depot.transform.SetParent(busTransform, false);
-        depot.transform.SetPositionAndRotation(busTransform.TransformPoint(DepotOpeningLocal),
+        // Under the galley's front end, wherever the model has its galley (Bus_Big's starts
+        // 3 cm behind the opening; the others' sit further forward or back) - at a fixed spot
+        // it ended up inside the stairs or a wall on most of the fleet.
+        Vector3 opening = DepotOpeningLocal;
+        Transform galley = busTransform.Find(GalleyName);
+        if (galley != null && galley.GetComponentInChildren<Renderer>() != null)
+        {
+            Bounds g = CombinedRendererBounds(galley.gameObject, null);
+            float galleyFront = float.MaxValue;
+            foreach (Vector3 corner in new[] { g.min, g.max, new Vector3(g.min.x, g.min.y, g.max.z), new Vector3(g.max.x, g.min.y, g.min.z) })
+                galleyFront = Mathf.Min(galleyFront, busTransform.InverseTransformPoint(corner).x);
+            opening.x = galleyFront - 0.03f;
+        }
+        depot.transform.SetPositionAndRotation(busTransform.TransformPoint(opening),
             Quaternion.LookRotation(busTransform.TransformDirection(Vector3.left), busTransform.up));
         Vector3 lossy = busTransform.lossyScale;
         depot.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
@@ -1724,6 +2436,8 @@ public static class PlayerSceneSetup
         }
         if (!fromModel && steeringWheel != null)
             needles = BuildPlaceholderCluster(busTransform, steeringWheel, eyePosition);
+        if (fromModel)
+            LowerGaugeCluster(busTransform, eyePosition, steeringWheel);
 
         string[] fields = { "rpm", "speed", "boost" };
         for (int i = 0; i < GaugeDials.Length; i++)
@@ -1740,6 +2454,48 @@ public static class PlayerSceneSetup
             typeof(DashboardGauges).GetField(fields[i], PrivateInstance)?.SetValue(gauges, gauge);
         }
         Debug.Log($"[Gauges] {(fromModel ? "model needles" : "placeholder cluster")}, eye {(eye != null ? "Point_DriverEye" : "estimated")}.");
+    }
+
+    // The model's cluster stands on legs with its top only ~5 cm under the driver's eye, up in
+    // the windscreen over the road. Down, with everything on its face (the needles and warning
+    // lamps are separate parts at the bus's root), so its top sits this far under the eye.
+    private const float ClusterTopUnderEye = 0.13f;
+
+    private static void LowerGaugeCluster(Transform busTransform, Vector3 eyePosition, Transform steeringWheel)
+    {
+        Transform cluster = FindDeep(busTransform, "Gauge_Cluster");
+        if (cluster == null)
+            return;
+        Bounds face = CombinedRendererBounds(cluster.gameObject, null);
+        float drop = face.max.y - (eyePosition.y - ClusterTopUnderEye);
+        if (drop <= 0.005f)
+            return;
+        face.Expand(0.02f);
+        var parts = new List<Transform> { cluster };
+        foreach (Transform part in busTransform)
+        {
+            if (part == cluster || !(part.name.StartsWith("Gauge_") || part.name.StartsWith("Lamp_")))
+                continue;
+            Renderer renderer = part.GetComponentInChildren<Renderer>();
+            if (renderer != null && face.Contains(renderer.bounds.center))
+                parts.Add(part);
+        }
+        foreach (Transform part in parts)
+            part.position -= busTransform.up * drop;
+
+        // Lowered, it would meet the top of the steering wheel's rim: forward (local -X), just
+        // clear of the wheel's front edge, wherever the two share a height.
+        float forward = 0f;
+        if (steeringWheel != null)
+        {
+            Bounds wheel = CombinedRendererBounds(steeringWheel.gameObject, null);
+            Bounds lowered = CombinedRendererBounds(cluster.gameObject, null);
+            if (lowered.min.y < wheel.max.y)
+                forward = Mathf.Max(0f, lowered.max.x - (wheel.min.x - 0.02f));
+            foreach (Transform part in parts)
+                part.position -= busTransform.right * forward;
+        }
+        Debug.Log($"[Gauges] cluster lowered {drop * 100f:0} cm and moved {forward * 100f:0} cm forward ({parts.Count} parts), top {ClusterTopUnderEye * 100f:0} cm under the eye.");
     }
 
     // The needle's thinnest local axis (the dial's normal), pointing at the driver.
@@ -1912,6 +2668,7 @@ public static class PlayerSceneSetup
     private const string SkyMaterialPath = "Assets/Materials/Environment/Sky.mat";
     public const string CloudsModelPath = "Assets/Models/environment/Clouds.glb";
     public const string FuelStationModelPath = "Assets/Models/stops/FuelStation.glb";
+    public const string ChargerModelPath = "Assets/Models/stops/EvCharger.glb";
 
     private static void SetupEnvironment()
     {
@@ -2110,6 +2867,7 @@ public static class PlayerSceneSetup
     // bus. A trigger to aim at; the nozzle and hose drawn by FuelNozzleVisual (the
     // FuelNozzle.glb model when there is one). The bus is unrotated here: back +X, door side +Z.
     public const string FuelNozzleModelPath = "Assets/Models/equipments/FuelNozzle.glb";
+    public const string ChargeConnectorModelPath = "Assets/Models/equipments/ChargeConnector.glb";
 
     private static void SetupFuelInlet(GameObject bus)
     {
@@ -2157,6 +2915,7 @@ public static class PlayerSceneSetup
         typeof(BusFuel).GetField("inlet", PrivateInstance)?.SetValue(fuel, inlet.transform);
         FuelNozzleVisual visual = bus.GetComponent<FuelNozzleVisual>() ?? bus.AddComponent<FuelNozzleVisual>();
         typeof(FuelNozzleVisual).GetField("nozzleModel", PrivateInstance)?.SetValue(visual, AssetDatabase.LoadAssetAtPath<GameObject>(FuelNozzleModelPath));
+        typeof(FuelNozzleVisual).GetField("connectorModel", PrivateInstance)?.SetValue(visual, AssetDatabase.LoadAssetAtPath<GameObject>(ChargeConnectorModelPath));
         Debug.Log($"[Fuel] filler {(marker != null ? "at the model's Point_FuelInlet" : "stand-in on the door side")} at {inlet.transform.position}; nozzle {(AssetDatabase.LoadAssetAtPath<GameObject>(FuelNozzleModelPath) != null ? "model" : "placeholder")}.");
     }
 
@@ -2281,6 +3040,7 @@ public static class PlayerSceneSetup
             }
             var lightType = typeof(BusExteriorLights);
             lightType.GetField("cabinLights", PrivateInstance)?.SetValue(lights, cabin.ToArray());
+            lightType.GetField("cabinIntensity", PrivateInstance)?.SetValue(lights, 0.9f); // over a rebuilt bus's old value
             lightType.GetField("ceilingRenderers", PrivateInstance)?.SetValue(lights,
                 strips.Count > 0 ? strips.ToArray() : ceiling.GetComponentsInChildren<Renderer>(true));
             Transform cluster = FindDeep(busTransform, "Gauge_Cluster") ?? FindDeep(busTransform, "GaugeCluster");
@@ -2341,7 +3101,8 @@ public static class PlayerSceneSetup
     private static string SetupWindscreen(GameObject bus)
     {
         Transform busTransform = bus.transform;
-        Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windows");
+        // The windshield's own piece once it's been split off the windows (SplitWindshield).
+        Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windshield") ?? FindDeep(busTransform, "Bus_Glass_Windows");
         MeshFilter glass = glassNode != null ? glassNode.GetComponentInChildren<MeshFilter>() : null;
         if (glass == null || glass.sharedMesh == null)
             return "missing";
@@ -2351,25 +3112,37 @@ public static class PlayerSceneSetup
         int[] triangles = mesh.triangles;
         var points = new List<Vector3>();
         Vector3 normalSum = Vector3.zero;
-        for (int t = 0; t < triangles.Length; t += 3)
+        // Only the windscreen itself: the forward-facing glass within 2 m of the frontmost (a
+        // raked one is ~1.4 m deep) - not some pane further in that faces forward too (the
+        // Retro80's put the plane 3 m inside the bus).
+        float frontmost = float.MaxValue;
+        for (int pass = 0; pass < 2; pass++)
         {
-            Vector3 a = glass.transform.TransformPoint(vertices[triangles[t]]);
-            Vector3 b = glass.transform.TransformPoint(vertices[triangles[t + 1]]);
-            Vector3 c = glass.transform.TransformPoint(vertices[triangles[t + 2]]);
-            Vector3 n = Vector3.Cross(b - a, c - a);
-            if (n.sqrMagnitude < 1e-10f)
-                continue;
-            n.Normalize();
-            if (Mathf.Abs(Vector3.Dot(n, forward)) < 0.75f)
-                continue;
-            Vector3 outward = Vector3.Dot(n, forward) > 0f ? n : -n;
-            // Only the frontmost glass (not some rear pane facing back).
-            if (busTransform.InverseTransformPoint(a).x > busTransform.InverseTransformPoint(CombinedRendererBounds(bus, null).center).x)
-                continue;
-            normalSum += outward;
-            points.Add(busTransform.InverseTransformPoint(a));
-            points.Add(busTransform.InverseTransformPoint(b));
-            points.Add(busTransform.InverseTransformPoint(c));
+            for (int t = 0; t < triangles.Length; t += 3)
+            {
+                Vector3 a = glass.transform.TransformPoint(vertices[triangles[t]]);
+                Vector3 b = glass.transform.TransformPoint(vertices[triangles[t + 1]]);
+                Vector3 c = glass.transform.TransformPoint(vertices[triangles[t + 2]]);
+                Vector3 n = Vector3.Cross(b - a, c - a);
+                if (n.sqrMagnitude < 1e-10f)
+                    continue;
+                n.Normalize();
+                if (Mathf.Abs(Vector3.Dot(n, forward)) < 0.75f)
+                    continue;
+                float along = Mathf.Max(busTransform.InverseTransformPoint(a).x, Mathf.Max(busTransform.InverseTransformPoint(b).x, busTransform.InverseTransformPoint(c).x));
+                if (pass == 0)
+                {
+                    frontmost = Mathf.Min(frontmost, Mathf.Min(busTransform.InverseTransformPoint(a).x, Mathf.Min(busTransform.InverseTransformPoint(b).x, busTransform.InverseTransformPoint(c).x)));
+                    continue;
+                }
+                if (along > frontmost + 2f)
+                    continue;
+                Vector3 outward = Vector3.Dot(n, forward) > 0f ? n : -n;
+                normalSum += outward;
+                points.Add(busTransform.InverseTransformPoint(a));
+                points.Add(busTransform.InverseTransformPoint(b));
+                points.Add(busTransform.InverseTransformPoint(c));
+            }
         }
         if (points.Count == 0)
             return "no forward glass";
@@ -2398,7 +3171,54 @@ public static class PlayerSceneSetup
         type.GetField("right", PrivateInstance)?.SetValue(rain, right);
         type.GetField("up", PrivateInstance)?.SetValue(rain, up);
         type.GetField("halfSize", PrivateInstance)?.SetValue(rain, half);
-        return $"{half.x * 2f:0.00} x {half.y * 2f:0.00} m";
+
+        // The glass is curved: how far out along the normal its surface is over a grid on that
+        // plane (the drops sit on it - on the flat plane through its middle they hung inside).
+        const int gridX = 24, gridY = 16;
+        float[] depth = new float[gridX * gridY];
+        int found = 0;
+        for (int j = 0; j < gridY; j++)
+        {
+            for (int i = 0; i < gridX; i++)
+            {
+                Vector3 p = center + right * Mathf.Lerp(-half.x, half.x, i / (gridX - 1f)) + up * Mathf.Lerp(-half.y, half.y, j / (gridY - 1f));
+                Vector3 from = p + normal * 2f;
+                float best = float.NaN;
+                for (int t = 0; t < points.Count; t += 3)
+                {
+                    if (RayHitsTriangle(from, -normal, points[t], points[t + 1], points[t + 2], out float distance))
+                        best = float.IsNaN(best) ? 2f - distance : Mathf.Max(best, 2f - distance);
+                }
+                depth[j * gridX + i] = best;
+                if (!float.IsNaN(best))
+                    found++;
+            }
+        }
+        type.GetField("depth", PrivateInstance)?.SetValue(rain, depth);
+        type.GetField("depthGrid", PrivateInstance)?.SetValue(rain, new Vector2Int(gridX, gridY));
+        return $"{half.x * 2f:0.00} x {half.y * 2f:0.00} m, surface found at {found}/{gridX * gridY} grid points";
+    }
+
+    // Möller-Trumbore: where a ray meets a triangle (either side), as a distance along it.
+    private static bool RayHitsTriangle(Vector3 origin, Vector3 direction, Vector3 a, Vector3 b, Vector3 c, out float distance)
+    {
+        distance = 0f;
+        Vector3 e1 = b - a, e2 = c - a;
+        Vector3 h = Vector3.Cross(direction, e2);
+        float det = Vector3.Dot(e1, h);
+        if (Mathf.Abs(det) < 1e-9f)
+            return false;
+        float inv = 1f / det;
+        Vector3 s = origin - a;
+        float u = Vector3.Dot(s, h) * inv;
+        if (u < 0f || u > 1f)
+            return false;
+        Vector3 q = Vector3.Cross(s, e1);
+        float v = Vector3.Dot(direction, q) * inv;
+        if (v < 0f || u + v > 1f)
+            return false;
+        distance = Vector3.Dot(e2, q) * inv;
+        return distance > 0f;
     }
 
     // The look: the scene volume's profile - bloom so lamps and headlights glow, ACES tone
@@ -2827,6 +3647,34 @@ public static class PlayerSceneSetup
             m.SetFloat("_WetResponse", 0.3f);
             m.SetFloat("_MacroStrength", 0.06f);
         });
+        // The land cover of the Ankara - Eskişehir route's ground (its models tell bare soil,
+        // fields, woods and town ground apart). Tile sizes from the ones above: whole numbers of
+        // their repeats fit the world's origin shifts (WorldOrigin).
+        Material soil = GroundMaterial("Ground_Soil", "Gravel", 3f, Linear(1.35f, 1.0f, 0.68f), m =>
+        {
+            m.SetFloat("_MacroStrength", 0.14f);
+            m.SetFloat("_WetResponse", 0.55f);
+            GroundLayer(m, "Grass", 3f, Linear(1.1f, 1.0f, 0.6f), 0.35f, 0.15f, 4f); // dry tufts
+        });
+        Material field = GroundMaterial("Ground_Field", "Grass", 3f, Linear(1.35f, 1.15f, 0.55f), m =>
+        {
+            m.SetColor("_VariationColor", new Color(0.85f, 0.75f, 0.55f)); // ploughed strips
+            m.SetFloat("_VariationStrength", 0.45f);
+            m.SetFloat("_MacroStrength", 0.15f);
+            m.SetFloat("_WetResponse", 0.4f);
+        });
+        Material forest = GroundMaterial("Ground_Forest", "Grass", 3f, Linear(0.62f, 0.78f, 0.58f), m =>
+        {
+            m.SetFloat("_MacroStrength", 0.12f);
+            m.SetFloat("_WetResponse", 0.35f);
+        });
+        Material urban = GroundMaterial("Ground_Urban", "Concrete", 3f, Linear(1.15f, 1.1f, 1.02f), m =>
+        {
+            m.SetFloat("_MacroStrength", 0.1f);
+            m.SetFloat("_WetResponse", 0.6f);
+            m.SetFloat("_PuddleAmount", 0.25f);
+            GroundLayer(m, "Grass", 3f, Linear(0.9f, 0.95f, 0.8f), 0.3f, 0.12f, 4f); // verges and lots
+        });
 
         Material leaves = FoliageMaterial("Foliage_Leaves", Linear(0.06f, 0.22f, 0.03f), 0.18f, 7f);
         Material pine = FoliageMaterial("Foliage_LeavesPine", Linear(0.02f, 0.08f, 0.03f), 0.12f, 9f);
@@ -2864,6 +3712,10 @@ public static class PlayerSceneSetup
         Swap("Concrete", concrete);
         Swap("Fuel_Ground", forecourt);
         Swap("Ballast", ballast);
+        Swap("Soil", soil);
+        Swap("Field", field);
+        Swap("Forest", forest);
+        Swap("Urban", urban);
         Swap("Env_Leaves", leaves);
         Swap("Env_LeavesPine", pine);
         Swap("Env_LeavesPoplar", poplar);
@@ -3264,7 +4116,6 @@ public static class PlayerSceneSetup
         }
         BusMirrors mirrors = bus.GetComponent<BusMirrors>() ?? bus.AddComponent<BusMirrors>();
         typeof(BusMirrors).GetField("glasses", PrivateInstance)?.SetValue(mirrors, glasses.ToArray());
-        typeof(BusMirrors).GetField("driverEye", PrivateInstance)?.SetValue(mirrors, eye);
         Debug.Log($"[Mirrors] {glasses.Count} working mirrors{(glasses.Count > 0 ? $", glass {glasses[0].transform.lossyScale.x:0.00} x {glasses[0].transform.lossyScale.y:0.00} m" : "")}.");
     }
 
@@ -3322,9 +4173,14 @@ public static class PlayerSceneSetup
         }
 
         BusLivery livery = bus.GetComponent<BusLivery>() ?? bus.AddComponent<BusLivery>();
+        // The garage's accessories (BusMods), when their model is in.
+        typeof(BusLivery).GetField("modParts", PrivateInstance)?.SetValue(livery, AssetDatabase.LoadAssetAtPath<GameObject>(BusModPartsModelPath));
         Bounds hull = CombinedRendererBounds(bus, null);
         Transform glassNode = FindDeep(busTransform, "Bus_Glass_Windows");
+        Transform shieldNode = FindDeep(busTransform, "Bus_Glass_Windshield");
         float windowBottom = glassNode != null ? CombinedRendererBounds(glassNode.gameObject, null).min.y : hull.min.y + 1.6f;
+        if (shieldNode != null)
+            windowBottom = Mathf.Min(windowBottom, CombinedRendererBounds(shieldNode.gameObject, null).min.y); // as before the split
         var letters = new List<TextMesh>();
         // Sides: just above the window line's bottom edge, the middle of the bus; across the
         // back. Each put on the body itself - found by a ray in from outside, since the hull's
@@ -3520,8 +4376,10 @@ public static class PlayerSceneSetup
         // The steering wheel: turned with the front wheels, and aimed at (like the driver
         // seat) to take the wheel from inside the bus.
         Transform steeringWheel = busTransform.Find(SteeringWheelName);
+        SplitWindshield(busTransform);
         if (steeringWheel != null)
         {
+            WrapSteeringWheel(steeringWheel);
             typeof(Vehicle).GetField("steeringWheel", PrivateInstance)?.SetValue(bus.GetComponent<Vehicle>(), steeringWheel);
             if (driverSeatCollider != null)
             {
@@ -3613,12 +4471,60 @@ public static class PlayerSceneSetup
             CreateStand(busTransform, "SodaDispenser", DrinkType.Soda, new Vector3(standX - 1f, floorY, aisleZ + aisleHalfWidth + 0.3f), "E - Soda al");
         }
 
+        SetupServiceTrolley(busTransform, galley, seatBlockBounds, hullBounds, seatingFront, aisleZ, floorY);
+
         Debug.Log($"[BusInterior] {seats.Count} seats in {seatBlocks.Count} blocks, aisle z={aisleZ:0.00} (±{aisleHalfWidth:0.00}), floor y={floorY:0.00}, " +
                   $"{doorLeaves.Count} doors, {bays.Count} luggage bays, passenger door on {(doorSide < 0f ? "-Z" : "+Z")} side at x={doorX:0.00} (stairs from y={stairsFootY:0.00}), galley {(galley != null ? "found" : "missing")}.");
 
         // Passengers queue outside the door; NpcFollower seats them once the bus stands still.
         return CreateBusPoint(busTransform, "PassengerBoardingPoint",
             new Vector3(doorX, groundY, hullFaceZ + doorSide * 1.5f));
+    }
+
+    public const string ServiceTrolleyModelPath = "Assets/Models/equipments/ServiceTrolley.glb";
+
+    // The catering trolley (ServiceTrolley): parked in the aisle just behind the galley, pushed
+    // along the aisle from the first row to just short of the rear bench, on the deck.
+    private static void SetupServiceTrolley(Transform bus, Transform galley, List<Bounds> seatBlocks, Bounds hull, float seatingFront, float aisleZ, float floorY)
+    {
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ServiceTrolleyModelPath);
+        if (model == null)
+        {
+            Debug.Log("[Trolley] no model - the bus has no catering trolley.");
+            return;
+        }
+        float railFront = seatingFront + 0.4f;
+        float railBack = float.MinValue;
+        foreach (Bounds b in seatBlocks)
+            railBack = Mathf.Max(railBack, b.size.z > hull.size.z * 0.6f ? b.min.x - 0.5f : b.max.x);
+        if (railBack <= railFront)
+            railBack = railFront + 1f;
+        float parkX = galley != null ? CombinedRendererBounds(galley.gameObject, null).max.x + 0.45f : railFront + 0.5f;
+        parkX = Mathf.Clamp(parkX, railFront, railBack);
+
+        GameObject root = new GameObject("ServiceTrolley");
+        root.transform.SetParent(bus, false);
+        Vector3 park = bus.InverseTransformPoint(new Vector3(parkX, floorY, aisleZ));
+        root.transform.localPosition = park;
+        root.transform.localRotation = Quaternion.LookRotation(Vector3.left, Vector3.up); // its front (+Z) to the bus's front
+        GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, root.transform);
+        instance.transform.localPosition = Vector3.zero;
+        instance.transform.localRotation = Quaternion.identity;
+        foreach (Collider c in instance.GetComponentsInChildren<Collider>())
+            Object.DestroyImmediate(c);
+        // Aimed at, not walked into (it stands in the aisle).
+        BoxCollider reach = root.AddComponent<BoxCollider>();
+        reach.isTrigger = true;
+        reach.center = new Vector3(0f, 0.55f, 0f);
+        reach.size = new Vector3(0.5f, 1.1f, 0.9f);
+        ServiceTrolley trolley = root.AddComponent<ServiceTrolley>();
+        var type = typeof(ServiceTrolley);
+        type.GetField("park", PrivateInstance)?.SetValue(trolley, park);
+        type.GetField("railFront", PrivateInstance)?.SetValue(trolley, bus.InverseTransformPoint(new Vector3(railFront, floorY, aisleZ)).x);
+        type.GetField("railBack", PrivateInstance)?.SetValue(trolley, bus.InverseTransformPoint(new Vector3(railBack, floorY, aisleZ)).x);
+        type.GetField("aisleZ", PrivateInstance)?.SetValue(trolley, park.z);
+        type.GetField("floorY", PrivateInstance)?.SetValue(trolley, park.y);
+        Debug.Log($"[Trolley] parked at {park} (bus space), aisle {railFront:0.00}..{railBack:0.00}.");
     }
 
     // A stowing grid filling a luggage bay (whole cells, centered), on the bay floor. Its
@@ -4438,6 +5344,211 @@ public static class PlayerSceneSetup
         material.SetFloat("_ZWrite", 0f);
         material.EnableKeyword("_SURFACE_TYPE_TRANSPARENT");
         material.renderQueue = (int)UnityEngine.Rendering.RenderQueue.Transparent;
+    }
+
+    // The steering wheel came as a bare ring in the dashboard's plastic, without texture
+    // coordinates: a copy of its mesh gets them - around the rim (u, tiled) and around the tube
+    // (v), the hub and spokes mapped flat - and it's wrapped in leather (SteeringLeather: grain,
+    // a perforated grip band and a pale stitch along the inner seam, made here once).
+    private const string SteeringLeatherFolder = "Assets/Textures/Bus";
+    public const string BusModPartsModelPath = "Assets/Models/equipments/BusModParts.glb";
+
+    private static void WrapSteeringWheel(Transform wheel)
+    {
+        MeshFilter filter = wheel.GetComponentInChildren<MeshFilter>(true);
+        MeshRenderer renderer = filter != null ? filter.GetComponent<MeshRenderer>() : null;
+        if (filter == null || renderer == null || filter.sharedMesh == null)
+            return;
+        Mesh source = filter.sharedMesh;
+        // A wheel modeled with its own texture coordinates and material keeps them.
+        if (source.uv != null && source.uv.Length == source.vertexCount && renderer.sharedMaterial != null && !renderer.sharedMaterial.name.StartsWith("Bus_Dash"))
+            return;
+        Vector3[] vertices = source.vertices;
+        Bounds b = source.bounds;
+        // The wheel's axis: its thinnest direction.
+        int axis = b.size.x < b.size.y ? (b.size.x < b.size.z ? 0 : 2) : (b.size.y < b.size.z ? 1 : 2);
+        int ua = (axis + 1) % 3, va = (axis + 2) % 3;
+        float maxRadius = 0f;
+        var radii = new float[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3 d = vertices[i] - b.center;
+            radii[i] = new Vector2(d[ua], d[va]).magnitude;
+            maxRadius = Mathf.Max(maxRadius, radii[i]);
+        }
+        float ringSum = 0f;
+        int ringCount = 0;
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            if (radii[i] > maxRadius * 0.6f)
+            {
+                ringSum += radii[i];
+                ringCount++;
+            }
+        }
+        float ring = ringCount > 0 ? ringSum / ringCount : maxRadius * 0.85f;
+        var uv = new Vector2[vertices.Length];
+        for (int i = 0; i < vertices.Length; i++)
+        {
+            Vector3 d = vertices[i] - b.center;
+            if (radii[i] > maxRadius * 0.6f)
+            {
+                float around = Mathf.Atan2(d[va], d[ua]) / (2f * Mathf.PI) + 0.5f;
+                float tube = Mathf.Atan2(d[axis], radii[i] - ring) / (2f * Mathf.PI) + 0.5f;
+                uv[i] = new Vector2(around * 10f, tube);
+            }
+            else
+            {
+                uv[i] = new Vector2(d[ua] * 3f, 0.12f + Mathf.Repeat(d[va] * 0.6f, 0.14f)); // hub and spokes: flat, in plain leather (between the stitch and the grip band)
+            }
+        }
+
+        string model = CurrentBusModel;
+        string meshPath = $"Assets/Models/busses/Generated/{model}_SteeringWheel.asset";
+        Mesh mesh = Object.Instantiate(source);
+        mesh.name = $"{source.name} (leather)";
+        mesh.uv = uv;
+        mesh.RecalculateTangents();
+        AssetDatabase.DeleteAsset(meshPath);
+        AssetDatabase.CreateAsset(mesh, meshPath);
+        filter.sharedMesh = mesh;
+        renderer.sharedMaterial = SteeringLeatherMaterial();
+    }
+
+    private static Material SteeringLeatherMaterial()
+    {
+        string albedoPath = $"{SteeringLeatherFolder}/SteeringLeather.png";
+        string normalPath = $"{SteeringLeatherFolder}/SteeringLeather_Normal.png";
+        if (AssetDatabase.LoadAssetAtPath<Texture2D>(albedoPath) == null || AssetDatabase.LoadAssetAtPath<Texture2D>(normalPath) == null)
+        {
+            if (!AssetDatabase.IsValidFolder("Assets/Textures"))
+                AssetDatabase.CreateFolder("Assets", "Textures");
+            if (!AssetDatabase.IsValidFolder(SteeringLeatherFolder))
+                AssetDatabase.CreateFolder("Assets/Textures", "Bus");
+            const int size = 512;
+            var height = new float[size * size];
+            var albedo = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            float Noise(float x, float y, float period)
+            {
+                // Tiling value noise: the texture repeats around the rim seamlessly.
+                float n = 0f, amp = 0.5f, freq = 1f;
+                for (int o = 0; o < 4; o++)
+                {
+                    n += amp * Mathf.PerlinNoise(Mathf.Repeat(x * freq, period) + o * 17.3f, Mathf.Repeat(y * freq, period) + o * 5.1f);
+                    amp *= 0.5f;
+                    freq *= 2f;
+                }
+                return n;
+            }
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float u = (float)x / size, v = (float)y / size;
+                    // Pebbled grain: cells of a fine noise, pressed in at their edges.
+                    float grain = Noise(u * 64f, v * 64f, 64f);
+                    float pebble = Mathf.Abs(Mathf.Sin(u * 2f * Mathf.PI * 48f + grain * 6f) * Mathf.Sin(v * 2f * Mathf.PI * 48f + grain * 6f));
+                    float h = grain * 0.6f + pebble * 0.4f;
+                    // The grip band (the palm side, v 0.3 - 0.7): little perforations.
+                    bool grip = v > 0.3f && v < 0.7f;
+                    if (grip)
+                    {
+                        float pu = Mathf.Repeat(u * 64f, 1f) - 0.5f, pv = Mathf.Repeat(v * 64f, 1f) - 0.5f;
+                        if (pu * pu + pv * pv < 0.04f)
+                            h -= 0.6f;
+                    }
+                    // The stitch along the inner seam (v ~ 0): short pale dashes.
+                    bool stitch = Mathf.Abs(v - 0.02f) < 0.008f && Mathf.Repeat(u * 40f, 1f) < 0.6f;
+                    height[y * size + x] = h;
+                    Color leather = Color.Lerp(new Color(0.045f, 0.04f, 0.038f), new Color(0.085f, 0.075f, 0.07f), grain);
+                    if (grip)
+                        leather *= 0.85f;
+                    if (stitch)
+                        leather = new Color(0.55f, 0.52f, 0.47f);
+                    albedo.SetPixel(x, y, leather);
+                }
+            }
+            albedo.Apply();
+            File.WriteAllBytes(albedoPath, albedo.EncodeToPNG());
+            var normal = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = height[y * size + (x + 1) % size] - height[y * size + (x + size - 1) % size];
+                    float dy = height[((y + 1) % size) * size + x] - height[((y + size - 1) % size) * size + x];
+                    Vector3 n = new Vector3(-dx * 2.5f, -dy * 2.5f, 1f).normalized;
+                    normal.SetPixel(x, y, new Color(n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f, 1f));
+                }
+            }
+            normal.Apply();
+            File.WriteAllBytes(normalPath, normal.EncodeToPNG());
+            Object.DestroyImmediate(albedo);
+            Object.DestroyImmediate(normal);
+            AssetDatabase.ImportAsset(albedoPath);
+            AssetDatabase.ImportAsset(normalPath);
+            if (AssetImporter.GetAtPath(normalPath) is TextureImporter importer)
+            {
+                importer.textureType = TextureImporterType.NormalMap;
+                importer.SaveAndReimport();
+            }
+        }
+        Material material = GetOrCreateLitMaterial("Bus_SteeringLeather", Color.white);
+        material.SetTexture("_BaseMap", AssetDatabase.LoadAssetAtPath<Texture2D>(albedoPath));
+        material.SetTexture("_BumpMap", AssetDatabase.LoadAssetAtPath<Texture2D>(normalPath));
+        material.EnableKeyword("_NORMALMAP");
+        material.SetFloat("_BumpScale", 0.8f);
+        material.SetFloat("_Smoothness", 0.42f);
+        material.SetFloat("_Metallic", 0f);
+        EditorUtility.SetDirty(material);
+        return material;
+    }
+
+    // The windows came as one mesh with the windshield: its faces looking forward (the front,
+    // local -X) go to a piece of their own, Bus_Glass_Windshield, so a window film (BusMods)
+    // darkens the passengers' windows but never the driver's view.
+    private static void SplitWindshield(Transform bus)
+    {
+        Transform windows = FindDeep(bus, "Bus_Glass_Windows");
+        MeshFilter filter = windows != null ? windows.GetComponent<MeshFilter>() : null;
+        MeshRenderer renderer = filter != null ? filter.GetComponent<MeshRenderer>() : null;
+        if (filter == null || renderer == null || filter.sharedMesh == null || filter.sharedMesh.subMeshCount != 1)
+            return;
+        Mesh source = filter.sharedMesh;
+        Vector3[] vertices = source.vertices;
+        int[] triangles = source.triangles;
+        var front = new List<int>();
+        var rest = new List<int>();
+        for (int t = 0; t < triangles.Length; t += 3)
+        {
+            Vector3 a = windows.TransformPoint(vertices[triangles[t]]), b = windows.TransformPoint(vertices[triangles[t + 1]]), c = windows.TransformPoint(vertices[triangles[t + 2]]);
+            Vector3 n = bus.InverseTransformDirection(Vector3.Cross(b - a, c - a)).normalized;
+            (n.x < -0.55f ? front : rest).AddRange(new[] { triangles[t], triangles[t + 1], triangles[t + 2] });
+        }
+        if (front.Count == 0 || rest.Count == 0)
+            return;
+        string model = CurrentBusModel;
+        Mesh Piece(List<int> tris, string suffix)
+        {
+            Mesh mesh = Object.Instantiate(source);
+            mesh.name = $"{source.name} ({suffix})";
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            string path = $"Assets/Models/busses/Generated/{model}_Glass{suffix}.asset";
+            AssetDatabase.DeleteAsset(path);
+            AssetDatabase.CreateAsset(mesh, path);
+            return mesh;
+        }
+        filter.sharedMesh = Piece(rest, "Windows");
+        GameObject shield = new GameObject("Bus_Glass_Windshield");
+        shield.transform.SetParent(windows.parent, false);
+        shield.transform.SetLocalPositionAndRotation(windows.localPosition, windows.localRotation);
+        shield.transform.localScale = windows.localScale;
+        shield.AddComponent<MeshFilter>().sharedMesh = Piece(front, "Windshield");
+        MeshRenderer shieldRenderer = shield.AddComponent<MeshRenderer>();
+        shieldRenderer.sharedMaterials = renderer.sharedMaterials;
+        shieldRenderer.shadowCastingMode = renderer.shadowCastingMode;
+        Debug.Log($"[Glass] {model}: windshield {front.Count / 3} triangles split from {rest.Count / 3 + front.Count / 3}.");
     }
 
     private static Material GetOrCreateLitMaterial(string name, Color color, string folder = null)

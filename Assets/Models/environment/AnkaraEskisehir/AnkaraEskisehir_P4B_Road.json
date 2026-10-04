@@ -1,0 +1,526 @@
+{
+ "part": "AnkaraEskisehir_P4B",
+ "title": "Sivrihisar - Eskişehir (B)",
+ "index": 4,
+ "units": "1 unit = 1 m; +Y north, +Z up (Blender); glb is +Y up",
+ "driving_side": "right",
+ "start": {
+  "lat": 39.55635047608174,
+  "lon": 31.006705762347806,
+  "elevation_m_abs": 905.2215726132653
+ },
+ "start_heading_deg": 288.57797781436454,
+ "end": {
+  "lat": 39.77570244333783,
+  "lon": 30.552242706453395,
+  "elevation_m_abs": 787.4124522028337,
+  "heading_deg": 1.9762509912423465,
+  "local_m": {
+   "x": -38757.66868656941,
+   "y": 24390.859598424355,
+   "z": -117.80912041043155
+  }
+ },
+ "offset_from_prev_end_m": {
+  "x": 0.0,
+  "y": 0.0,
+  "z": 0.0
+ },
+ "origin_in_prev_local_m": {
+  "x": -44450.0705975835,
+  "y": 13302.120922853115,
+  "z": -114.19354743602423
+ },
+ "length_m": 46504.229534075486,
+ "section_spacing_m": 8.0,
+ "node_count": 5815,
+ "global_km_start": 179.166,
+ "cross_section_m": {
+  "asphalt": [
+   -6,
+   6
+  ],
+  "shoulder_R": [
+   6,
+   8.5
+  ],
+  "guardrail_R": 9.3,
+  "shoulder_L_in": [
+   -8,
+   -6
+  ],
+  "median": [
+   -12,
+   -8
+  ],
+  "median_barrier": -10,
+  "shoulder_Opp_in": [
+   -14,
+   -12
+  ],
+  "asphalt_Opp": [
+   -26,
+   -14
+  ],
+  "shoulder_Opp_out": [
+   -28.5,
+   -26
+  ],
+  "guardrail_L": -29.3
+ },
+ "towns": [
+  {
+   "name": "Odunpazarı",
+   "km": 46.48,
+   "type": "town",
+   "dist_to_road_m": 2670
+  },
+  {
+   "name": "Eskişehir Otogarı",
+   "km": 46.5,
+   "type": "anchor"
+  },
+  {
+   "name": "Eskişehir",
+   "km": 46.5,
+   "type": "city",
+   "dist_to_road_m": 2828
+  }
+ ],
+ "neighbourhoods": [
+  {
+   "name": "71 Evler",
+   "km": 42.68,
+   "dist_to_road_m": 967
+  },
+  {
+   "name": "Gündoğdu",
+   "km": 44.58,
+   "dist_to_road_m": 253
+  },
+  {
+   "name": "Gökmeydan",
+   "km": 46.47,
+   "dist_to_road_m": 1242
+  }
+ ],
+ "files": [
+  "AnkaraEskisehir_P4B_Road.glb",
+  "AnkaraEskisehir_P4B_Road.blend"
+ ],
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "details": {
+  "lane_add_R_km": [
+   [
+    215.454,
+    225.662
+   ]
+  ],
+  "lane_add_L_km": [
+   [
+    215.454,
+    225.662
+   ]
+  ],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "structures": [
+   {
+    "type": "bridge",
+    "km_start": 214.878,
+    "km_end": 214.878,
+    "name": "Eskişehir Çevre Yolu"
+   },
+   {
+    "type": "bridge",
+    "km_start": 219.838,
+    "km_end": 219.87,
+    "name": "Eskişehir Çevre Yolu"
+   },
+   {
+    "type": "bridge",
+    "km_start": 221.054,
+    "km_end": 221.182,
+    "name": "Eskişehir Çevre Yolu"
+   },
+   {
+    "type": "tunnel",
+    "km_start": 222.974,
+    "km_end": 223.038,
+    "name": "Eskişehir Çevre Yolu"
+   },
+   {
+    "type": "bridge",
+    "km_start": 224.766,
+    "km_end": 224.83,
+    "name": "Eskişehir Çevre Yolu"
+   },
+   {
+    "type": "tunnel",
+    "km_start": 225.086,
+    "km_end": 225.118,
+    "name": "Eskişehir Çevre Yolu"
+   }
+  ],
+  "overpasses": [
+   {
+    "id": 166293218,
+    "hw": "trunk",
+    "name": "Çifteler-Eskişehir yolu",
+    "km": 187.734
+   },
+   {
+    "id": 166293205,
+    "hw": "trunk",
+    "name": "",
+    "km": 187.75
+   },
+   {
+    "id": 1103289719,
+    "hw": "footway",
+    "name": "",
+    "km": 223.686
+   },
+   {
+    "id": 1060955448,
+    "hw": "footway",
+    "name": "",
+    "km": 224.222
+   },
+   {
+    "id": 1103289716,
+    "hw": "footway",
+    "name": "",
+    "km": 224.614
+   }
+  ],
+  "ramps": [
+   {
+    "id": 96178201,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 819,
+    "loop": true,
+    "km": 222.606
+   },
+   {
+    "id": 137126902,
+    "type": "trunk_link",
+    "name": "Çifteler-Eskişehir yolu",
+    "side": "R",
+    "len": 363,
+    "loop": false,
+    "km": 188.054
+   },
+   {
+    "id": 166293204,
+    "type": "trunk_link",
+    "name": "Mahmudiye;Çifteler;Han;Konya",
+    "side": "R",
+    "len": 409,
+    "loop": true,
+    "km": 187.694
+   },
+   {
+    "id": 166293207,
+    "type": "trunk_link",
+    "name": "Sivrihisar;Ankara",
+    "side": "L",
+    "len": 234,
+    "loop": false,
+    "km": 187.646
+   },
+   {
+    "id": 166293209,
+    "type": "trunk_link",
+    "name": "Mahmudiye;Çifteler;Han;Konya",
+    "side": "L",
+    "len": 327,
+    "loop": false,
+    "km": 187.83
+   },
+   {
+    "id": 188575071,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 176,
+    "loop": false,
+    "km": 225.094
+   },
+   {
+    "id": 188575073,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 190,
+    "loop": false,
+    "km": 225.126
+   },
+   {
+    "id": 188575078,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 232,
+    "loop": false,
+    "km": 224.87
+   },
+   {
+    "id": 191900561,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 1037,
+    "loop": false,
+    "km": 214.406
+   },
+   {
+    "id": 309013898,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 382,
+    "loop": false,
+    "km": 220.254
+   },
+   {
+    "id": 309013902,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 383,
+    "loop": false,
+    "km": 220.262
+   },
+   {
+    "id": 309025144,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 58,
+    "loop": false,
+    "km": 224.678
+   },
+   {
+    "id": 309025145,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 302,
+    "loop": false,
+    "km": 224.822
+   },
+   {
+    "id": 309025146,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 350,
+    "loop": false,
+    "km": 225.15
+   },
+   {
+    "id": 309025148,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 50,
+    "loop": false,
+    "km": 225.062
+   },
+   {
+    "id": 309025149,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 35,
+    "loop": false,
+    "km": 225.134
+   },
+   {
+    "id": 309025150,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 57,
+    "loop": false,
+    "km": 225.126
+   },
+   {
+    "id": 816207751,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 866,
+    "loop": false,
+    "km": 221.062
+   },
+   {
+    "id": 816207752,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 525,
+    "loop": false,
+    "km": 221.662
+   },
+   {
+    "id": 816207753,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 260,
+    "loop": true,
+    "km": 221.142
+   },
+   {
+    "id": 882554423,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 113,
+    "loop": false,
+    "km": 225.174
+   },
+   {
+    "id": 882554426,
+    "type": "secondary_link",
+    "name": "",
+    "side": "L",
+    "len": 58,
+    "loop": false,
+    "km": 225.174
+   },
+   {
+    "id": 882554429,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 63,
+    "loop": false,
+    "km": 225.094
+   },
+   {
+    "id": 882554430,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 78,
+    "loop": false,
+    "km": 225.094
+   },
+   {
+    "id": 1044331845,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 470,
+    "loop": false,
+    "km": 220.598
+   },
+   {
+    "id": 1044331846,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 116,
+    "loop": false,
+    "km": 221.254
+   },
+   {
+    "id": 1044331850,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 432,
+    "loop": false,
+    "km": 220.63
+   },
+   {
+    "id": 1044331853,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 358,
+    "loop": false,
+    "km": 219.486
+   },
+   {
+    "id": 1044331854,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 29,
+    "loop": false,
+    "km": 219.846
+   },
+   {
+    "id": 1044331855,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 366,
+    "loop": false,
+    "km": 219.486
+   },
+   {
+    "id": 1044331857,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 30,
+    "loop": false,
+    "km": 219.846
+   },
+   {
+    "id": 1272097832,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 690,
+    "loop": true,
+    "km": 223.358
+   },
+   {
+    "id": 1272097834,
+    "type": "trunk_link",
+    "name": "Kütahya;Bursa",
+    "side": "R",
+    "len": 92,
+    "loop": false,
+    "km": 223.062
+   },
+   {
+    "id": 1272097836,
+    "type": "secondary_link",
+    "name": "Eskişehir - Alpu Yolu",
+    "side": "R",
+    "len": 39,
+    "loop": false,
+    "km": 223.03
+   },
+   {
+    "id": 1370251937,
+    "type": "tertiary_link",
+    "name": "",
+    "side": "R",
+    "len": 108,
+    "loop": false,
+    "km": 188.774
+   }
+  ],
+  "registration": {
+   "shift_median_m": 0.2,
+   "shift_p90_m": 0.6,
+   "ramp_skips": {
+    "far": 40,
+    "median": 3,
+    "short": 3,
+    "end": 0
+   },
+   "n_ways": 410
+  }
+ }
+}

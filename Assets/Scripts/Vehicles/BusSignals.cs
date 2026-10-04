@@ -61,6 +61,13 @@ public class BusSignals : MonoBehaviour
         hornObject.transform.SetParent(hornPoint != null ? hornPoint : transform, false);
         horn = ProceduralAudio.AddLoopSource(hornObject, BuildHorn(), 8f, 300f);
         horn.volume = hornVolume;
+        hornClips[0] ??= horn.clip;
+        if (hornType != 0)
+        {
+            int fitted = hornType;
+            hornType = 0;
+            SetHorn(fitted);
+        }
 
         GameObject tickObject = new GameObject("BlinkerTick");
         tickObject.transform.SetParent(tickPoint != null ? tickPoint : transform, false);
@@ -95,7 +102,7 @@ public class BusSignals : MonoBehaviour
 
         bool hornOn = vehicle.Horn;
         float hornPitch = vehicle.Spec.voice.horn;
-        horn.pitch = hornPitch > 0f ? hornPitch : 1f; // the bus's own horn (BusCatalog.Voice)
+        horn.pitch = hornType != 0 ? 1f : hornPitch > 0f ? hornPitch : 1f; // the bus's own horn (BusCatalog.Voice), unless one's fitted
         if (hornOn && !horn.isPlaying)
             horn.Play();
         else if (!hornOn && horn.isPlaying)
@@ -154,9 +161,61 @@ public class BusSignals : MonoBehaviour
         return glows.ToArray();
     }
 
+    // The horn fitted (BusMods): 0 the standard two-tone, 1 a deep three-tone truck air horn,
+    // 2 a melody horn - its tune plays on while the button's held.
+    private int hornType;
+    private static readonly AudioClip[] hornClips = new AudioClip[3];
+
+    public void SetHorn(int type)
+    {
+        type = Mathf.Clamp(type, 0, 2);
+        if (horn == null)
+        {
+            hornType = type; // fitted once the horn's made (Start)
+            return;
+        }
+        if (type == hornType && horn.clip == hornClips[type] && horn.clip != null)
+            return;
+        hornType = type;
+        if (hornClips[type] == null)
+            hornClips[type] = type == 1 ? BuildHorn(new[] { 196f, 247f, 294f }, "AirHornDeep") : type == 2 ? BuildMelodyHorn() : BuildHorn();
+        bool playing = horn.isPlaying;
+        horn.Stop();
+        horn.clip = hornClips[type];
+        if (playing)
+            horn.Play();
+    }
+
+    // A melody horn (as on Anatolian coaches): a bright two-reed tone stepping through a short
+    // tune - eight notes over two seconds, looping.
+    private static AudioClip BuildMelodyHorn()
+    {
+        int rate = ProceduralAudio.SampleRate;
+        float[] notes = { 523f, 659f, 784f, 659f, 523f, 659f, 784f, 1047f };
+        int perNote = rate / 4;
+        float[] samples = new float[perNote * notes.Length];
+        double phase = 0.0, phase2 = 0.0;
+        for (int n = 0; n < notes.Length; n++)
+        {
+            for (int i = 0; i < perNote; i++)
+            {
+                float attack = Mathf.Clamp01(i / (0.01f * rate)) * Mathf.Clamp01((perNote - i) / (0.015f * rate));
+                float value = 0f;
+                for (int h = 1; h <= 6; h++)
+                    value += (float)(System.Math.Sin(phase * h) + 0.6 * System.Math.Sin(phase2 * h)) / (h * h);
+                phase += 2.0 * System.Math.PI * notes[n] / rate;
+                phase2 += 2.0 * System.Math.PI * notes[n] * 1.5 / rate;
+                samples[n * perNote + i] = value * attack;
+            }
+        }
+        return ProceduralAudio.ToClip("MelodyHorn", samples, 0.75f);
+    }
+
     // A truck/coach air horn: two reedy tones a third apart (a sawtooth's harmonics, softened),
     // a little flutter, one second that loops.
-    private static AudioClip BuildHorn()
+    private static AudioClip BuildHorn() => BuildHorn(new[] { 311f, 392f }, "AirHorn");
+
+    private static AudioClip BuildHorn(float[] tones, string name)
     {
         // One second that loops seamlessly: the tones are whole hertz and the reed's 7 Hz flutter
         // whole cycles, and each tone's phase is summed sample by sample (its pitch wavers by the
@@ -164,7 +223,6 @@ public class BusSignals : MonoBehaviour
         int rate = ProceduralAudio.SampleRate;
         int length = rate;
         float[] samples = new float[length];
-        float[] tones = { 311f, 392f };
         double[] phase = new double[tones.Length];
         for (int i = 0; i < length; i++)
         {
@@ -179,7 +237,7 @@ public class BusSignals : MonoBehaviour
             }
             samples[i] = value;
         }
-        return ProceduralAudio.ToClip("AirHorn", samples, 0.8f);
+        return ProceduralAudio.ToClip(name, samples, 0.8f);
     }
 
     // The flasher relay behind the dashboard: "tik" as it pulls in (a crisp snap of the contact

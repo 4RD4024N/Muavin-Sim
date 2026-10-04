@@ -90,21 +90,23 @@ public class VehicleHud : MonoBehaviour
         return $"<size=30>{left} {right}</size>   ";
     }
 
-    // The tank, and what it's burning right now.
+    // The tank (or battery), and what it's burning right now.
     private static string FuelStatus(BusFuel fuel)
     {
         if (fuel == null || !fuel.IsSpawned)
             return "";
+        bool electric = fuel.Electric;
         if (fuel.DeliveryComing)
-            return $"   <size=16><color=#7CC8FF>Yakıt yardımı yolda: {fuel.FillSecondsLeft:0} sn</color></size>";
+            return $"   <size=16><color=#7CC8FF>{(electric ? "Mobil şarj" : "Yakıt yardımı")} yolda: {fuel.FillSecondsLeft:0} sn</color></size>";
         if (fuel.Empty)
-            return "   <color=#F25A4B><b>YAKIT BİTTİ</b> - L: yakıt yardımı</color>";
+            return electric ? "   <color=#F25A4B><b>BATARYA BİTTİ</b> - L: mobil şarj</color>" : "   <color=#F25A4B><b>YAKIT BİTTİ</b> - L: yakıt yardımı</color>";
         float share = fuel.Share;
         string color = share < 0.15f ? "#F25A4B" : share < 0.3f ? "#F2D24B" : "#FFFFFF";
         float per100 = fuel.LitersPer100;
-        string use = per100 > 0f ? $" {per100:0} L/100km" : "";
-        string filling = fuel.Filling ? " <color=#7CC8FF>dolduruluyor</color>" : "";
-        return $"   <size=16><color={color}>Yakıt %{share * 100f:0} ({fuel.Liters:0} L)</color>{use}{filling}</size>";
+        string use = fuel.Regenerating ? " <color=#5AC773>rejeneratif fren</color>"
+            : per100 > 0f ? $" {per100:0} {fuel.Unit}/100km" : "";
+        string filling = fuel.Filling ? $" <color=#7CC8FF>{(electric ? "şarj oluyor" : "dolduruluyor")}</color>" : "";
+        return $"   <size=16><color={color}>{(electric ? "Batarya" : "Yakıt")} %{share * 100f:0} ({fuel.Liters:0} {fuel.Unit})</color>{use}{filling}</size>";
     }
 
     // The time of day and the weather (WorldEnvironment).

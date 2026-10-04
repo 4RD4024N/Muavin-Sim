@@ -1,0 +1,244 @@
+{
+ "part": "AnkaraEskisehir_P4A",
+ "title": "Sivrihisar - Eskişehir (A)",
+ "index": 4,
+ "units": "1 unit = 1 m; +Y north, +Z up (Blender); glb is +Y up",
+ "driving_side": "right",
+ "start": {
+  "lat": 39.43672179381526,
+  "lon": 31.527916547285972,
+  "elevation_m_abs": 1019.4151200492895
+ },
+ "start_heading_deg": 295.57326323528645,
+ "end": {
+  "lat": 39.55635047608174,
+  "lon": 31.006705762347806,
+  "elevation_m_abs": 905.2215726132653,
+  "heading_deg": 288.57797781436454,
+  "local_m": {
+   "x": -44450.0705975835,
+   "y": 13302.120922853115,
+   "z": -114.19354743602423
+  }
+ },
+ "offset_from_prev_end_m": {
+  "x": 0.0,
+  "y": 0.0,
+  "z": 0.0
+ },
+ "origin_in_prev_local_m": {
+  "x": -52954.59050947861,
+  "y": -15711.149149886165,
+  "z": 165.3745230274801
+ },
+ "length_m": 46503.996036234,
+ "section_spacing_m": 8.0,
+ "node_count": 5814,
+ "global_km_start": 132.662,
+ "cross_section_m": {
+  "asphalt": [
+   -6,
+   6
+  ],
+  "shoulder_R": [
+   6,
+   8.5
+  ],
+  "guardrail_R": 9.3,
+  "shoulder_L_in": [
+   -8,
+   -6
+  ],
+  "median": [
+   -12,
+   -8
+  ],
+  "median_barrier": -10,
+  "shoulder_Opp_in": [
+   -14,
+   -12
+  ],
+  "asphalt_Opp": [
+   -26,
+   -14
+  ],
+  "shoulder_Opp_out": [
+   -28.5,
+   -26
+  ],
+  "guardrail_L": -29.3
+ },
+ "towns": [
+  {
+   "name": "Sivrihisar",
+   "km": 0.0,
+   "type": "anchor"
+  }
+ ],
+ "neighbourhoods": [
+  {
+   "name": "Hızırbey Mah.",
+   "km": 0.32,
+   "dist_to_road_m": 1028
+  }
+ ],
+ "files": [
+  "AnkaraEskisehir_P4A_Road.glb",
+  "AnkaraEskisehir_P4A_Road.blend"
+ ],
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "details": {
+  "lane_add_R_km": [],
+  "lane_add_L_km": [],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "structures": [
+   {
+    "type": "bridge",
+    "km_start": 163.734,
+    "km_end": 163.734,
+    "name": "Ankara - Eskişehir Yolu"
+   }
+  ],
+  "overpasses": [],
+  "ramps": [
+   {
+    "id": 133886818,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 61,
+    "loop": false,
+    "km": 163.966
+   },
+   {
+    "id": 196847394,
+    "type": "trunk_link",
+    "name": "Emirdağ;Afyonkarahisar;Antalya",
+    "side": "L",
+    "len": 303,
+    "loop": false,
+    "km": 132.702
+   },
+   {
+    "id": 196847481,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 409,
+    "loop": false,
+    "km": 134.294
+   },
+   {
+    "id": 196847505,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 410,
+    "loop": false,
+    "km": 134.278
+   },
+   {
+    "id": 196847524,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 131,
+    "loop": false,
+    "km": 132.918
+   },
+   {
+    "id": 196847529,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 138,
+    "loop": false,
+    "km": 132.822
+   },
+   {
+    "id": 222876512,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 245,
+    "loop": false,
+    "km": 164.134
+   },
+   {
+    "id": 222876516,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 110,
+    "loop": false,
+    "km": 162.934
+   },
+   {
+    "id": 222876526,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 58,
+    "loop": false,
+    "km": 163.95
+   },
+   {
+    "id": 222876532,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 144,
+    "loop": false,
+    "km": 162.902
+   },
+   {
+    "id": 1282016047,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 205,
+    "loop": false,
+    "km": 158.174
+   },
+   {
+    "id": 1282016048,
+    "type": "trunk_link",
+    "name": "",
+    "side": "R",
+    "len": 54,
+    "loop": false,
+    "km": 157.726
+   },
+   {
+    "id": 1282016050,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 494,
+    "loop": false,
+    "km": 157.726
+   },
+   {
+    "id": 1282016051,
+    "type": "trunk_link",
+    "name": "",
+    "side": "L",
+    "len": 45,
+    "loop": false,
+    "km": 157.846
+   }
+  ],
+  "registration": {
+   "shift_median_m": 0.1,
+   "shift_p90_m": 0.5,
+   "ramp_skips": {
+    "far": 66,
+    "median": 0,
+    "short": 1,
+    "end": 0
+   },
+   "n_ways": 410
+  }
+ }
+}

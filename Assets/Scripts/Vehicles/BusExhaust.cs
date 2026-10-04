@@ -2,7 +2,8 @@ using UnityEngine;
 
 // Exhaust out of the model's Point_Exhaust (its forward is the way the smoke leaves): a faint
 // haze at idle, darker and thicker on the throttle (more with a sick engine), and a sooty puff
-// when the engine catches. On every peer, from the bus's synced engine state.
+// when the engine catches. On every peer, from the bus's synced engine state. An electric bus
+// (BusCatalog) has none: no smoke, and its model's Exhaust_Pipe hidden.
 public class BusExhaust : MonoBehaviour
 {
     private Vehicle vehicle;
@@ -11,6 +12,7 @@ public class BusExhaust : MonoBehaviour
     private ParticleSystem smoke;
     private bool wasRunning;
     private float load;
+    private GameObject pipe;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void AddToBuses()
@@ -41,6 +43,8 @@ public class BusExhaust : MonoBehaviour
         {
             if (t.name == "Point_Exhaust")
                 outlet = t;
+            else if (t.name == "Exhaust_Pipe")
+                pipe = t.gameObject;
         }
         if (outlet == null)
         {
@@ -90,7 +94,10 @@ public class BusExhaust : MonoBehaviour
     {
         if (smoke == null)
             return;
-        bool running = vehicle.EngineRunning;
+        bool electric = vehicle.Spec.electric;
+        if (pipe != null && pipe.activeSelf == electric)
+            pipe.SetActive(!electric);
+        bool running = vehicle.EngineRunning && !electric;
         var main = smoke.main;
         var emission = smoke.emission;
         if (running && !wasRunning)

@@ -17,6 +17,10 @@ using UnityEngine;
 // firing orders, and exhaust noise pulsing with the firings. Every component repeats exactly
 // within the loop - frequencies are whole multiples of 1/loopLength, pulses wrap around the
 // end, noise is filtered circularly - so the loop point is inaudible.
+//
+// An electric bus (BusCatalog.Spec.electric) has none of that: its motor's whine and the
+// inverter's high tone rising with the road speed (louder pulling or regenerating), a soft
+// hum of pumps and the air-con while it's powered, and a chime when it's switched on.
 [RequireComponent(typeof(AudioSource))]
 [RequireComponent(typeof(AudioLowPassFilter))]
 public class VehicleEngineAudio : MonoBehaviour
@@ -114,6 +118,9 @@ public class VehicleEngineAudio : MonoBehaviour
     private float smoothedRpm;
     private float smoothedLoad;
     private float turboSpool;
+    private AudioSource motorSource;   // electric
+    private AudioSource humSource;     // electric
+    private AudioClip powerOnChime;
 
     private void Awake()
     {
@@ -170,6 +177,14 @@ public class VehicleEngineAudio : MonoBehaviour
         shiftSource.volume = 1f;
         shiftHiss = BuildShiftHiss();
         starter = BuildStarter();
+
+        GameObject motor = new GameObject("ElectricMotorSound");
+        motor.transform.SetParent(transform, false);
+        motorSource = ProceduralAudio.AddLoopSource(motor, BuildElectricMotorLoop(), 4f, 90f);
+        GameObject hum = new GameObject("ElectricHumSound");
+        hum.transform.SetParent(transform, false);
+        humSource = ProceduralAudio.AddLoopSource(hum, BuildElectricHumLoop(), 3f, 40f);
+        powerOnChime = BuildPowerOnChime();
         if (vehicle != null)
             lastGear = vehicle.Gear;
     }
@@ -180,6 +195,15 @@ public class VehicleEngineAudio : MonoBehaviour
             return;
 
         bool engineOn = vehicle.EngineRunning;
+        if (vehicle.Spec.electric)
+        {
+            UpdateElectric(engineOn);
+            return;
+        }
+        if (motorSource.isPlaying)
+            motorSource.Stop();
+        if (humSource.isPlaying)
+            humSource.Stop();
         if (engineOn && !wasRunning && smoothedRpm < 50f)
         {
             crankUntil = Time.time + CrankSeconds;
@@ -462,6 +486,105 @@ public class VehicleEngineAudio : MonoBehaviour
     // One second of turbo whistle: one clean tone with a faint octave and a breath of air -
     // no second, beating tone, which made it a whine rather than a whistle. All tones are
     // whole hertz, so one second loops seamlessly.
+    // --- Electric ---
+
+    private float motorLevel;
+
+    private void UpdateElectric(bool powered)
+    {
+        // Nothing of the diesel.
+        foreach (AudioSource diesel in new[] { source, recordedSource, turboSource, exhaustSource, clatterSource, growlSource })
+        {
+            if (diesel != null && diesel.isPlaying)
+                diesel.Stop();
+        }
+        if (powered && !wasRunning)
+            shiftSource.PlayOneShot(powerOnChime, 0.35f);
+        wasRunning = powered;
+        smoothedRpm = 0f;
+
+        if (!powered)
+        {
+            motorLevel = 0f;
+            if (motorSource.isPlaying)
+                motorSource.Stop();
+            if (humSource.isPlaying)
+                humSource.Stop();
+            return;
+        }
+        if (!motorSource.isPlaying)
+            motorSource.Play();
+        if (!humSource.isPlaying)
+            humSource.Play();
+
+        // The motor turns with the wheels: its tones climb with the speed. Pulling - or braking
+        // with the motor as a generator - makes it sing louder.
+        float kmh = Mathf.Abs(vehicle.ForwardSpeed) * 3.6f;
+        float work = Mathf.Max(vehicle.Accelerator, Mathf.Clamp01(vehicle.BrakeAmount + (vehicle.RetarderEngaged ? 0.5f : 0f)) * 0.6f);
+        smoothedLoad = Mathf.Lerp(smoothedLoad, work, 1f - Mathf.Exp(-5f * Time.deltaTime));
+        float moving = Mathf.Clamp01(kmh / 6f);
+        float target = moving * (0.12f + 0.28f * Mathf.Clamp01(kmh / 60f)) + smoothedLoad * (0.15f + 0.45f * moving);
+        motorLevel = Mathf.Lerp(motorLevel, target, 1f - Mathf.Exp(-6f * Time.deltaTime));
+        motorSource.pitch = Mathf.Clamp(0.3f + kmh / 75f, 0.3f, 2.2f);
+        motorSource.volume = volume * 0.55f * motorLevel;
+        humSource.volume = volume * 0.18f;
+    }
+
+    // The traction motor and its inverter: a motor tone with a few harmonics (pitched with the
+    // speed), the inverter's switching whine an octave and more above, and the air of the
+    // cooling fan. 1 s long at whole-hertz frequencies, so it loops seamlessly.
+    private static AudioClip BuildElectricMotorLoop()
+    {
+        int length = SampleRate;
+        float[] samples = new float[length];
+        var random = new System.Random(8642);
+        float[] air = ProceduralAudio.BandNoise(length, 500f, 2200f, random);
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / SampleRate;
+            float motor = Mathf.Sin(2f * Mathf.PI * 190f * t)
+                          + 0.45f * Mathf.Sin(2f * Mathf.PI * 380f * t + 0.7f)
+                          + 0.22f * Mathf.Sin(2f * Mathf.PI * 570f * t + 1.9f);
+            float inverter = 0.32f * Mathf.Sin(2f * Mathf.PI * 1330f * t)
+                             + 0.12f * Mathf.Sin(2f * Mathf.PI * 2660f * t + 0.4f)
+                             * (0.8f + 0.2f * Mathf.Sin(2f * Mathf.PI * 7f * t)); // a slight warble
+            samples[i] = motor + inverter + 0.25f * air[i];
+        }
+        return ProceduralAudio.ToClip("ElectricMotorLoop", samples, 0.7f);
+    }
+
+    // Powered and standing: the coolant pumps and the air-con compressor, a low soft hum.
+    private static AudioClip BuildElectricHumLoop()
+    {
+        int length = SampleRate;
+        float[] samples = new float[length];
+        var random = new System.Random(9753);
+        float[] noise = ProceduralAudio.WhiteNoise(length, random);
+        ProceduralAudio.CircularLowPass(noise, 900f);
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / SampleRate;
+            samples[i] = Mathf.Sin(2f * Mathf.PI * 100f * t) + 0.35f * Mathf.Sin(2f * Mathf.PI * 300f * t) + 0.6f * noise[i];
+        }
+        return ProceduralAudio.ToClip("ElectricHumLoop", samples, 0.5f);
+    }
+
+    // Switched on: two soft rising notes.
+    private static AudioClip BuildPowerOnChime()
+    {
+        int length = Mathf.RoundToInt(0.42f * SampleRate);
+        float[] samples = new float[length];
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / SampleRate;
+            float first = t < 0.2f ? Mathf.Sin(2f * Mathf.PI * 880f * t) * Mathf.Exp(-t / 0.08f) : 0f;
+            float t2 = t - 0.16f;
+            float second = t2 > 0f ? Mathf.Sin(2f * Mathf.PI * 1320f * t2) * Mathf.Exp(-t2 / 0.1f) : 0f;
+            samples[i] = (first + second) * Mathf.Clamp01(t / 0.004f);
+        }
+        return ProceduralAudio.ToClip("PowerOnChime", samples, 0.6f);
+    }
+
     private AudioClip BuildTurboLoop()
     {
         int length = SampleRate;

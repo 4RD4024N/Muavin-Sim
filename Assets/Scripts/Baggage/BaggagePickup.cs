@@ -87,6 +87,50 @@ public class BaggagePickup : NetworkBehaviour
 
     public override void OnNetworkDespawn() => RemoveStowedCopy();
 
+    // Every peer: stowed, but its bay copy went with a bus that was swapped for another - shown
+    // again in the new bus's bay of the same number.
+    private void Update()
+    {
+        if (IsSpawned && InUse && IsStowed && stowedCopy == null && BaggageCompartment.Get(stowedIn.Value) != null)
+            ApplyState();
+    }
+
+    // Server, after the bus was swapped on the road: still in a bay of the new bus - the same
+    // bay and spot when it has them, else any bay with room. False: no room (it's parked).
+    public bool ServerRestowAfterSwap()
+    {
+        if (!IsServer || !InUse || !IsStowed)
+            return true;
+        Vector3Int footprint = Footprint(data.gridSize, stowedTurns.Value);
+        BaggageCompartment same = BaggageCompartment.Get(stowedIn.Value);
+        if (same != null && same.InService && same.CanPlace(stowedOrigin.Value, footprint))
+        {
+            ApplyState(); // its cells taken now, before the next bag looks for room
+            return true;
+        }
+        for (int bay = 0; bay < 8; bay++)
+        {
+            BaggageCompartment compartment = BaggageCompartment.Get(bay);
+            if (compartment == null || !compartment.InService)
+                continue;
+            Vector3Int grid = compartment.GridSize;
+            for (int x = 0; x + footprint.x <= grid.x; x++)
+            {
+                for (int y = 0; y + footprint.y <= grid.y; y++)
+                {
+                    if (!compartment.TryGetPlacement(new Vector3Int(x, y, 0), footprint, out Vector3Int origin))
+                        continue;
+                    stowedOrigin.Value = origin;
+                    stowedIn.Value = bay;
+                    ApplyState();
+                    return true;
+                }
+            }
+        }
+        ServerPark();
+        return false;
+    }
+
     // Every peer: show the real bag only while it's in play on the ground or in someone's
     // hands, and the bay copy while stowed.
     private void ApplyState()
@@ -193,7 +237,8 @@ public class BaggagePickup : NetworkBehaviour
         if (!InUse || IsStowed || pickup.HolderClientId != rpcParams.Receive.SenderClientId)
             return;
         BaggageCompartment compartment = BaggageCompartment.Get(compartmentIndex);
-        if (compartment == null || !compartment.CanPlace(origin, Footprint(data.gridSize, turns)))
+        if (compartment == null || !compartment.CanPlace(origin, Footprint(data.gridSize, turns))
+            || !CanReachBay(compartment, rpcParams.Receive.SenderClientId))
             return;
 
         stowedOrigin.Value = origin;
@@ -211,10 +256,24 @@ public class BaggagePickup : NetworkBehaviour
         if (!InUse || !IsStowed || pickup.IsHeld)
             return;
         ulong requester = rpcParams.Receive.SenderClientId;
+        if (!CanReachBay(BaggageCompartment.Get(stowedIn.Value), requester))
+            return;
         stowedIn.Value = -1;
         pickup.ServerSetFrozen(false);
         pickup.ServerGiveTo(requester);
         TripManager.Instance?.OnBagStowed(this, false);
+    }
+
+    // Server: a bay is reached from outside the bus, through its open door, from beside it.
+    private static bool CanReachBay(BaggageCompartment compartment, ulong clientId)
+    {
+        if (compartment == null || (BusHatches.Instance != null && !BusHatches.Instance.IsBayOpen(compartment.Index)))
+            return false;
+        PlayerController player = PlayerController.OfClient(clientId);
+        if (player == null || player.InsideBusByPosition)
+            return false;
+        Vector3 nearest = compartment.TryGetComponent(out Collider area) ? area.ClosestPoint(player.transform.position) : compartment.transform.position;
+        return Vector3.Distance(player.transform.position, nearest) <= BusHatches.ReachFromOutside;
     }
 
     // Server: handed to its owner at the destination - out of play again.

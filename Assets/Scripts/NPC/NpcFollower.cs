@@ -58,6 +58,10 @@ public class NpcFollower : MonoBehaviour
     private float returnTime;
     private float leaveUntil;
     private Vector3 parkPosition;
+    // Waiting at a roadside stop: they only start for the door once the bus has pulled in there
+    // and opened it (not walk off down the road after it).
+    private bool waitForBus;
+    private const float PickupReach = 18f;
 
     public State CurrentState { get; private set; } = State.Inactive;
     public bool IsActive => CurrentState != State.Inactive;
@@ -65,6 +69,21 @@ public class NpcFollower : MonoBehaviour
     public bool IsAboard => CurrentState == State.Seated || CurrentState == State.Boarding;
     public bool IsLeftBehind => CurrentState == State.LeftBehind;
     public bool HasDeparted => CurrentState == State.Leaving;
+
+    // The world's origin moved (WorldOrigin), on the server: someone out in the world moves
+    // with it, and where they're headed too. The pool's hidden spot stays put.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        NetworkManager networkManager = NetworkManager.Singleton;
+        if (networkManager == null || !networkManager.IsServer || !IsActive)
+            return;
+        Teleport(transform.position + delta, transform.rotation);
+        for (int i = 0; i < route.Count; i++)
+            route[i] += delta;
+        strollTarget += delta;
+        walkAwayTarget += delta;
+        lastProgressPosition += delta;
+    }
 
     private void Awake()
     {
@@ -82,12 +101,14 @@ public class NpcFollower : MonoBehaviour
 
     private void OnEnable()
     {
+        WorldOrigin.Shifted += OnWorldShifted;
         if (ticketHolder != null)
             ticketHolder.TicketChanged += HandleTicketChanged;
     }
 
     private void OnDisable()
     {
+        WorldOrigin.Shifted -= OnWorldShifted;
         if (ticketHolder != null)
             ticketHolder.TicketChanged -= HandleTicketChanged;
     }
@@ -135,6 +156,18 @@ public class NpcFollower : MonoBehaviour
         leaveUntil = float.MaxValue;
     }
 
+    // Server: off the bus now and over to 'to' (no bags waited for), then gone - the patient
+    // taken to the ambulance's stretcher (TripManager).
+    public void BeginLeavingNow(Vector3 to)
+    {
+        if (CurrentState != State.Seated)
+            return;
+        strollTarget = to;
+        walkAwayTarget = to;
+        StartAlighting(State.Leaving);
+        leaveUntil = float.MaxValue;
+    }
+
     // Server: onto the trip, standing at 'position' by their bags.
     public void ServerActivate(Vector3 position, Quaternion facing)
     {
@@ -144,7 +177,52 @@ public class NpcFollower : MonoBehaviour
         verticalVelocity = Vector3.zero;
         Teleport(position, facing);
         controller.enabled = true;
+        waitForBus = false;
         CurrentState = State.Waiting;
+    }
+
+    // Server: waiting at a roadside stop for the bus to stop there (TripManager).
+    public void ServerActivateForPickup(Vector3 position, Quaternion facing)
+    {
+        ServerActivate(position, facing);
+        waitForBus = true;
+    }
+
+    // Server: the bus at the stop beside them, standing, doors open.
+    private bool BusHereForPickup()
+    {
+        if (bus == null || vehicle == null || !vehicle.DoorsOpen || bus.Speed > 0.5f)
+            return false;
+        Vector3 toDoor = bus.DoorOutsideWorld - transform.position;
+        toDoor.y = 0f;
+        return toDoor.magnitude < PickupReach;
+    }
+
+    // Server: the bus swapped for another on the road with them in it - in 'seat' of the new one.
+    public void ServerReseat(BusInterior newBus, int seat)
+    {
+        bus = newBus;
+        vehicle = newBus != null ? newBus.GetComponentInParent<Vehicle>() : null;
+        claimedSeat = seat;
+        passenger?.ServerMoveSeat(newBus, seat);
+    }
+
+    public int ClaimedSeat => claimedSeat;
+
+    // Server: off to 'to' during the break, and not back until found (ServerComeBack).
+    public void ServerWanderOff(Vector3 to)
+    {
+        if (CurrentState != State.AtRest)
+            return;
+        strollTarget = to;
+        returnTime = float.MaxValue;
+    }
+
+    // Server: found after wandering off at the rest stop - back to the bus now.
+    public void ServerComeBack()
+    {
+        if (CurrentState == State.AtRest)
+            returnTime = Time.time;
     }
 
     // Server: back to the hidden pool.
@@ -204,6 +282,12 @@ public class NpcFollower : MonoBehaviour
                 break;
             case State.Waiting:
                 MoveAndFace(Vector3.zero, moveSpeed);
+                if (waitForBus)
+                {
+                    if (!BusHereForPickup())
+                        break;
+                    waitForBus = false;
+                }
                 // Every bag in the bay (or none to begin with): off to the door.
                 if (ticketHolder == null || ticketHolder.AllBagsDelivered)
                     CurrentState = State.WalkingToDoor;

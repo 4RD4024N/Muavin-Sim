@@ -15,6 +15,7 @@ public class RouteCulling : MonoBehaviour
     private const float MinRange = 260f;
     private const float MaxRange = 1600f;
 
+    // The active route's model (RouteSet; by name in an older scene) and the signs along it.
     private static readonly string[] Roots = { "Route_AnkaraKirikkale", "RouteSigns" };
 
     private class Cell
@@ -48,6 +49,29 @@ public class RouteCulling : MonoBehaviour
     {
         // Again a little later too: the buildings and the signs are put up at startup.
         scanAt = Time.unscaledTime + 0.5f;
+        WorldOrigin.Shifted += OnWorldShifted;
+        RouteSet.Changed += OnRouteChanged;
+    }
+
+    private void OnDestroy()
+    {
+        WorldOrigin.Shifted -= OnWorldShifted;
+        RouteSet.Changed -= OnRouteChanged;
+    }
+
+    // The world's origin moved (WorldOrigin): the cells move with what's in them.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        foreach (Cell cell in cells)
+            cell.bounds.center += delta;
+        timer = 0f;
+    }
+
+    // Another route is the road: sorted again (twice - its buildings and signs go up now too).
+    private void OnRouteChanged()
+    {
+        scans = 0;
+        scanAt = Time.unscaledTime + 0.3f;
     }
 
     private void Scan()
@@ -57,11 +81,17 @@ public class RouteCulling : MonoBehaviour
         cells.Clear();
         var byKey = new Dictionary<Vector2Int, Cell>();
         int count = 0;
+        var roots = new List<GameObject>();
+        if (RouteSet.ActiveRoot != null)
+            roots.Add(RouteSet.ActiveRoot);
         foreach (string rootName in Roots)
         {
-            GameObject root = GameObject.Find(rootName);
-            if (root == null)
-                continue;
+            GameObject found = GameObject.Find(rootName);
+            if (found != null && !roots.Contains(found))
+                roots.Add(found);
+        }
+        foreach (GameObject root in roots)
+        {
             foreach (Renderer renderer in root.GetComponentsInChildren<Renderer>(true))
             {
                 Bounds b = renderer.bounds;

@@ -1,6 +1,5 @@
 using Unity.Netcode;
 using UnityEngine;
-using UnityEngine.EventSystems;
 using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
@@ -16,7 +15,8 @@ public class ControlsHelp : MonoBehaviour
         "Sol tık - bagajı bagaj bölmesine yerleştir   PgUp / PgDn - bagajı döndür\n" +
         "R - bölmedeki bagajı çıkar   E (varışta) - bagajı sahibine ver\n" +
         "G - elindekini bırak (basılı tut: fırlat), içeceği dök\n" +
-        "N - yolculara anons (duruma göre: hoş geldiniz, ikram, mola, varış)\n" +
+        "N (basılı tut) - mikrofonla anons (mikrofon yoksa hazır anons)\n" +
+        "E - kaybolan yolcuyu otobüse çağır, ara duraktan binene bilet kes\n" +
         "Otogarda OTOBÜS GALERİSİ (E) ve rapordaki Garaj: otobüs al, seç, sat";
 
     private const string Loop =
@@ -38,7 +38,8 @@ public class ControlsHelp : MonoBehaviour
 
     private const string Menus =
         "<b>Menüler</b>\n" +
-        "P - ayarlar   T - yetenek ağacı   H - bu yardım";
+        "ESC - ayarlar   P - geliştirici   T - yetenek ağacı   H - bu yardım\n" +
+        "Tab - mini harita   O - büyük harita   Garaj: Boya / Logo";
 
     private GameObject card;
     private static ControlsHelp instance;
@@ -118,14 +119,7 @@ public class ControlsHelp : MonoBehaviour
         }
 
         Keyboard keyboard = Keyboard.current;
-        if (keyboard != null && keyboard.hKey.wasPressedThisFrame && !TypingInTextField())
+        if (keyboard != null && keyboard.hKey.wasPressedThisFrame && !UiFocus.Typing)
             card.SetActive(!card.activeSelf);
-    }
-
-    // H typed into a menu's text field (room name, password) isn't a request for help.
-    private static bool TypingInTextField()
-    {
-        GameObject selected = EventSystem.current != null ? EventSystem.current.currentSelectedGameObject : null;
-        return selected != null && selected.GetComponent<InputField>() is InputField field && field.isFocused;
     }
 }

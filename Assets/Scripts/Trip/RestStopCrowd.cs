@@ -97,13 +97,21 @@ public class RestStopCrowd : MonoBehaviour
 
     private GameObject Spawn(GameObject person, Vector3 at, Quaternion facing, System.Random random, int index)
     {
-        GameObject copy = Instantiate(person, at, facing, transform);
+        GameObject copy = SpawnPerson(person, transform, at, facing, random.Next());
         copy.name = $"RestStopPerson_{index}";
+        return copy;
+    }
+
+    // A copy of the person template standing at 'at' (dressed by 'look'), not solid - a seller,
+    // a customer, someone at the fountain (TripManager) or one of the crowd.
+    public static GameObject SpawnPerson(GameObject person, Transform parent, Vector3 at, Quaternion facing, int look)
+    {
+        GameObject copy = Instantiate(person, at, facing, parent);
         copy.SetActive(true);
         foreach (Collider c in copy.GetComponentsInChildren<Collider>())
             Destroy(c);
         HumanAppearance appearance = copy.GetComponentInChildren<HumanAppearance>(true);
-        appearance?.Apply(random.Next(), conductor: false);
+        appearance?.Apply(look, conductor: false);
         return copy;
     }
 

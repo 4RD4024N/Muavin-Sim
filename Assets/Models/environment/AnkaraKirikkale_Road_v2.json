@@ -1,0 +1,968 @@
+{
+ "file": "AnkaraKirikkale_Road_v2.glb",
+ "base": "AnkaraKirikkale_Road.glb + details (same origin, 1 unit = 1 m)",
+ "lane_add": {
+  "R": [
+   [
+    0.0,
+    1.606
+   ],
+   [
+    2.585,
+    3.698
+   ],
+   [
+    10.949,
+    12.645
+   ],
+   [
+    16.773,
+    28.451
+   ],
+   [
+    43.839,
+    46.431
+   ],
+   [
+    47.199,
+    50.013
+   ]
+  ],
+  "L": [
+   [
+    0.0,
+    1.574
+   ],
+   [
+    2.585,
+    3.698
+   ],
+   [
+    9.254,
+    15.845
+   ],
+   [
+    17.157,
+    39.107
+   ],
+   [
+    43.839,
+    46.431
+   ],
+   [
+    47.199,
+    61.842
+   ]
+  ],
+  "extra_lane_width_m": 3.0,
+  "taper_m": 90,
+  "note": "ek şerit +6..+9 (sağ) ve -26..-29 (sol) bandında, banketin üstünde; bu aralıklara durak/mola koyma"
+ },
+ "structures": [
+  {
+   "type": "bridge",
+   "km_start": 1.797,
+   "km_end": 2.084,
+   "name": "Maltepe Köprüsü"
+  },
+  {
+   "type": "bridge",
+   "km_start": 2.5,
+   "km_end": 2.68,
+   "name": "Strazburg Caddesi"
+  },
+  {
+   "type": "bridge",
+   "km_start": 2.904,
+   "km_end": 3.224,
+   "name": "Celal Bayar Bulvarı"
+  },
+  {
+   "type": "viaduct",
+   "km_start": 8.934,
+   "km_end": 9.03,
+   "name": "19 Mayıs Bulvarı"
+  },
+  {
+   "type": "bridge",
+   "km_start": 10.374,
+   "km_end": 10.374,
+   "name": "19 Mayıs Bulvarı"
+  },
+  {
+   "type": "bridge",
+   "km_start": 10.917,
+   "km_end": 10.917,
+   "name": "Kırıkkale-Yozgat yolu"
+  },
+  {
+   "type": "tunnel",
+   "km_start": 12.581,
+   "km_end": 12.645,
+   "name": "19 Mayıs Bulvarı"
+  },
+  {
+   "type": "tunnel",
+   "km_start": 13.733,
+   "km_end": 13.797,
+   "name": "19 Mayıs Bulvarı"
+  },
+  {
+   "type": "bridge",
+   "km_start": 14.053,
+   "km_end": 14.085,
+   "name": "19 Mayıs Bulvarı"
+  },
+  {
+   "type": "bridge",
+   "km_start": 26.948,
+   "km_end": 26.98,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 39.075,
+   "km_end": 39.107,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "tunnel",
+   "km_start": 41.762,
+   "km_end": 41.826,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 43.456,
+   "km_end": 43.807,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 50.045,
+   "km_end": 50.045,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 54.076,
+   "km_end": 54.076,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 55.452,
+   "km_end": 55.484,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 58.936,
+   "km_end": 58.936,
+   "name": "Ankara - Kırıkkale Yolu"
+  },
+  {
+   "type": "bridge",
+   "km_start": 70.576,
+   "km_end": 70.608,
+   "name": "Kırıkkale Çevre Yolu"
+  }
+ ],
+ "overpasses": [
+  {
+   "id": 646584816,
+   "hw": "secondary",
+   "name": "Strazburg Caddesi",
+   "km": 2.578,
+   "angle": 65
+  },
+  {
+   "id": 1509228973,
+   "hw": "secondary",
+   "name": "Strazburg Caddesi",
+   "km": 2.578,
+   "angle": 73
+  },
+  {
+   "id": 1092885207,
+   "hw": "residential",
+   "name": "",
+   "km": 7.015,
+   "angle": 82
+  },
+  {
+   "id": 1105600923,
+   "hw": "footway",
+   "name": "",
+   "km": 11.421,
+   "angle": 88
+  },
+  {
+   "id": 1007045017,
+   "hw": "tertiary",
+   "name": "",
+   "km": 23.469,
+   "angle": 88
+  },
+  {
+   "id": 180928965,
+   "hw": "tertiary",
+   "name": "",
+   "km": 40.243,
+   "angle": 88
+  },
+  {
+   "id": 180928975,
+   "hw": "tertiary",
+   "name": "Zeki Demir Sk.",
+   "km": 41.011,
+   "angle": 64
+  },
+  {
+   "id": 97087718,
+   "hw": "tertiary",
+   "name": "",
+   "km": 67.497,
+   "angle": 89
+  }
+ ],
+ "ramps": [
+  {
+   "id": 12532383,
+   "type": "primary_link",
+   "name": "İsmet İnönü Bulvarı",
+   "side": "R",
+   "len": 246,
+   "loop": false
+  },
+  {
+   "id": 16200829,
+   "type": "primary_link",
+   "name": "",
+   "side": "R",
+   "len": 186,
+   "loop": false
+  },
+  {
+   "id": 22734001,
+   "type": "motorway_link",
+   "name": "Samsun 1 Kavşağı",
+   "side": "L",
+   "len": 672,
+   "loop": true
+  },
+  {
+   "id": 22734006,
+   "type": "motorway_link",
+   "name": "Samsun 1 Kavşağı",
+   "side": "R",
+   "len": 439,
+   "loop": false
+  },
+  {
+   "id": 22734010,
+   "type": "motorway_link",
+   "name": "Samsun 1 Kavşağı",
+   "side": "R",
+   "len": 654,
+   "loop": false
+  },
+  {
+   "id": 23625889,
+   "type": "motorway_link",
+   "name": "Samsun 1 Kavşağı",
+   "side": "L",
+   "len": 684,
+   "loop": true
+  },
+  {
+   "id": 23625925,
+   "type": "motorway_link",
+   "name": "Şehir Merkezi",
+   "side": "R",
+   "len": 119,
+   "loop": false
+  },
+  {
+   "id": 23625927,
+   "type": "motorway_link",
+   "name": "Samsun 1 Kavşağı",
+   "side": "R",
+   "len": 131,
+   "loop": false
+  },
+  {
+   "id": 24859712,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 21,
+   "loop": false
+  },
+  {
+   "id": 24859762,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 204,
+   "loop": false
+  },
+  {
+   "id": 24859765,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 235,
+   "loop": false
+  },
+  {
+   "id": 25412617,
+   "type": "primary_link",
+   "name": "İsmet İnönü Bulvarı",
+   "side": "R",
+   "len": 320,
+   "loop": false
+  },
+  {
+   "id": 26006603,
+   "type": "primary_link",
+   "name": "",
+   "side": "R",
+   "len": 209,
+   "loop": false
+  },
+  {
+   "id": 28334791,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 175,
+   "loop": false
+  },
+  {
+   "id": 28334797,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 96,
+   "loop": false
+  },
+  {
+   "id": 34730597,
+   "type": "primary_link",
+   "name": "Şehit Gönenç Caddesi",
+   "side": "R",
+   "len": 22,
+   "loop": false
+  },
+  {
+   "id": 89596601,
+   "type": "trunk_link",
+   "name": "Keskin;Kırşehir;Kayseri;Konya",
+   "side": "R",
+   "len": 559,
+   "loop": false
+  },
+  {
+   "id": 97087678,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 440,
+   "loop": false
+  },
+  {
+   "id": 97087696,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 481,
+   "loop": false
+  },
+  {
+   "id": 124972396,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 43,
+   "loop": false
+  },
+  {
+   "id": 124972467,
+   "type": "primary_link",
+   "name": "Celal Bayar Bulvarı",
+   "side": "L",
+   "len": 226,
+   "loop": false
+  },
+  {
+   "id": 173427860,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 525,
+   "loop": false
+  },
+  {
+   "id": 173427861,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 527,
+   "loop": false
+  },
+  {
+   "id": 180961615,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 168,
+   "loop": false
+  },
+  {
+   "id": 200509488,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 359,
+   "loop": false
+  },
+  {
+   "id": 217836544,
+   "type": "tertiary_link",
+   "name": "",
+   "side": "L",
+   "len": 56,
+   "loop": false
+  },
+  {
+   "id": 217836555,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 196,
+   "loop": false
+  },
+  {
+   "id": 225526532,
+   "type": "tertiary_link",
+   "name": "",
+   "side": "R",
+   "len": 59,
+   "loop": false
+  },
+  {
+   "id": 225532197,
+   "type": "tertiary_link",
+   "name": "",
+   "side": "R",
+   "len": 24,
+   "loop": false
+  },
+  {
+   "id": 225532199,
+   "type": "trunk_link",
+   "name": "1881. Cadde",
+   "side": "R",
+   "len": 56,
+   "loop": false
+  },
+  {
+   "id": 226589535,
+   "type": "primary_link",
+   "name": "",
+   "side": "L",
+   "len": 37,
+   "loop": false
+  },
+  {
+   "id": 226685629,
+   "type": "primary_link",
+   "name": "Celal Bayar Bulvarı",
+   "side": "L",
+   "len": 253,
+   "loop": false
+  },
+  {
+   "id": 226694538,
+   "type": "primary_link",
+   "name": "",
+   "side": "L",
+   "len": 63,
+   "loop": false
+  },
+  {
+   "id": 226705515,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 30,
+   "loop": false
+  },
+  {
+   "id": 226711928,
+   "type": "tertiary_link",
+   "name": "",
+   "side": "L",
+   "len": 22,
+   "loop": false
+  },
+  {
+   "id": 226723184,
+   "type": "primary_link",
+   "name": "Strazburg Caddesi",
+   "side": "R",
+   "len": 97,
+   "loop": false
+  },
+  {
+   "id": 231783631,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 64,
+   "loop": false
+  },
+  {
+   "id": 231783716,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 51,
+   "loop": false
+  },
+  {
+   "id": 329307316,
+   "type": "trunk_link",
+   "name": "Keskin;Kırşehir;Kayseri;Konya",
+   "side": "L",
+   "len": 213,
+   "loop": true
+  },
+  {
+   "id": 482614431,
+   "type": "primary_link",
+   "name": "",
+   "side": "R",
+   "len": 355,
+   "loop": false
+  },
+  {
+   "id": 528941541,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 498,
+   "loop": false
+  },
+  {
+   "id": 646080216,
+   "type": "trunk_link",
+   "name": "Kayaş Caddesi",
+   "side": "L",
+   "len": 45,
+   "loop": false
+  },
+  {
+   "id": 646646257,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 438,
+   "loop": false
+  },
+  {
+   "id": 646646260,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 476,
+   "loop": false
+  },
+  {
+   "id": 646646262,
+   "type": "trunk_link",
+   "name": "Çorum;Yozgat;Samsun",
+   "side": "L",
+   "len": 406,
+   "loop": false
+  },
+  {
+   "id": 646646292,
+   "type": "primary_link",
+   "name": "",
+   "side": "R",
+   "len": 641,
+   "loop": false
+  },
+  {
+   "id": 646646296,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 76,
+   "loop": false
+  },
+  {
+   "id": 646646298,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 613,
+   "loop": false
+  },
+  {
+   "id": 646646299,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 627,
+   "loop": false
+  },
+  {
+   "id": 656563393,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 461,
+   "loop": false
+  },
+  {
+   "id": 852006869,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 818,
+   "loop": false
+  },
+  {
+   "id": 852006870,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 767,
+   "loop": false
+  },
+  {
+   "id": 1069350971,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 163,
+   "loop": false
+  },
+  {
+   "id": 1105600922,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 431,
+   "loop": false
+  },
+  {
+   "id": 1105600964,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 290,
+   "loop": false
+  },
+  {
+   "id": 1105600965,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 731,
+   "loop": false
+  },
+  {
+   "id": 1105601034,
+   "type": "tertiary_link",
+   "name": "",
+   "side": "R",
+   "len": 28,
+   "loop": false
+  },
+  {
+   "id": 1105837356,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "L",
+   "len": 37,
+   "loop": false
+  },
+  {
+   "id": 1105837358,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 36,
+   "loop": false
+  },
+  {
+   "id": 1105837359,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "L",
+   "len": 36,
+   "loop": false
+  },
+  {
+   "id": 1105837410,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 47,
+   "loop": false
+  },
+  {
+   "id": 1105837411,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 58,
+   "loop": false
+  },
+  {
+   "id": 1105837456,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 27,
+   "loop": false
+  },
+  {
+   "id": 1105837457,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 26,
+   "loop": false
+  },
+  {
+   "id": 1105837477,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 28,
+   "loop": false
+  },
+  {
+   "id": 1105837478,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 28,
+   "loop": false
+  },
+  {
+   "id": 1105900505,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 37,
+   "loop": false
+  },
+  {
+   "id": 1105900506,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 31,
+   "loop": false
+  },
+  {
+   "id": 1105900507,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 18,
+   "loop": false
+  },
+  {
+   "id": 1105900588,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 408,
+   "loop": false
+  },
+  {
+   "id": 1159133701,
+   "type": "primary_link",
+   "name": "",
+   "side": "L",
+   "len": 28,
+   "loop": false
+  },
+  {
+   "id": 1328884707,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 181,
+   "loop": false
+  },
+  {
+   "id": 1328884708,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 41,
+   "loop": false
+  },
+  {
+   "id": 1371152011,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 300,
+   "loop": false
+  },
+  {
+   "id": 1371152012,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 243,
+   "loop": false
+  },
+  {
+   "id": 1371152013,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 297,
+   "loop": false
+  },
+  {
+   "id": 1371152014,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 83,
+   "loop": false
+  },
+  {
+   "id": 1371152017,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 43,
+   "loop": false
+  },
+  {
+   "id": 1371152018,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 48,
+   "loop": false
+  },
+  {
+   "id": 1371653570,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 445,
+   "loop": false
+  },
+  {
+   "id": 1371653571,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 471,
+   "loop": false
+  },
+  {
+   "id": 1426455332,
+   "type": "secondary_link",
+   "name": "",
+   "side": "R",
+   "len": 96,
+   "loop": false
+  },
+  {
+   "id": 1444031185,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 69,
+   "loop": false
+  },
+  {
+   "id": 1526181144,
+   "type": "primary_link",
+   "name": "",
+   "side": "L",
+   "len": 60,
+   "loop": false
+  },
+  {
+   "id": 1554514047,
+   "type": "trunk_link",
+   "name": "",
+   "side": "L",
+   "len": 201,
+   "loop": false
+  },
+  {
+   "id": 1562739242,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 372,
+   "loop": false
+  },
+  {
+   "id": 1562739246,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 33,
+   "loop": false
+  },
+  {
+   "id": 1562739247,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "R",
+   "len": 384,
+   "loop": false
+  },
+  {
+   "id": 1562739248,
+   "type": "trunk_link",
+   "name": "D200",
+   "side": "L",
+   "len": 286,
+   "loop": false
+  },
+  {
+   "id": 1563463601,
+   "type": "trunk_link",
+   "name": "",
+   "side": "R",
+   "len": 65,
+   "loop": false
+  }
+ ],
+ "new_objects": [
+  "Road_Lane_Add_R",
+  "Road_Lane_Add_L",
+  "Road_LaneDash_Add",
+  "Bridge_Decks",
+  "Bridge_Piers",
+  "Tunnel_Structures",
+  "Overpass_Decks",
+  "Overpass_Structure",
+  "Overpass_Embankments",
+  "Ramps"
+ ],
+ "registration": {
+  "median_shift_m": 14.9,
+  "p90_shift_m": 53.1
+ },
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus"
+}

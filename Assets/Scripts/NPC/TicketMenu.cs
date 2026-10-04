@@ -33,6 +33,17 @@ public class TicketMenu : MonoBehaviour
         UnsubscribeFromShownHolder();
     }
 
+    public static bool Visible => instance != null && instance.panelRoot != null && instance.panelRoot.activeSelf;
+
+    // ESC (SettingsMenu) closes it first.
+    public static bool CloseIfOpen()
+    {
+        if (!Visible)
+            return false;
+        instance.Close();
+        return true;
+    }
+
     public static void ShowFor(PassengerTicketHolder holder)
     {
         if (instance != null)
@@ -92,7 +103,9 @@ public class TicketMenu : MonoBehaviour
         if (passenger == null)
             return "";
 
-        string seat = $"Koltuk No: {passenger.TicketSeat + 1}";
+        string seat = passenger.IsTicketless || passenger.TicketSeat >= 255
+            ? "<color=#FFB15C>Biletsiz - ara duraktan bindi</color>"
+            : $"Koltuk No: {passenger.TicketSeat + 1}";
         if (passenger.IsSeated && passenger.SeatIndex != passenger.TicketSeat)
             seat += $" <color=#F2D24B>(şu an {passenger.SeatIndex + 1} numarada)</color>";
         string check = passenger.TicketChecked ? "<color=#7CE07C>Kontrol edildi</color>" : "<color=#9FD3FF>Kontrol edilmedi</color>";

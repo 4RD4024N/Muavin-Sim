@@ -26,6 +26,31 @@ public class BusSkid : MonoBehaviour
     private bool[] marking;
     private float fadeTimer;
 
+    private void OnEnable() => WorldOrigin.Shifted += OnWorldShifted;
+    private void OnDisable() => WorldOrigin.Shifted -= OnWorldShifted;
+
+    // The world's origin moved (WorldOrigin): the marks on the road and where each wheel's
+    // mark got to move with it (the marks once, whichever bus hears it first: they remember
+    // the origin they were laid down at).
+    private static Vector3 marksOrigin;
+
+    private void OnWorldShifted(Vector3 delta)
+    {
+        if (lastPoint != null)
+        {
+            for (int i = 0; i < lastPoint.Length; i++)
+                lastPoint[i] += delta;
+        }
+        if (vertices == null || marks == null || marksOrigin == WorldOrigin.Offset)
+            return;
+        Vector3 move = marksOrigin - WorldOrigin.Offset;
+        marksOrigin = WorldOrigin.Offset;
+        for (int i = 0; i < vertices.Length; i++)
+            vertices[i] += move;
+        marks.vertices = vertices;
+        marks.RecalculateBounds();
+    }
+
     private void Start()
     {
         vehicle = GetComponent<Vehicle>();
@@ -46,6 +71,7 @@ public class BusSkid : MonoBehaviour
         if (marksObject != null)
             return;
         marksObject = new GameObject("SkidMarks");
+        marksOrigin = WorldOrigin.Offset;
         marks = new Mesh { name = "SkidMarks" };
         marks.MarkDynamic();
         vertices = new Vector3[MaxSegments * 4];

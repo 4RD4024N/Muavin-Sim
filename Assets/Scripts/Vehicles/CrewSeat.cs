@@ -30,6 +30,10 @@ public class CrewSeat : Interactable
         ulong sender = rpcParams.Receive.SenderClientId;
         if (Taken)
             return;
+        // From inside the bus, beside the seat (not through a window from the curb).
+        PlayerController player = PlayerController.OfClient(sender);
+        if (player == null || !player.InsideBusByPosition || Vector3.Distance(player.transform.position, SeatPoint.position) > 3f)
+            return;
         occupant.Value = sender;
         SitRpc(RpcTarget.Single(sender, RpcTargetUse.Temp));
     }

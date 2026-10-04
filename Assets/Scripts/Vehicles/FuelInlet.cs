@@ -4,5 +4,6 @@ using UnityEngine;
 // nozzle in hand puts it in, E again takes it out (BusFuel).
 public class FuelInlet : Interactable
 {
+    public override bool OnBusOutside => true;
     public override void Interact(GameObject interactor) => GetComponentInParent<BusFuel>()?.InletServerRpc();
 }

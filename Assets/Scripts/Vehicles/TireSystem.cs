@@ -73,6 +73,7 @@ public class TireSystem : NetworkBehaviour
 
     public override void OnNetworkSpawn()
     {
+        WorldOrigin.Shifted += OnWorldShifted;
         int wheels = vehicle.AllWheels != null ? vehicle.AllWheels.Length : 0;
         if (IsServer)
         {
@@ -85,6 +86,10 @@ public class TireSystem : NetworkBehaviour
         }
         flats.OnValueChanged += (_, _) => RebuildServiceVisual();
         service.OnValueChanged += (_, _) => RebuildServiceVisual();
+        // A client hears 'service' before the van's place in the same update (declaration
+        // order), so it builds again once the place comes through.
+        vanPosition.OnValueChanged += (_, _) => RebuildServiceVisual();
+        vanForward.OnValueChanged += (_, _) => RebuildServiceVisual();
 
         bangClip = BuildBang();
         bangSource = ProceduralAudio.AddLoopSource(new GameObject("TireBangSound"), null, 8f, 200f);
@@ -93,10 +98,22 @@ public class TireSystem : NetworkBehaviour
         bangSource.volume = 1f;
         flapSource = ProceduralAudio.AddLoopSource(new GameObject("FlatTireSound"), BuildFlap(), 3f, 60f);
         flapSource.transform.SetParent(transform, false);
+        RebuildServiceVisual(); // joined while the van was already at work
+    }
+
+    // The van's spot: in route space over the network (WorldOrigin), here in this world.
+    private Vector3 VanAt => WorldOrigin.ToWorld(vanPosition.Value);
+
+    // The world's origin moved: the van and the mechanic at work move with it.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        if (serviceVisual != null)
+            serviceVisual.transform.position += delta;
     }
 
     public override void OnDestroy()
     {
+        WorldOrigin.Shifted -= OnWorldShifted;
         if (serviceVisual != null)
             Destroy(serviceVisual);
         base.OnDestroy();
@@ -202,7 +219,7 @@ public class TireSystem : NetworkBehaviour
             BoxCollider hull = GetComponent<BoxCollider>();
             float halfLength = hull != null ? hull.size.x * 0.5f * transform.lossyScale.x : 6.7f;
             Vector3 center = hull != null ? transform.TransformPoint(hull.center) : transform.position;
-            vanPosition.Value = Ground(center - forward * (halfLength + 5f) + right * 0.4f);
+            vanPosition.Value = WorldOrigin.ToRoute(Ground(center - forward * (halfLength + 5f) + right * 0.4f));
             vanForward.Value = forward;
             service.Value = (byte)Service.Working;
             serviceUntil.Value = Now + repairSeconds;
@@ -258,8 +275,9 @@ public class TireSystem : NetworkBehaviour
 
     // A terminal's tire shop: every worn (or burst) tire changed, cheaper than on the road.
     [Rpc(SendTo.Server)]
-    public void ShopServiceServerRpc(Vector3 shopPosition)
+    public void ShopServiceServerRpc(Vector3 shopInRoute)
     {
+        Vector3 shopPosition = WorldOrigin.ToWorld(shopInRoute);
         if (wearExact == null)
             return;
         if (Vector3.Distance(shopPosition, transform.position) > 45f)
@@ -301,7 +319,7 @@ public class TireSystem : NetworkBehaviour
 
         // L: call the roadside tire service.
         Keyboard keyboard = Keyboard.current;
-        if (keyboard != null && keyboard.lKey.wasPressedThisFrame && LocalPlayerAboard())
+        if (keyboard != null && keyboard.lKey.wasPressedThisFrame && !UiFocus.GameInputBlocked && LocalPlayerAboard())
         {
             BusFuel fuel = GetComponent<BusFuel>();
             if (!AnyFlat && fuel != null && fuel.Empty)
@@ -374,8 +392,8 @@ public class TireSystem : NetworkBehaviour
         serviceVisual = new GameObject("TireService");
         Quaternion facing = Quaternion.LookRotation(vanForward.Value, Vector3.up);
         GameObject van = serviceVanModel != null
-            ? Instantiate(serviceVanModel, vanPosition.Value, facing, serviceVisual.transform)
-            : PlaceholderVan(vanPosition.Value, facing);
+            ? Instantiate(serviceVanModel, VanAt, facing, serviceVisual.transform)
+            : PlaceholderVan(VanAt, facing);
         foreach (Collider collider in van.GetComponentsInChildren<Collider>())
             Destroy(collider);
 

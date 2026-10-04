@@ -32,38 +32,31 @@ public class StreetLights : MonoBehaviour
     private Mesh coneMesh;
     private Material cone;
 
+    private readonly Dictionary<Material, Material> copies = new Dictionary<Material, Material>();
+
+    private void OnDestroy()
+    {
+        WorldOrigin.Shifted -= OnWorldShifted;
+        RouteSet.Changed -= Scan;
+    }
+
+    // The world's origin moved (WorldOrigin): the lamps did too.
+    private void OnWorldShifted(Vector3 delta)
+    {
+        for (int i = 0; i < heads.Count; i++)
+            heads[i] += delta;
+        Matrix4x4 move = Matrix4x4.Translate(delta);
+        for (int i = 0; i < cones.Length; i++)
+            cones[i] = move * cones[i];
+        nearConeCount = 0;
+        nextPick = 0f;
+    }
+
     private void Start()
     {
-        foreach (Transform marker in FindObjectsByType<Transform>(FindObjectsInactive.Exclude))
-        {
-            if (marker.name == "Point_Light")
-                heads.Add(marker.position);
-        }
-
-        var copies = new Dictionary<Material, Material>();
-        foreach (Renderer renderer in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude))
-        {
-            Material[] materials = renderer.sharedMaterials;
-            bool changed = false;
-            for (int i = 0; i < materials.Length; i++)
-            {
-                if (materials[i] == null || !materials[i].name.StartsWith("Env_LampLight"))
-                    continue;
-                if (!copies.TryGetValue(materials[i], out Material copy))
-                {
-                    copy = new Material(materials[i]) { name = materials[i].name + " (lit)" };
-                    copy.EnableKeyword("_EMISSION");
-                    copies[materials[i]] = copy;
-                    glass.Add(copy);
-                }
-                materials[i] = copy;
-                changed = true;
-            }
-            if (changed)
-                renderer.sharedMaterials = materials;
-        }
-        glassGlow = new Color(1f, 0.85f, 0.6f);
-        BuildCones();
+        WorldOrigin.Shifted += OnWorldShifted;
+        RouteSet.Changed += Scan;
+        Scan();
 
         Texture2D lampCookie = BatwingCookie(128);
         for (int i = 0; i < poolSize; i++)
@@ -82,6 +75,44 @@ public class StreetLights : MonoBehaviour
             light.enabled = false;
             pool.Add(light);
         }
+    }
+
+    // The lamps of what's in the world now (the active route): their heads, and their glass
+    // in the lit copy of its material.
+    private void Scan()
+    {
+        heads.Clear();
+        foreach (Transform marker in FindObjectsByType<Transform>(FindObjectsInactive.Exclude))
+        {
+            if (marker.name == "Point_Light")
+                heads.Add(marker.position);
+        }
+
+        foreach (Renderer renderer in FindObjectsByType<Renderer>(FindObjectsInactive.Exclude))
+        {
+            Material[] materials = renderer.sharedMaterials;
+            bool changed = false;
+            for (int i = 0; i < materials.Length; i++)
+            {
+                if (materials[i] == null || !materials[i].name.StartsWith("Env_LampLight") || copies.ContainsValue(materials[i]))
+                    continue;
+                if (!copies.TryGetValue(materials[i], out Material copy))
+                {
+                    copy = new Material(materials[i]) { name = materials[i].name + " (lit)" };
+                    copy.EnableKeyword("_EMISSION");
+                    copies[materials[i]] = copy;
+                    glass.Add(copy);
+                }
+                materials[i] = copy;
+                changed = true;
+            }
+            if (changed)
+                renderer.sharedMaterials = materials;
+        }
+        glassGlow = new Color(1f, 0.85f, 0.6f);
+        BuildCones();
+        level = -1f; // the new glass lit to match
+        nextPick = 0f;
         Debug.Log($"[StreetLights] {heads.Count} lamp heads, {glass.Count} lamp materials.");
     }
 
@@ -138,11 +169,19 @@ public class StreetLights : MonoBehaviour
     // Each head's drop to whatever is under it (the road, the ground), as a cone's transform.
     private void BuildCones()
     {
+        nearConeCount = 0;
         if (coneMaterial == null || heads.Count == 0)
+        {
+            cones = new Matrix4x4[0];
+            nearCones = new Matrix4x4[0];
             return;
-        cone = new Material(coneMaterial) { enableInstancing = true };
-        cone.SetFloat("_Intensity", 0f);
-        coneMesh = ConeMesh(24);
+        }
+        if (cone == null)
+        {
+            cone = new Material(coneMaterial) { enableInstancing = true };
+            cone.SetFloat("_Intensity", 0f);
+            coneMesh = ConeMesh(24);
+        }
         cones = new Matrix4x4[heads.Count];
         for (int i = 0; i < heads.Count; i++)
         {

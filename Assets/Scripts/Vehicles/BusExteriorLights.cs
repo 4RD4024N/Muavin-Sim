@@ -33,13 +33,15 @@ public class BusExteriorLights : MonoBehaviour
     [SerializeField] private Light[] cabinLights = new Light[0];
     [SerializeField] private Renderer[] ceilingRenderers = new Renderer[0]; // Bus_CeilingLight parts
     [SerializeField] private Light clusterLight;
-    [SerializeField] private float cabinIntensity = 1.6f;
+    [SerializeField] private float cabinIntensity = 0.9f;
     [SerializeField] private float cabinDarkness = 0.4f;
 
     private Vehicle vehicle;
     private Material lens;
     private Color lensBase;
     private float level;
+    // How bright its headlights are now (0 off, 1 dipped, up to ~1.6 with the main beam).
+    public float HeadlightLevel => level + highLevel * 0.6f;
     private float highLevel;
     private float brakeLevel;
     private float reverseLevel;
@@ -48,6 +50,31 @@ public class BusExteriorLights : MonoBehaviour
     private Material[] reverseGlass = new Material[0];
     private float cabin = -1f;
     private Material[] ceilingGlass = new Material[0];
+    private Material[] ledStrips = new Material[0]; // Bus_CeilingLight_LED: the ambient strip (BusMods)
+
+    // Fitted by BusModsVisual: the headlamps' tint and strength, and the strip's color (null: it
+    // lights white with the ceiling).
+    private Color headlightColor = new Color(1f, 0.9f, 0.74f);
+    private float headlightBoost = 1f;
+    private Color? ambient;
+
+    public void SetMods(Color headlamp, float boost, Color? strip)
+    {
+        headlightColor = headlamp;
+        headlightBoost = boost;
+        ambient = strip;
+        foreach (Light light in headlights)
+        {
+            if (light != null)
+                light.color = headlamp;
+        }
+        foreach (Light light in highBeams)
+        {
+            if (light != null)
+                light.color = headlamp;
+        }
+        cabin = -1f; // the strip relit
+    }
 
     private void Awake()
     {
@@ -59,6 +86,7 @@ public class BusExteriorLights : MonoBehaviour
             lens.EnableKeyword("_EMISSION");
         }
         var glass = new System.Collections.Generic.List<Material>();
+        var strips = new System.Collections.Generic.List<Material>();
         foreach (Renderer part in ceilingRenderers)
         {
             if (part == null)
@@ -68,10 +96,14 @@ public class BusExteriorLights : MonoBehaviour
                 if (!material.name.StartsWith("Bus_CeilingLight"))
                     continue;
                 material.EnableKeyword("_EMISSION");
-                glass.Add(material);
+                if (material.name.StartsWith("Bus_CeilingLight_LED"))
+                    strips.Add(material);
+                else
+                    glass.Add(material);
             }
         }
         ceilingGlass = glass.ToArray();
+        ledStrips = strips.ToArray();
 
         Texture2D beam = DippedBeamCookie(256);
         foreach (Light light in headlights)
@@ -201,7 +233,7 @@ public class BusExteriorLights : MonoBehaviour
     {
         UpdateRearLamps();
         WorldEnvironment world = WorldEnvironment.Instance;
-        bool on = vehicle.EngineRunning && world != null && (world.Darkness > darknessOn || world.Rain > rainOn);
+        bool on = vehicle.EngineRunning && world != null && (world.Darkness > darknessOn || world.Rain > rainOn || world.Snow > rainOn);
         bool main = vehicle.EngineRunning && ((on && vehicle.HighBeam) || vehicle.Flashing);
         level = Mathf.MoveTowards(level, on ? 1f : 0f, Time.deltaTime * 4f);
         highLevel = Mathf.MoveTowards(highLevel, main ? 1f : 0f, Time.deltaTime * 12f); // the flasher is quick
@@ -210,17 +242,17 @@ public class BusExteriorLights : MonoBehaviour
             if (light == null)
                 continue;
             light.enabled = level > 0.01f;
-            light.intensity = lowBeamIntensity * level;
+            light.intensity = lowBeamIntensity * headlightBoost * level;
         }
         foreach (Light light in highBeams)
         {
             if (light == null)
                 continue;
             light.enabled = highLevel > 0.01f;
-            light.intensity = highBeamIntensity * highLevel;
+            light.intensity = highBeamIntensity * headlightBoost * highLevel;
         }
         if (lens != null)
-            lens.SetColor("_EmissionColor", Color.Lerp(lensBase, new Color(1f, 0.95f, 0.85f) * 4f, level)
+            lens.SetColor("_EmissionColor", Color.Lerp(lensBase, headlightColor * 4f * headlightBoost, level)
                 + new Color(0.9f, 0.95f, 1f) * (6f * highLevel));
         foreach (Renderer lamp in dashHighBeam)
         {
@@ -236,6 +268,13 @@ public class BusExteriorLights : MonoBehaviour
             clusterLight.enabled = cabin > 0.01f && vehicle.EngineRunning;
             clusterLight.intensity = 0.1f * Mathf.Max(0f, cabin); // a soft glow, not a lamp
         }
+        // The ambient strip: on in the dark while the engine runs, whatever the ceiling lamps do.
+        if (ambient.HasValue && ledStrips.Length > 0)
+        {
+            float glow = vehicle.EngineRunning && world != null ? Mathf.InverseLerp(0.25f, 0.5f, world.Darkness) : 0f;
+            foreach (Material material in ledStrips)
+                material.SetColor("_EmissionColor", ambient.Value * Mathf.Lerp(0.1f, 1.6f, Mathf.Max(glow, Mathf.Max(0f, cabin) * 0.5f)));
+        }
         if (Mathf.Approximately(cabin, cabinTarget))
             return;
         cabin = Mathf.MoveTowards(Mathf.Max(0f, cabin), cabinTarget, Time.deltaTime * 2f);
@@ -247,6 +286,11 @@ public class BusExteriorLights : MonoBehaviour
             light.intensity = cabinIntensity * cabin;
         }
         foreach (Material material in ceilingGlass)
-            material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * Mathf.Lerp(0.15f, 4f, cabin));
+            material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * Mathf.Lerp(0.15f, 2.2f, cabin));
+        if (!ambient.HasValue)
+        {
+            foreach (Material material in ledStrips)
+                material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * Mathf.Lerp(0.15f, 2.2f, cabin));
+        }
     }
 }

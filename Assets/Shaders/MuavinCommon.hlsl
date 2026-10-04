@@ -11,6 +11,7 @@
 // (0 calm .. ~1.5 stormy) and where to (xz).
 float _MuavinWetness;
 float _MuavinRain; // how hard it's raining now, 0..1
+float _MuavinSnow; // snow lying on the ground, 0..1
 float _MuavinWind;
 float4 _MuavinWindDir;
 
@@ -62,15 +63,31 @@ float MuavinFbm(float2 p, float period)
     return MuavinNoise(p, period) * 0.65 + MuavinNoise(p * 2.0 + 17.3, period * 2.0) * 0.35;
 }
 
-// The route runs ~58 km from the origin, where a float holds only ~4 mm: texture coordinates
-// worked out per pixel from the world position would step visibly. So they're worked out per
-// vertex, from the world position less an origin snapped near the camera (a whole number of
+// The world's origin moves along a long route (WorldOrigin): world positions jump by whole
+// kilometers. Patterns tied to the ground stay put by working from route space instead - the
+// world position plus the origin's offset taken modulo MUAVIN_PATTERN_PERIOD (a whole number
+// of every ground texture's and noise's repeats), set by WorldOrigin. Zero on a route that
+// never moves its origin.
+#define MUAVIN_PATTERN_PERIOD 15360.0
+float4 _MuavinRouteShift;
+
+// A spot in route space, wrapped to the pattern period: the same before and after a shift.
+float2 MuavinRouteKey(float2 xz)
+{
+    float2 p = xz + _MuavinRouteShift.xz;
+    return p - MUAVIN_PATTERN_PERIOD * floor(p / MUAVIN_PATTERN_PERIOD);
+}
+
+// Far from the origin a float holds only a few mm: texture coordinates worked out per pixel
+// from the world position would step visibly. So they're worked out per vertex, from the
+// (route-space) position less an origin snapped near the camera (a whole number of
 // 'snapTiles' tiles - the textures and the noise repeat across it), and interpolated small.
 float3 MuavinGroundUV(float3 positionWS, float tileSize, float snapTiles)
 {
     float span = tileSize * snapTiles;
-    float3 origin = floor(_WorldSpaceCameraPos / span) * span;
-    return (positionWS - origin) / tileSize;
+    float3 shift = float3(_MuavinRouteShift.x, 0.0, _MuavinRouteShift.z);
+    float3 origin = floor((_WorldSpaceCameraPos + shift) / span) * span;
+    return (positionWS + shift - origin) / tileSize;
 }
 
 half4 MuavinShade(float3 positionWS, half3 normalWS, float4 positionCS, half fogFactor, SurfaceData surface)

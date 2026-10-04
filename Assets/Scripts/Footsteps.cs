@@ -6,7 +6,7 @@ using UnityEngine;
 // outside. The clips are synthesized once and shared.
 public class Footsteps : MonoBehaviour
 {
-    [SerializeField] private float volume = 0.55f;
+    [SerializeField] private float volume = 0.4f;
     [SerializeField] private float strideLength = 0.75f;
 
     private static AudioClip[] floorSteps;
@@ -31,12 +31,12 @@ public class Footsteps : MonoBehaviour
         // (back to the title and into another game).
         if (floorSteps == null || floorSteps[0] == null || groundSteps[0] == null)
         {
-            floorSteps = new AudioClip[4];
-            groundSteps = new AudioClip[4];
-            for (int i = 0; i < 4; i++)
+            floorSteps = new AudioClip[8];
+            groundSteps = new AudioClip[8];
+            for (int i = 0; i < 8; i++)
             {
-                floorSteps[i] = Step($"StepFloor{i}", 140f + i * 12f, 180f, 1600f, 0.06f, 500 + i);
-                groundSteps[i] = Step($"StepGround{i}", 90f + i * 9f, 600f, 5200f, 0.08f, 700 + i);
+                floorSteps[i] = Step($"StepFloor{i}", false, 500 + i);
+                groundSteps[i] = Step($"StepGround{i}", true, 700 + i);
             }
         }
         source = gameObject.AddComponent<AudioSource>();
@@ -89,22 +89,86 @@ public class Footsteps : MonoBehaviour
         source.PlayOneShot(set[next], loud * GameAudio.EffectsVolume);
     }
 
-    // A heel strike: a low thump under a short burst of filtered noise.
-    private static AudioClip Step(string name, float thumpHz, float lowHz, float highHz, float decay, int seed)
+    // A shoe coming down: the heel (a dull, toneless knock - low-passed noise, not a sine, which
+    // rings like a drum - with a faint click on top), then the sole rolling onto the toe a few
+    // tens of milliseconds later, softer. Outside the step also crunches: a scatter of tiny
+    // bright grains (grit on the asphalt). Each variant has its own timings and colour so the
+    // walk doesn't sound like one sample on repeat.
+    private static AudioClip Step(string name, bool outside, int seed)
     {
-        const float seconds = 0.16f;
-        int length = Mathf.RoundToInt(seconds * ProceduralAudio.SampleRate);
-        float[] samples = ProceduralAudio.BandNoise(length, lowHz, highHz, new System.Random(seed));
+        var random = new System.Random(seed);
+        float Range(float min, float max) => min + (float)random.NextDouble() * (max - min);
+        const float seconds = 0.15f;
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(seconds * rate);
+
+        float bodyHz = outside ? Range(420f, 560f) : Range(230f, 300f);   // the knock's darkness
+        float bodyDecay = outside ? Range(0.012f, 0.016f) : Range(0.018f, 0.024f);
+        float toeAt = Range(0.045f, 0.07f);
+        float toeLevel = Range(0.35f, 0.55f);
+        float clickLevel = outside ? 0.22f : 0.12f;
+
+        float[] body = ProceduralAudio.WhiteNoise(length, random);
+        LowPass(body, bodyHz);
+        LowPass(body, bodyHz);
+        float[] click = ProceduralAudio.WhiteNoise(length, random);
+        HighPass(click, 2500f);
+        float[] grit = new float[length];
+        if (outside)
+        {
+            // Sparse grains, thinning out over the step, each a tiny bright tick.
+            for (int i = 0; i < length; i++)
+            {
+                float t = (float)i / rate;
+                if (random.NextDouble() < 0.006 * Mathf.Exp(-t / 0.05f))
+                    grit[i] = Range(-1f, 1f);
+            }
+            HighPass(grit, 1800f);
+            LowPass(grit, 6500f);
+        }
+
+        float[] samples = new float[length];
         for (int i = 0; i < length; i++)
         {
-            float t = (float)i / ProceduralAudio.SampleRate;
-            float attack = Mathf.Clamp01(t / 0.002f);
-            float release = Mathf.Clamp01((seconds - t) / 0.02f);
-            float thump = Mathf.Sin(2f * Mathf.PI * thumpHz * t) * Mathf.Exp(-t / 0.035f) * 0.9f;
-            // A second, softer contact (the toe) 40 ms after the heel.
-            float toe = t > 0.04f ? Mathf.Exp(-(t - 0.04f) / (decay * 0.5f)) * 0.35f : 0f;
-            samples[i] = (samples[i] * (Mathf.Exp(-t / decay) + toe) + thump) * attack * release;
+            float t = (float)i / rate;
+            float heel = Contact(t, 0f, bodyDecay);
+            float toe = Contact(t, toeAt, bodyDecay * 0.8f) * toeLevel;
+            float knock = body[i] * (heel + toe);
+            float tick = click[i] * (Contact(t, 0f, 0.003f) + Contact(t, toeAt, 0.0025f) * toeLevel) * clickLevel;
+            float crunch = grit[i] * 3.5f * Mathf.Clamp01(t / 0.004f);
+            float release = Mathf.Clamp01((seconds - t) / 0.015f);
+            samples[i] = (knock + tick + crunch) * release;
         }
-        return ProceduralAudio.ToClip(name, samples, 0.7f);
+        return ProceduralAudio.ToClip(name, samples, 0.6f);
+    }
+
+    // An impact starting at 'start': a 1.5 ms rise, then an exponential fall.
+    private static float Contact(float t, float start, float decay)
+    {
+        float since = t - start;
+        if (since < 0f)
+            return 0f;
+        return Mathf.Clamp01(since / 0.0015f) * Mathf.Exp(-since / decay);
+    }
+
+    // One-pole filters run once forward (a one-shot, unlike the loops' circular ones, so the
+    // tail never wraps round into the attack).
+    private static void LowPass(float[] data, float cutoffHz)
+    {
+        float alpha = 1f - Mathf.Exp(-2f * Mathf.PI * cutoffHz / ProceduralAudio.SampleRate);
+        float state = 0f;
+        for (int i = 0; i < data.Length; i++)
+        {
+            state += alpha * (data[i] - state);
+            data[i] = state;
+        }
+    }
+
+    private static void HighPass(float[] data, float cutoffHz)
+    {
+        float[] low = (float[])data.Clone();
+        LowPass(low, cutoffHz);
+        for (int i = 0; i < data.Length; i++)
+            data[i] -= low[i];
     }
 }

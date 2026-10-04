@@ -73,6 +73,16 @@ public class PlayerNetInfo : NetworkBehaviour
     private static float localSpawnTime = -1f;
     private bool announceJoin;
 
+    // This player's voice over the bus's PA (CabinVoice): to everyone else.
+    public void SendVoice(byte[] chunk)
+    {
+        if (IsOwner && IsSpawned)
+            VoiceRpc(chunk);
+    }
+
+    [Rpc(SendTo.NotMe)]
+    private void VoiceRpc(byte[] chunk) => CabinVoice.Receive(OwnerClientId, chunk);
+
     // As much of the name as fits the 61 bytes (UTF-8: Turkish letters take two).
     private static FixedString64Bytes Fit(string name)
     {

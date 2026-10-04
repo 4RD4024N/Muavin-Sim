@@ -36,7 +36,7 @@ public class BusWipers : MonoBehaviour
     private void Update()
     {
         WorldEnvironment world = WorldEnvironment.Instance;
-        bool wanted = vehicle.IsOccupied && world != null && world.Rain > rainOn;
+        bool wanted = vehicle.IsOccupied && world != null && (world.Rain > rainOn || world.Snow > rainOn);
         // A stroke always finishes back in the park position.
         if (wanted || phase > 0f)
         {

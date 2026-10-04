@@ -52,7 +52,7 @@ Shader "MuavinSim/Window"
         half3 WindowGlow(half4 color)
         {
             float3 pivot = TransformObjectToWorld(float3(0.0, 0.0, 0.0));
-            float building = frac(sin(dot(pivot.xz, float2(12.9898, 78.233))) * 43758.5453);
+            float building = frac(sin(dot(MuavinRouteKey(pivot.xz), float2(12.9898, 78.233))) * 43758.5453); // the same after an origin shift
             float share = color.b > 0.5 ? _MuavinShopsLit : _MuavinWindowsLit * lerp(0.2, 1.8, building);
             half lit = color.r < share ? 1.0 : 0.0;
             half tone = color.g;

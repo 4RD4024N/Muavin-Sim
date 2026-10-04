@@ -98,6 +98,7 @@ public class MultiplayerMenu : MonoBehaviour
     {
         Subscribe();
         RefreshBroadcastPlayerCount();
+        RefreshSteamRow();
 
         if (discoveryClient == null || browsePanel == null || !browsePanel.activeInHierarchy)
             return;
@@ -152,6 +153,7 @@ public class MultiplayerMenu : MonoBehaviour
         if (networkManager == null || networkManager.IsListening)
             return false;
         networkManager.GetComponent<NetworkGameManager>()?.SetRoomPassword(string.Empty);
+        SteamHub.UseLanTransport(networkManager);
         networkManager.NetworkConfig.ConnectionData = NetworkGameManager.BuildPayload(string.Empty);
         if (!networkManager.StartHost())
             return false;
@@ -227,6 +229,7 @@ public class MultiplayerMenu : MonoBehaviour
 
         if (networkManager.IsListening)
             return;
+        SteamHub.UseLanTransport(networkManager);
         if (!networkManager.StartHost())
         {
             ushort port = transport != null ? transport.ConnectionData.Port : DefaultGamePort;
@@ -365,6 +368,7 @@ public class MultiplayerMenu : MonoBehaviour
         if (networkManager.IsListening)
             return;
 
+        SteamHub.UseLanTransport(networkManager);
         transport.SetConnectionData(room.Address, room.Port);
         networkManager.NetworkConfig.ConnectionData = NetworkGameManager.BuildPayload(passwordHash);
 
@@ -414,7 +418,7 @@ public class MultiplayerMenu : MonoBehaviour
         // Room for the extra row in the fixed-size panel.
         Transform scrollView = browsePanel.transform.Find("RoomScrollView");
         if (scrollView != null && scrollView.TryGetComponent(out LayoutElement scrollLayout))
-            scrollLayout.preferredHeight = Mathf.Min(scrollLayout.preferredHeight, 254f);
+            scrollLayout.preferredHeight = Mathf.Min(scrollLayout.preferredHeight, 210f); // room for the IP and Steam rows
 
         GameObject row = new GameObject("DirectJoinRow", typeof(RectTransform));
         row.transform.SetParent(browsePanel.transform, false);
@@ -434,6 +438,71 @@ public class MultiplayerMenu : MonoBehaviour
         directAddressInput = CreateAddressField(row.transform);
         Button connectButton = CreateSmallButton(row.transform, "IP ile katıl", 110f);
         connectButton.onClick.AddListener(OnDirectJoinClicked);
+        BuildSteamRow(row.transform);
+    }
+
+    // --- Steam: a game with friends through Steam (SteamHub), no ports or addresses ---
+
+    private InputField steamCodeInput;
+    private Button steamHostButton, steamJoinButton;
+    private bool steamShownAvailable;
+
+    // Steam can come up after the menu was built: the row follows it.
+    private void RefreshSteamRow()
+    {
+        if (steamCodeInput == null || steamShownAvailable == SteamHub.Available)
+            return;
+        steamShownAvailable = SteamHub.Available;
+        if (steamCodeInput.placeholder is Text hint)
+            hint.text = steamShownAvailable ? "Steam oda kodu" : "Steam kapalı";
+        steamHostButton.interactable = steamJoinButton.interactable = steamCodeInput.interactable = steamShownAvailable;
+    }
+
+    private void BuildSteamRow(Transform after)
+    {
+        GameObject row = new GameObject("SteamRow", typeof(RectTransform));
+        row.transform.SetParent(after.parent, false);
+        row.transform.SetSiblingIndex(after.GetSiblingIndex() + 1);
+        row.GetComponent<RectTransform>().sizeDelta = new Vector2(0f, 36f);
+        row.AddComponent<LayoutElement>().preferredHeight = 36f;
+        HorizontalLayoutGroup layout = row.AddComponent<HorizontalLayoutGroup>();
+        layout.spacing = 8f;
+        layout.childForceExpandWidth = false;
+        layout.childForceExpandHeight = true;
+        layout.childControlWidth = true;
+        layout.childControlHeight = true;
+
+        Button hostButton = CreateSmallButton(row.transform, "Steam ile oda kur", 150f);
+        steamCodeInput = CreateAddressField(row.transform);
+        if (steamCodeInput.placeholder is Text hint)
+            hint.text = SteamHub.Available ? "Steam oda kodu" : "Steam kapalı";
+        steamCodeInput.contentType = InputField.ContentType.IntegerNumber;
+        steamCodeInput.characterLimit = 20;
+        Button joinButton = CreateSmallButton(row.transform, "Steam ile katıl", 130f);
+
+        hostButton.interactable = joinButton.interactable = steamCodeInput.interactable = SteamHub.Available;
+        steamHostButton = hostButton;
+        steamJoinButton = joinButton;
+        steamShownAvailable = SteamHub.Available;
+        hostButton.onClick.AddListener(() =>
+        {
+            if (SteamHub.HostGame())
+            {
+                joinInProgress = false;
+                CloseMenuForGameplay();
+            }
+            else
+            {
+                SetStatus(string.IsNullOrEmpty(SteamHub.LastError) ? "Steam oyunu başlatılamadı." : SteamHub.LastError);
+            }
+        });
+        joinButton.onClick.AddListener(() =>
+        {
+            if (SteamHub.JoinByCode(steamCodeInput.text))
+                SetStatus("Steam odasına bağlanılıyor...");
+            else
+                SetStatus("Arkadaşının verdiği Steam oda kodunu yaz (yalnızca rakamlar).");
+        });
     }
 
     private void OnDirectJoinClicked()

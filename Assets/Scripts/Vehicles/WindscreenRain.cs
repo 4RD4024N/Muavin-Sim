@@ -4,7 +4,8 @@ using UnityEngine;
 // Raindrops on the windscreen (every peer): while it rains, drops land on the glass - more the
 // faster the bus goes - and creep up it at speed; the wipers (BusWipers) clear every drop their
 // arm sweeps over; after the rain the rest dry off. The windscreen is a plane in the bus's own
-// space, worked out from the glass mesh's forward-facing triangles at setup.
+// space, worked out from the glass mesh's forward-facing triangles at setup, with how far the
+// curved glass stands out from it over a grid (depth) - the drops sit on the glass itself.
 [RequireComponent(typeof(Vehicle))]
 public class WindscreenRain : MonoBehaviour
 {
@@ -16,6 +17,8 @@ public class WindscreenRain : MonoBehaviour
     [SerializeField] private int maxDrops = 260;
     [SerializeField] private float dropsPerSecond = 35f;
     [SerializeField] private Vector2 dropSize = new Vector2(0.008f, 0.022f);
+    [SerializeField] private float[] depth;          // the glass along the normal, row by row (NaN: no glass)
+    [SerializeField] private Vector2Int depthGrid;
 
     private class Drop
     {
@@ -99,8 +102,18 @@ public class WindscreenRain : MonoBehaviour
         while (spawnCarry >= 1f)
         {
             spawnCarry -= 1f;
-            if (drops.Count < maxDrops)
-                AddDrop(new Vector2(Random.Range(-halfSize.x, halfSize.x), Random.Range(-halfSize.y, halfSize.y)));
+            if (drops.Count >= maxDrops)
+                continue;
+            // Somewhere there's glass (its corners can be cut off the plane's rectangle).
+            for (int attempt = 0; attempt < 4; attempt++)
+            {
+                Vector2 at = new Vector2(Random.Range(-halfSize.x, halfSize.x), Random.Range(-halfSize.y, halfSize.y));
+                if (!float.IsNaN(Depth(at)))
+                {
+                    AddDrop(at);
+                    break;
+                }
+            }
         }
 
         // Creeping up the glass at speed; drying off when the rain has stopped.
@@ -114,7 +127,7 @@ public class WindscreenRain : MonoBehaviour
                 drop.at.y += creep * Random.Range(0.6f, 1.4f);
                 Place(drop);
             }
-            if (drop.at.y > halfSize.y || (dry > 0f && Random.value < dry))
+            if (drop.at.y > halfSize.y || float.IsNaN(Depth(drop.at)) || (dry > 0f && Random.value < dry))
                 RemoveAt(i);
         }
 
@@ -154,9 +167,34 @@ public class WindscreenRain : MonoBehaviour
         drops.Add(drop);
     }
 
+    // How far the glass stands out of the plane here (0 without a measured grid; NaN off the
+    // glass) - from the grid's nearest points that have glass.
+    private float Depth(Vector2 at)
+    {
+        if (depth == null || depthGrid.x < 2 || depthGrid.y < 2 || depth.Length != depthGrid.x * depthGrid.y)
+            return 0f;
+        float fx = Mathf.Clamp01((at.x + halfSize.x) / (2f * halfSize.x)) * (depthGrid.x - 1);
+        float fy = Mathf.Clamp01((at.y + halfSize.y) / (2f * halfSize.y)) * (depthGrid.y - 1);
+        int x0 = Mathf.Min((int)fx, depthGrid.x - 2), y0 = Mathf.Min((int)fy, depthGrid.y - 2);
+        float tx = fx - x0, ty = fy - y0;
+        float sum = 0f, weight = 0f;
+        for (int k = 0; k < 4; k++)
+        {
+            int x = x0 + (k & 1), y = y0 + (k >> 1);
+            float d = depth[y * depthGrid.x + x];
+            if (float.IsNaN(d))
+                continue;
+            float w = ((k & 1) == 0 ? 1f - tx : tx) * ((k >> 1) == 0 ? 1f - ty : ty) + 1e-4f;
+            sum += d * w;
+            weight += w;
+        }
+        return weight > 0f ? sum / weight : float.NaN;
+    }
+
     private void Place(Drop drop)
     {
-        drop.transform.localPosition = center + right * drop.at.x + up * drop.at.y + normal * 0.006f;
+        float outward = Depth(drop.at);
+        drop.transform.localPosition = center + right * drop.at.x + up * drop.at.y + normal * ((float.IsNaN(outward) ? 0f : outward) + 0.006f);
         drop.transform.localRotation = Quaternion.LookRotation(-normal, up);
     }
 

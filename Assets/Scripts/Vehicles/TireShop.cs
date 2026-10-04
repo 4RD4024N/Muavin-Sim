@@ -8,6 +8,6 @@ public class TireShop : Interactable
     {
         TireSystem tires = FindAnyObjectByType<TireSystem>();
         if (tires != null)
-            tires.ShopServiceServerRpc(transform.position);
+            tires.ShopServiceServerRpc(WorldOrigin.ToRoute(transform.position));
     }
 }
