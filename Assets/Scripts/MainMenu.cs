@@ -18,7 +18,7 @@ public class MainMenu : MonoBehaviour
     private enum State { Title, Profile, Lobby, Loading, Hidden }
     private State state = State.Hidden;
 
-    private static readonly string[] Tips =
+    internal static readonly string[] Tips = // also on the in-game loading screen (LoadingScreen)
     {
         "Yolcuların bagajlarını yüklemeden kalkma - otogarda bağaj bölmesinin kapağını yanına gidip E ile aç.",
         "Durağa yanaşırken sağ sinyal (X), kalkarken sol sinyal (Z) ver; yolcular fark eder.",

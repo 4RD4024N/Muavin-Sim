@@ -347,6 +347,9 @@ public class BusExteriorLights : MonoBehaviour
         float cabinTarget = vehicle.CabinLights == Vehicle.CabinLightMode.On ? 1f
             : vehicle.CabinLights == Vehicle.CabinLightMode.Off ? 0f
             : world != null ? Mathf.InverseLerp(cabinDarkness - 0.1f, cabinDarkness + 0.1f, world.Darkness) : 0f;
+        // The passengers' reading lamps (the dash's rocker): a soft glow down the cabin on their own.
+        if (vehicle.Cabin.ReadingLights)
+            cabinTarget = Mathf.Max(cabinTarget, 0.35f);
         if (clusterLight != null)
         {
             clusterLight.enabled = cabin > 0.01f && vehicle.EngineRunning;

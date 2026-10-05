@@ -1,9 +1,12 @@
 using UnityEngine;
 
-// The fixed routes in the scene (Ankara - Kırıkkale, Ankara - Eskişehir), one active at a time:
-// each is its model(s) under a root and its road (RoutePath). The trip's line says which
-// (TripManager, on every peer); the others' roots are switched off - they overlap around
-// Ankara. The active root sits where the world's origin puts it (WorldOrigin).
+// The fixed routes (Ankara - Kırıkkale, Ankara - Eskişehir), one active at a time: each is its
+// model(s) under a root and its road (RoutePath). The trip's line says which (TripManager, on
+// every peer). Only the active one is in memory: each root is a prefab under Resources/Routes
+// (resource), made into the scene when its route becomes the road and destroyed - its meshes,
+// colliders and textures let go - when another does (a route is hundreds of MB). An older scene
+// still holding its roots (root) just switches the others off. The active root sits where the
+// world's origin puts it (WorldOrigin).
 [DefaultExecutionOrder(-200)]
 public class RouteSet : MonoBehaviour
 {
@@ -11,7 +14,8 @@ public class RouteSet : MonoBehaviour
     public struct Entry
     {
         public RoutePath path;
-        public GameObject root;
+        public GameObject root;   // in the scene (an older scene); else the loaded copy at run time
+        public string resource;   // the root's prefab under Resources (Routes/Route_...)
     }
 
     [SerializeField] private Entry[] routes = new Entry[0];
@@ -33,6 +37,35 @@ public class RouteSet : MonoBehaviour
 
     public RoutePath PathOf(int index) => index >= 0 && index < routes.Length ? routes[index].path : null;
 
+    // Making route 'index' the road means loading it (it's kept as a prefab and isn't in).
+    public bool NeedsLoad(int index) => index != Active && index >= 0 && index < routes.Length
+                                        && routes[index].root == null && !string.IsNullOrEmpty(routes[index].resource);
+
+    // Activate behind the loading screen: up first, the route loaded the next frame (the load
+    // holds the game up a moment). Without a load to do, at once.
+    public void ActivateWithScreen(int index)
+    {
+        if (!NeedsLoad(index))
+        {
+            Activate(index);
+            return;
+        }
+        LoadingScreen.Show(LoadingText(index));
+        StartCoroutine(ActivateNextFrame(index));
+    }
+
+    public string LoadingText(int index)
+    {
+        RoutePath path = PathOf(index);
+        return $"{(path != null ? path.title : "Güzergâh")} güzergâhı yükleniyor...";
+    }
+
+    private System.Collections.IEnumerator ActivateNextFrame(int index)
+    {
+        yield return null;
+        Activate(index);
+    }
+
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
     private static void ResetStatics()
     {
@@ -51,6 +84,7 @@ public class RouteSet : MonoBehaviour
             if (routes[i].root != null)
                 routes[i].root.SetActive(i == Active);
         }
+        Load(Active);
         WorldOrigin.Shifted += OnShifted;
     }
 
@@ -76,7 +110,10 @@ public class RouteSet : MonoBehaviour
         if (index == Active || routes.Length == 0)
             return;
         WorldOrigin.MoveTo(Vector3.zero, 0);
+        int previous = Active;
         Active = index;
+        Unload(previous);
+        Load(Active);
         for (int i = 0; i < routes.Length; i++)
         {
             if (routes[i].root == null)
@@ -87,7 +124,43 @@ public class RouteSet : MonoBehaviour
         }
         Version++;
         Physics.SyncTransforms();
-        Debug.Log($"[Routes] {(ActivePath != null ? ActivePath.title : "?")} is the road now.");
+        Debug.Log($"[Routes] {(ActivePath != null ? ActivePath.title : "?")} is the road now (frame {Time.frameCount}).");
         Changed?.Invoke();
+        LoadingScreen.HideAfter(0.6f); // over the next frames' work too (the new route's first draws)
+    }
+
+    // Route 'index' made from its prefab (when it's kept as one and not in yet), where the
+    // world's origin puts it, under the name the rest of the game knows it by.
+    private void Load(int index)
+    {
+        if (index < 0 || index >= routes.Length || routes[index].root != null || string.IsNullOrEmpty(routes[index].resource))
+            return;
+        GameObject prefab = Resources.Load<GameObject>(routes[index].resource);
+        if (prefab == null)
+        {
+            Debug.LogError($"[Routes] Resources/{routes[index].resource} yok - rota yüklenemedi.");
+            return;
+        }
+        GameObject root = Instantiate(prefab, -WorldOrigin.Offset, Quaternion.identity);
+        root.name = prefab.name;
+        routes[index].root = root;
+        RouteSurfaces.Apply(root); // the project's ground and foliage materials (at startup it does its own scan)
+    }
+
+    // A route loaded from its prefab, gone: the copy destroyed, the assets only it used let go.
+    private void Unload(int index)
+    {
+        if (index < 0 || index >= routes.Length || string.IsNullOrEmpty(routes[index].resource) || routes[index].root == null)
+            return;
+        Destroy(routes[index].root);
+        routes[index].root = null;
+        StartCoroutine(LetGo());
+    }
+
+    // A frame on, once the destroyed copy is really gone - before that its assets are in use.
+    private static System.Collections.IEnumerator LetGo()
+    {
+        yield return null;
+        Resources.UnloadUnusedAssets();
     }
 }

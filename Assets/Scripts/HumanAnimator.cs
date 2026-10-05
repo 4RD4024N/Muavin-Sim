@@ -44,6 +44,16 @@ public class HumanAnimator : MonoBehaviour
     private float speed, verticalSpeed, yawRate, fallingFor;
     private bool inJump;
 
+    // Animated as often as it's worth from this machine's camera: every frame up close, every
+    // second frame from 20 m, every fourth past 60 m or off the screen - the graph evaluated by
+    // hand with the time gathered since (each figure on its own beat, so they don't all land on
+    // the same frame). PassengerLife's head turns go on top only on the frames it was posed.
+    private const float NearDistance = 20f, FarDistance = 60f;
+    private int beat;
+    private float gathered;
+    private Renderer body;
+    public bool PosedThisFrame { get; private set; } = true;
+
     public void SetSeated(bool value) => seated = value;
     public void SetCrouching(bool value) => crouching = value;
     public void SetCarrying(bool value) => carrying = value;
@@ -57,7 +67,9 @@ public class HumanAnimator : MonoBehaviour
 
         int count = System.Enum.GetValues(typeof(Clip)).Length;
         graph = PlayableGraph.Create($"Human {name}");
-        graph.SetTimeUpdateMode(DirectorUpdateMode.GameTime);
+        graph.SetTimeUpdateMode(DirectorUpdateMode.Manual);
+        beat = Random.Range(0, 4);
+        body = animator.GetComponentInChildren<SkinnedMeshRenderer>();
         mixer = AnimationMixerPlayable.Create(graph, count);
         playables = new AnimationClipPlayable[count];
         weights = new float[count];
@@ -127,11 +139,17 @@ public class HumanAnimator : MonoBehaviour
 
     private void Update()
     {
+        PosedThisFrame = !graph.IsValid(); // no clips: whatever poses it, every frame
         if (!graph.IsValid())
             return;
-        float dt = Time.deltaTime;
-        if (dt <= 0f)
+        gathered += Time.deltaTime;
+        if (gathered <= 0f)
             return;
+        int every = PoseEvery();
+        if (every > 1 && (Time.frameCount + beat) % every != 0)
+            return;
+        float dt = Mathf.Min(gathered, 0.25f);
+        gathered = 0f;
 
         Measure(dt);
         Clip target = Choose(dt);
@@ -156,6 +174,20 @@ public class HumanAnimator : MonoBehaviour
         SetSpeed(Clip.Run, speed / runClipSpeed);
         SetSpeed(Clip.CrouchWalk, speed / crouchClipSpeed);
         ApplyWeights();
+        graph.Evaluate(dt);
+        PosedThisFrame = true;
+    }
+
+    // How many frames apart this figure is posed (1: every frame).
+    private int PoseEvery()
+    {
+        Camera view = Camera.main;
+        if (view == null)
+            return 1;
+        if (body != null && !body.isVisible)
+            return 4;
+        float distance2 = (view.transform.position - movementRoot.position).sqrMagnitude;
+        return distance2 < NearDistance * NearDistance ? 1 : distance2 < FarDistance * FarDistance ? 2 : 4;
     }
 
     private void SetSpeed(Clip clip, float rate)

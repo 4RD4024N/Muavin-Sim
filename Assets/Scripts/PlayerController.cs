@@ -227,6 +227,7 @@ public class PlayerController : NetworkBehaviour
     [SerializeField] private float jumpSpill = 0.25f;
 
     private float drinkFill = 1f;
+    private float pendingFill = -1f; // a cup's fill told by the server before the cup itself arrived
     private Vector3 lastWalkVelocity;
 
     public float DrinkFill => drinkFill;
@@ -502,11 +503,13 @@ public class PlayerController : NetworkBehaviour
         }
 
         // Pushing the trolley, empty-handed, at a seated passenger who asked for something: it
-        // comes straight off the trolley.
-        if (currentInteractable is PassengerTicketHolder trolleyTarget && HeldDrink == DrinkType.None && PushedTrolley != null)
+        // comes off the trolley's tray - or, nothing asked and their ticket seen to, the first
+        // thing on the tray is offered.
+        if (currentInteractable is PassengerTicketHolder trolleyTarget && HeldDrink == DrinkType.None && PushedTrolley is ServiceTrolley pushed)
         {
             Passenger passenger = trolleyTarget.GetComponent<Passenger>();
-            if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None)
+            if (passenger != null && passenger.IsSeated
+                && (passenger.WantedDrink != DrinkType.None || (pushed.TrayCount > 0 && passenger.TicketChecked)))
             {
                 ServeFromTrolleyServerRpc(new NetworkObjectReference(trolleyTarget.NetworkObject));
                 return;
@@ -854,6 +857,39 @@ public class PlayerController : NetworkBehaviour
         trolley?.ServerServe(passengerObject.GetComponent<Passenger>(), OwnerClientId);
     }
 
+    // Server (ServiceTrolley): the servable item in hand goes onto the trolley's tray - what it was.
+    public DrinkType ServerTakeFromHand()
+    {
+        DrinkType held = (DrinkType)heldDrink.Value;
+        if (!IsServer || !DrinkTypes.IsServable(held))
+            return DrinkType.None;
+        heldDrink.Value = 0;
+        return held;
+    }
+
+    // Server (ServiceTrolley): 'drink' off the tray into the empty hand, its cup as full as it was.
+    public bool ServerGiveDrink(DrinkType drink, float fill)
+    {
+        if (!IsServer || heldDrink.Value != 0 || !DrinkTypes.IsServable(drink))
+            return false;
+        heldDrink.Value = (byte)drink;
+        SetDrinkFillOwnerRpc(fill);
+        return true;
+    }
+
+    // The fill may land before or after the hand's state does (that comes with the next tick).
+    [Rpc(SendTo.Owner)]
+    private void SetDrinkFillOwnerRpc(float fill)
+    {
+        if (HeldDrink != DrinkType.None && cupVisual != null)
+        {
+            drinkFill = Mathf.Clamp01(fill);
+            UpdateCupVisual();
+        }
+        else
+            pendingFill = Mathf.Clamp01(fill);
+    }
+
     [Rpc(SendTo.Server)]
     private void DiscardDrinkServerRpc(RpcParams rpcParams = default)
     {
@@ -875,7 +911,10 @@ public class PlayerController : NetworkBehaviour
             return;
 
         if (previous != current)
-            drinkFill = 1f; // a fresh cup
+        {
+            drinkFill = pendingFill >= 0f ? pendingFill : 1f; // a fresh cup, or one off the trolley's tray
+            pendingFill = -1f;
+        }
 
         bool inFrontOfCamera = IsOwner && holdPoint != null;
         GameObject anchor = new GameObject("HeldDrink");
@@ -1022,16 +1061,35 @@ public class PlayerController : NetworkBehaviour
         cameraTransform.localPosition = parent.InverseTransformPoint(position);
     }
 
-    // Right mouse held: a light zoom - the view narrows to 75% - eased in and out. Walking it
-    // sets the view here; at the wheel UpdateDriveCameraFeel applies it on top of its own.
+    // Right mouse held: a light zoom - the view narrows to 75% - eased in and out; the wheel
+    // zooms further in (up) or back out (down) while it's held, and each press starts at 75%
+    // again. Walking it sets the view here; at the wheel UpdateDriveCameraFeel applies it on
+    // top of its own.
     private const float ZoomedView = 0.75f;
+    private const float ZoomStep = 0.85f;                    // per wheel notch
+    private const float ZoomMin = 0.2f, ZoomMax = 0.95f;     // 5x in .. barely
     private float zoomBlend;
+    private float zoomedView = ZoomedView;
+    private float zoomShown = ZoomedView;
     private float driveViewAngle = -1f;
-    private float ZoomFactor => Mathf.Lerp(1f, ZoomedView, Mathf.SmoothStep(0f, 1f, zoomBlend));
+    private float ZoomFactor => Mathf.Lerp(1f, zoomShown, Mathf.SmoothStep(0f, 1f, zoomBlend));
+
+    // The wheel is the zoom's while the right button is held (not the bag's, the retarder's or
+    // a dash knob's).
+    public static bool ZoomHeld => Mouse.current != null && Mouse.current.rightButton.isPressed && !UiFocus.GameInputBlocked;
 
     private void UpdateZoom()
     {
-        bool held = Mouse.current != null && Mouse.current.rightButton.isPressed && !UiFocus.GameInputBlocked;
+        bool held = ZoomHeld;
+        if (held && Mouse.current.rightButton.wasPressedThisFrame)
+            zoomedView = zoomShown = ZoomedView;
+        if (held)
+        {
+            float scroll = Mouse.current.scroll.ReadValue().y;
+            if (Mathf.Abs(scroll) > 0.1f)
+                zoomedView = Mathf.Clamp(zoomedView * (scroll > 0f ? ZoomStep : 1f / ZoomStep), ZoomMin, ZoomMax);
+        }
+        zoomShown = Mathf.Lerp(zoomShown, zoomedView, 1f - Mathf.Exp(-14f * Time.deltaTime));
         zoomBlend = Mathf.MoveTowards(zoomBlend, held ? 1f : 0f, Time.deltaTime / 0.2f);
         if (drivingVehicle == null && cameraTransform != null && cameraTransform.TryGetComponent(out Camera view))
             view.fieldOfView = FieldOfView * ZoomFactor;
@@ -1057,7 +1115,10 @@ public class PlayerController : NetworkBehaviour
         Vector3 shake = new Vector3(Mathf.PerlinNoise(t, 0.3f) - 0.5f, Mathf.PerlinNoise(0.7f, t) - 0.5f, 0f) * (0.007f * rumble);
         float roll = (Mathf.PerlinNoise(t * 0.5f, 5.1f) - 0.5f) * 0.25f * rumble;
         Quaternion look = drivingVehicle.FrontRotation * Quaternion.Euler(cockpitPitch, cockpitYaw, roll);
-        float leanTarget = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-10f, -25f, cockpitYaw));
+        // Leaning over to the left mirror: only looking up and to the left (the mirror stands
+        // high), not every glance left - pitch is + down, the resting view is 8° down.
+        float leanTarget = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-10f, -25f, cockpitYaw))
+                           * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(2f, -6f, cockpitPitch));
         mirrorLeanAmount = Mathf.MoveTowards(mirrorLeanAmount, leanTarget, 3f * Time.deltaTime);
         Vector3 lean = drivingVehicle.FrontRotation * (mirrorLean * mirrorLeanAmount);
         cameraRigRoot.transform.SetPositionAndRotation(drivingVehicle.DriverEyePosition + lean + look * shake, look);
@@ -1116,7 +1177,10 @@ public class PlayerController : NetworkBehaviour
 
         if (visualBody != null)
         {
-            visualBody.localPosition = seated ? Vector3.down * SeatedHipHeight : Vector3.zero;
+            // Down into a car's bucket seat a little more: sat up on its cushion the head was
+            // through the roof.
+            float sink = driving && driven.IsCar ? 0.15f : 0f;
+            visualBody.localPosition = seated ? Vector3.down * (SeatedHipHeight + sink) : Vector3.zero;
             // Facing the windscreen: the seat point faces the bus's side, its front is local -X.
             visualBody.localRotation = driving
                 ? Quaternion.Inverse(transform.rotation) * Quaternion.LookRotation(-driven.transform.right, driven.transform.up)
@@ -1165,7 +1229,7 @@ public class PlayerController : NetworkBehaviour
     private void UpdateBaggageScroll()
     {
         Mouse mouse = Mouse.current;
-        if (mouse == null || heldBaggage == null)
+        if (mouse == null || heldBaggage == null || ZoomHeld)
             return;
         float scroll = mouse.scroll.ReadValue().y;
         if (Mathf.Abs(scroll) > 0.1f)
@@ -1947,7 +2011,7 @@ public class PlayerController : NetworkBehaviour
             if (mouse.leftButton.wasPressedThisFrame)
                 panel.Press(dashAimed, 1, true);
             float scroll = mouse.scroll.ReadValue().y;
-            if (dashAimed.Kind == DashPanel.Kind.Knob && Mathf.Abs(scroll) > 0.1f)
+            if (dashAimed.Kind == DashPanel.Kind.Knob && Mathf.Abs(scroll) > 0.1f && !ZoomHeld)
                 panel.Press(dashAimed, scroll > 0f ? 1 : -1, false);
         }
 
@@ -2066,9 +2130,12 @@ public class PlayerController : NetworkBehaviour
             return;
 
         // The server checks the spot is still free, takes the bag out of our hands and every
-        // peer shows it in the bay (see BaggagePickup).
-        heldBaggage.RequestStow(aimedCompartment.Index, aimedOrigin, baggageRotationSteps);
-        aimedCompartment.HidePreview();
+        // peer shows it in the bay (see BaggagePickup). On the host that happens inside the
+        // call and clears the aim - the bay is held on to first.
+        BaggageCompartment bay = aimedCompartment;
+        heldBaggage.RequestStow(bay.Index, aimedOrigin, baggageRotationSteps);
+        if (bay != null)
+            bay.HidePreview();
     }
 
     // R takes a bag back out of a luggage bay into hand - separate from E (Interact), which
@@ -2272,8 +2339,16 @@ public class PlayerController : NetworkBehaviour
                     return $"{holder.PassengerName}: ambulans bekliyor - emniyet şeridinde dur, dörtlüleri yak";
                 if (HoldsDroppedItem)
                     return $"E - {TripManager.Instance.DroppedItemAccusative} sor ({holder.PassengerName}) - üstünde \"{TripManager.Instance.DroppedItemClue}\" yazıyor";
-                if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && HeldDrink == DrinkType.None && PushedTrolley != null)
-                    return $"E - Arabadan {DrinkTypes.DisplayName(passenger.WantedDrink).ToLowerInvariant()} ver";
+                if (passenger != null && passenger.IsSeated && HeldDrink == DrinkType.None && PushedTrolley is ServiceTrolley pushedTrolley)
+                {
+                    if (passenger.WantedDrink != DrinkType.None)
+                    {
+                        string want = DrinkTypes.DisplayName(passenger.WantedDrink).ToLowerInvariant();
+                        return pushedTrolley.TrayHas(passenger.WantedDrink) ? $"E - Arabadan {want} ver" : $"{want} istiyor - arabada yok, tezgâhtan alıp arabaya koy";
+                    }
+                    if (pushedTrolley.TrayCount > 0 && passenger.TicketChecked)
+                        return $"E - Arabadan {DrinkTypes.DisplayName(pushedTrolley.FirstItem).ToLowerInvariant()} ikram et";
+                }
                 if (passenger != null && passenger.IsSeated && passenger.WantedDrink != DrinkType.None && DrinkTypes.IsServable(HeldDrink))
                 {
                     string wanted = DrinkTypes.DisplayName(passenger.WantedDrink);
@@ -2406,14 +2481,8 @@ public class PlayerController : NetworkBehaviour
                 if (heldPickup != null || HeldDrink != DrinkType.None)
                     return "Yerde bir eşya - elin dolu";
                 return target.Prompt;
-            case ServiceTrolley trolley:
-                if (trolley.PushedByLocalPlayer)
-                    return "E - İkram arabasını bırak";
-                if (trolley.Pushed)
-                    return "İkram arabası - başkası itiyor";
-                if (heldPickup != null || HeldDrink != DrinkType.None)
-                    return "İkram arabası - elin dolu";
-                return "E - İkram arabasını it (yolculara arabadan servis)";
+            case ServiceTrolley:
+                return target.Prompt; // its own, by what's in hand and what's aimed at on its tray
             case VendorStall stall:
                 if (stall.Sells == VendorStall.Goods.Tea && (heldPickup != null || HeldDrink != DrinkType.None))
                     return "Çay ocağı - elin dolu";

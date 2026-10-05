@@ -19,7 +19,7 @@ public static class SaveVault
         ("Profile.Name", 's'), ("Profile.Company", 's'), ("Guide.FirstTripDone", 'i'),
         ("Settings.MouseSensitivity", 'f'), ("Settings.MasterVolume", 'f'), ("Settings.MusicVolume", 'f'),
         ("Settings.EffectsVolume", 'f'), ("Settings.FieldOfView", 'f'), ("Settings.CameraDistance", 'f'),
-        ("Settings.HeadBob", 'i'), ("Fleet.Owned", 's'), ("Fleet.Active", 's'),
+        ("Settings.HeadBob", 'i'), ("Settings.GraphicsQuality", 'i'), ("Fleet.Owned", 's'), ("Fleet.Active", 's'),
         ("Livery.CustomPaint", 'i'), ("Livery.Paint", 's'), ("Livery.Shape", 'i'), ("Livery.LogoColor", 's'),
         ("Livery.LogoBack", 's'), ("Livery.Letters", 's'),
     };

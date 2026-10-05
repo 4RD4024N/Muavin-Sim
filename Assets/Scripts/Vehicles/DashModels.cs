@@ -8,6 +8,12 @@ public class DashModels : ScriptableObject
     public GameObject leftPanel;    // DashPanel_Left.glb
     public GameObject centerPanel;  // DashPanel_Center.glb: the climate unit with the radio on top
     public GameObject drivePanel;   // DashPanel_Drive.glb: the start button, the light switch, the call lamp
+    public GameObject drivePanelOld; // DashPanel_Drive_Old.glb: the old buses' pod, a turn-key ignition
+    public GameObject extraPanel;    // DashPanel_Extra.glb: limiter, kneeling, air horn, reading lamps
+    public GameObject cruiseStalk;   // CruiseStalk.glb: on the column, right
+    public GameObject indicatorStalk; // IndicatorStalk.glb: on the column, left
+    public GameObject paHandset;     // PaHandset.glb: the announcement mic on the console
+    public GameObject sunVisor;      // SunVisor.glb: over the windscreen
 
     private static DashModels loaded;
     private static bool tried;

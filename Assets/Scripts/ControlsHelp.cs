@@ -11,7 +11,7 @@ public class ControlsHelp : MonoBehaviour
         "<b>Yürürken</b>\n" +
         "WASD - yürü   Shift - koş   Space - zıpla   C - çömel\n" +
         "Fare - bak   V - kamera görünümü\n" +
-        "E - etkileşim: bilet kontrolü, ikram al / ver, bagaj al, direksiyona geç\n" +
+        "E - etkileşim: bilet kontrolü, ikram al / ver, ikram arabasına koy / arabadan al / arabayı it, bagaj al, direksiyona geç\n" +
         "Sol tık - bagajı bagaj bölmesine yerleştir   Fare tekerleği (ya da PgUp / PgDn) - bagajı döndür\n" +
         "R - bölmedeki bagajı çıkar   E (varışta) - bagajı sahibine ver\n" +
         "G - elindekini bırak (basılı tut: fırlat), içeceği dök\n" +
@@ -34,10 +34,15 @@ public class ControlsHelp : MonoBehaviour
         "U - uzun / kısa far   Y - selektör (basılı tut)\n" +
         "Fare tekerleği - retarder kademesi (aşağı: artır)   J - retarder kapat\n" +
         "V - kokpit / dış kamera   E - direksiyondan kalk\n" +
-        "Arabalar (otoparkta): yanına gidip E ile bin; motor orta konsoldaki START tuşuyla çalışır\n" +
+        "Sağ tık (basılı tut) - yakınlaştır; basılıyken tekerlek yakınlaştırmayı artırır / azaltır\n" +
+        "Arabalar (otoparkta ya da P menüsünden getir): yanına gidip E ile bin; motor orta konsoldaki START tuşuyla çalışır\n" +
+        "  Space (basılı tut) - el freni, drift; gazla kaydırmak için konsoldan ASR ve ESP'yi kapat\n" +
         "Paneldeki tuşlar (kokpitte tuşa bak, sol tık): MARŞ, far anahtarı, ön / arka sis, ön / arka kapı,\n" +
         "  el freni, dörtlü, silecek, fıskiye, buğu çözücü, kabin ışığı, ambiyans, klima, iç hava, camlar,\n" +
         "  ASR / ESP, radyo, yolcu çağrı lambası (düğmelere bakarken tekerlek de çevirir)\n" +
+        "  Eski otobüslerde MARŞ yerine kontak anahtarı: tıkla çevir (kontak), bir daha tıkla (marş)\n" +
+        "  Direksiyon kolları: sağ kol hız sabitleyici (ucu: tut / bırak, üstü-altı: ±5 km/s), sol kol sinyal, selektör, silecek, fıskiye\n" +
+        "  Üst panel: hız sınırlayıcı (100), süspansiyon alçaltma, havalı korna, okuma lambaları; konsolda anons mikrofonu, ön camda güneşlik\n" +
         "Yakıt: otogarda ve molada pompaya E (otobüs yanındayken); yolda biterse L: yakıt yardımı";
 
     private const string Menus =

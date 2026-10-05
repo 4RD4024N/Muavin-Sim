@@ -75,7 +75,7 @@ public class TrafficManager : NetworkBehaviour
         new Vector3(7.6f, 2.4f, 3.3f), new Vector3(16.5f, 2.5f, 4.0f),
         new Vector3(7.3f, 2.25f, 2.65f), new Vector3(6.0f, 2.1f, 2.7f), new Vector3(4.65f, 1.85f, 1.5f),
     };
-    private static readonly float[] SpawnWeights = { 14f, 18f, 8f, 12f, 8f, 10f, 8f, 6f, 8f, 8f, 3f, 1.5f, 2f };
+    private static readonly float[] SpawnWeights = { 14f, 18f, 8f, 12f, 8f, 10f, 8f, 6f, 8f, 8f, 3f, 0.4f, 0.5f }; // ambulance, police: rare
     private static readonly Color[] Paints =
     {
         new Color(0.92f, 0.92f, 0.92f), new Color(0.7f, 0.71f, 0.73f), new Color(0.38f, 0.39f, 0.41f), new Color(0.08f, 0.08f, 0.09f),
@@ -130,6 +130,7 @@ public class TrafficManager : NetworkBehaviour
         public List<(Renderer renderer, int slot, Lamp kind)> lamps = new List<(Renderer, int, Lamp)>();
         public Transform tilt;     // the model under the root, pitched and rolled with the ride
         public float pitch, roll;  // degrees, eased
+        public float owed;         // time not yet moved through (a far car is moved every few steps)
         public float lastSpeed;
         public Vector3 lastHeading;
         public float lastLateral;
@@ -621,6 +622,7 @@ public class TrafficManager : NetworkBehaviour
             GameObject instance = Instantiate(source, root.transform, false);
             foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
                 Destroy(collider);
+            LightProbesOff.Apply(instance);
         }
         else
         {
@@ -1070,6 +1072,12 @@ public class TrafficManager : NetworkBehaviour
 
     // --- Every peer: showing them ---
 
+    // A car far from this machine's camera is moved every ShowFarEvery-th physics step (the time
+    // it missed made up), and only one near enough to see it rides (tilts) and turns its wheels.
+    private const float ShowFarDistance = 250f, RideDistance = 120f;
+    private const int ShowFarEvery = 3;
+    private int showStep;
+
     private void Show(float dt)
     {
         UpdateLights();
@@ -1079,6 +1087,10 @@ public class TrafficManager : NetworkBehaviour
             return;
         while (shown.Count < cars.Count)
             shown.Add(new Shown { model = 255 });
+        showStep++;
+        Camera viewCamera = Camera.main;
+        Vector3 eye = viewCamera != null ? viewCamera.transform.position : Vector3.zero;
+        float stepDt = dt;
 
         for (int i = 0; i < cars.Count; i++)
         {
@@ -1091,6 +1103,17 @@ public class TrafficManager : NetworkBehaviour
                 view.model = 255;
                 continue;
             }
+            dt = stepDt + view.owed;
+            float seen2 = view.root != null && viewCamera != null ? (view.root.transform.position - eye).sqrMagnitude : 0f;
+            if (view.root != null && view.model == car.model && view.color == car.color && view.root.activeSelf
+                && seen2 > ShowFarDistance * ShowFarDistance && (showStep + i) % ShowFarEvery != 0)
+            {
+                view.owed = dt;
+                continue;
+            }
+            view.owed = 0f;
+            bool near = seen2 < RideDistance * RideDistance;
+
             // A new car (or one far off where the server has it) is put there, not driven
             // there: a kinematic body swept across the map would shove the bus out of the way.
             bool teleport = false;
@@ -1154,7 +1177,7 @@ public class TrafficManager : NetworkBehaviour
             Quaternion rotation = Quaternion.LookRotation(heading.sqrMagnitude > 0.01f ? heading : direction * car.direction, Vector3.up);
 
             // The ride: dips braking, squats pulling away, leans out of curves.
-            if (view.tilt != null && dt > 0f)
+            if (view.tilt != null && dt > 0f && near)
             {
                 float accel = (car.speed - view.lastSpeed) / dt;
                 Vector3 flat = new Vector3(heading.x, 0f, heading.z).normalized;
@@ -1181,9 +1204,18 @@ public class TrafficManager : NetworkBehaviour
                 view.body.MoveRotation(rotation);
             }
 
-            float spin = car.speed / view.wheelRadius * Mathf.Rad2Deg * dt;
-            foreach (Transform wheel in view.wheels)
-                wheel.Rotate(spin, 0f, 0f, Space.Self);
+            if (near)
+            {
+                float spin = car.speed / view.wheelRadius * Mathf.Rad2Deg * dt;
+                foreach (Transform wheel in view.wheels)
+                    wheel.Rotate(spin, 0f, 0f, Space.Self);
+            }
+            else
+            {
+                // Too far to see the ride or the wheels: kept current, so it doesn't lurch coming near.
+                view.lastSpeed = car.speed;
+                view.lastHeading = Vector3.zero;
+            }
         }
     }
 
@@ -1211,6 +1243,7 @@ public class TrafficManager : NetworkBehaviour
         {
             GameObject instance = Instantiate(model, pivot.transform, false);
             instance.transform.localPosition = new Vector3(0f, -size.z * 0.4f, 0f);
+            LightProbesOff.Apply(instance);
         }
         else
         {

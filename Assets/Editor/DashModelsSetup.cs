@@ -43,6 +43,12 @@ internal static class DashModelsSetup
         changed |= Assign(ref models.leftPanel, "DashPanel_Left.glb");
         changed |= Assign(ref models.centerPanel, "DashPanel_Center.glb");
         changed |= Assign(ref models.drivePanel, "DashPanel_Drive.glb");
+        changed |= Assign(ref models.drivePanelOld, "DashPanel_Drive_Old.glb");
+        changed |= Assign(ref models.extraPanel, "DashPanel_Extra.glb");
+        changed |= Assign(ref models.cruiseStalk, "CruiseStalk.glb");
+        changed |= Assign(ref models.indicatorStalk, "IndicatorStalk.glb");
+        changed |= Assign(ref models.paHandset, "PaHandset.glb");
+        changed |= Assign(ref models.sunVisor, "SunVisor.glb");
         if (!changed)
             return;
         EditorUtility.SetDirty(models);

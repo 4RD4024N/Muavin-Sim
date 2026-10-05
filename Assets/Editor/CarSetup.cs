@@ -64,6 +64,16 @@ internal static class CarSetup
             model.transform.SetPositionAndRotation(Vector3.zero, ModelToCar);
             // The model's parts straight under the car.
             Transform body = PlayerSceneSetup.FindDeep(model.transform, "Car_Body");
+            if (body == null && model.TryGetComponent(out MeshFilter rootMesh))
+            {
+                // glTFast folds the single root node (Car_Body) into the asset's root, renamed
+                // after the file: the body's mesh is on it - onto a part of its own.
+                GameObject bodyShell = new GameObject("Car_Body");
+                bodyShell.transform.SetParent(model.transform, false);
+                bodyShell.AddComponent<MeshFilter>().sharedMesh = rootMesh.sharedMesh;
+                bodyShell.AddComponent<MeshRenderer>().sharedMaterials = model.GetComponent<MeshRenderer>().sharedMaterials;
+                body = bodyShell.transform;
+            }
             Transform partsRoot = body != null ? body.parent : model.transform;
             while (partsRoot.childCount > 0)
                 partsRoot.GetChild(0).SetParent(root.transform, true);

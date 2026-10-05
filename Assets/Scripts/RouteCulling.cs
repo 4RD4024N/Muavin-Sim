@@ -6,14 +6,18 @@ using UnityEngine;
 // the route's renderers are sorted into cells of the map once, and only the cells within sight
 // of the camera are drawn - what lies ahead of and behind the bus along the road, out to where
 // the fog swallows it anyway (WorldEnvironment's fog distance); the camera's far plane follows.
-// Uses Renderer.forceRenderingOff, which nothing else touches, so it never fights the scripts
+// Within that, a thing is drawn only out to GraphicsQuality.KeepPerMeter times its own size (at
+// the highest quality 100: a 2 m sign to 200 m, a 5 m house to 500 m): further off it's under ~1% of the screen's height and would only cost
+// a draw, a shadow and the mirrors' time. Each cell's renderers are sorted by size, so a cell
+// just moves the line between shown and not. Uses Renderer.forceRenderingOff, which nothing
+// else touches, so it never fights the scripts
 // that show and hide things (RouteBuildings.ClearArea, the hidden box buildings, ...).
 public class RouteCulling : MonoBehaviour
 {
     private const float CellSize = 160f;
     private const float Interval = 0.2f;
     private const float MinRange = 260f;
-    private const float MaxRange = 1600f;
+    private static float MaxRange => GraphicsQuality.MaxViewRange; // 1600 m at the highest quality
 
     // The active route's model (RouteSet; by name in an older scene) and the signs along it.
     private static readonly string[] Roots = { "Route_AnkaraKirikkale", "RouteSigns" };
@@ -21,8 +25,9 @@ public class RouteCulling : MonoBehaviour
     private class Cell
     {
         public Bounds bounds;
-        public readonly List<Renderer> renderers = new List<Renderer>();
-        public bool shown = true;
+        public readonly List<Renderer> renderers = new List<Renderer>(); // biggest first
+        public readonly List<float> sizes = new List<float>();           // each one's bounds' diagonal
+        public int shown;                                                 // the first 'shown' are drawn
     }
 
     private readonly List<Cell> cells = new List<Cell>();
@@ -30,7 +35,7 @@ public class RouteCulling : MonoBehaviour
     private float scanAt;
     private int scans;
 
-    public static float Range { get; private set; } = MaxRange;
+    public static float Range { get; private set; } = 1600f;
 
     [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
     private static void Create()
@@ -77,9 +82,10 @@ public class RouteCulling : MonoBehaviour
     private void Scan()
     {
         foreach (Cell cell in cells)
-            Show(cell, true);
+            Show(cell, cell.renderers.Count);
         cells.Clear();
         var byKey = new Dictionary<Vector2Int, Cell>();
+        var sizes = new Dictionary<Cell, List<(Renderer renderer, float size)>>();
         int count = 0;
         var roots = new List<GameObject>();
         if (RouteSet.ActiveRoot != null)
@@ -101,24 +107,39 @@ public class RouteCulling : MonoBehaviour
                     cell = new Cell { bounds = b };
                     byKey.Add(key, cell);
                     cells.Add(cell);
+                    sizes.Add(cell, new List<(Renderer, float)>());
                 }
                 cell.bounds.Encapsulate(b);
-                cell.renderers.Add(renderer);
+                sizes[cell].Add((renderer, b.size.magnitude));
                 count++;
             }
+        }
+        foreach (Cell cell in cells)
+        {
+            List<(Renderer renderer, float size)> list = sizes[cell];
+            list.Sort((a, b) => b.size.CompareTo(a.size));
+            foreach ((Renderer renderer, float size) in list)
+            {
+                cell.renderers.Add(renderer);
+                cell.sizes.Add(size);
+            }
+            cell.shown = cell.renderers.Count; // all drawn until the first update
         }
         timer = 0f;
         Debug.Log($"[Culling] {count} route renderers in {cells.Count} cells of {CellSize:0} m.");
     }
 
-    private static void Show(Cell cell, bool show)
+    // The cell's first 'count' renderers (its biggest) drawn, the rest not: only those whose
+    // side of the line moved are touched.
+    private static void Show(Cell cell, int count)
     {
-        cell.shown = show;
-        foreach (Renderer renderer in cell.renderers)
+        for (int i = Mathf.Min(count, cell.shown); i < Mathf.Max(count, cell.shown); i++)
         {
+            Renderer renderer = cell.renderers[i];
             if (renderer != null)
-                renderer.forceRenderingOff = !show;
+                renderer.forceRenderingOff = i >= count;
         }
+        cell.shown = count;
     }
 
     private static Camera ViewCamera()
@@ -158,11 +179,24 @@ public class RouteCulling : MonoBehaviour
 
         Vector3 eye = cam.transform.position;
         float range2 = Range * Range;
+        float keepPerMeter = GraphicsQuality.KeepPerMeter;
         foreach (Cell cell in cells)
         {
-            bool show = cell.bounds.SqrDistance(eye) <= range2;
-            if (show != cell.shown)
-                Show(cell, show);
+            float distance2 = cell.bounds.SqrDistance(eye);
+            int count = 0;
+            if (distance2 <= range2)
+            {
+                // The cell's nearest point: what's in it is at least this far. Drawn: what's at
+                // least this big.
+                float smallest = Mathf.Sqrt(distance2) / keepPerMeter;
+                count = cell.shown;
+                while (count < cell.sizes.Count && cell.sizes[count] >= smallest)
+                    count++;
+                while (count > 0 && cell.sizes[count - 1] < smallest)
+                    count--;
+            }
+            if (count != cell.shown)
+                Show(cell, count);
         }
     }
 }

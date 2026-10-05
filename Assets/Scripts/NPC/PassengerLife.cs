@@ -17,6 +17,8 @@ public class PassengerLife : MonoBehaviour
     // Someone seated who isn't a passenger (RestStopCrowd): seated life, no bus to lean with.
     public bool ForceSeated { get; set; }
     private Transform figure;
+    private HumanAnimator clips; // only on the frames it posed the figure (far ones skip some)
+    private float gathered;
     private Transform hips, spine, chest, neck, head, handL, handR;
     private BusInterior bus;
     // What's in their hands (PropKit): the phone or the reading, and maybe a shopping bag
@@ -57,6 +59,7 @@ public class PassengerLife : MonoBehaviour
             return;
         }
         figure = animator.transform;
+        clips = GetComponentInChildren<HumanAnimator>(true);
         foreach (Transform t in figure.GetComponentsInChildren<Transform>(true))
         {
             switch (t.name)
@@ -118,7 +121,11 @@ public class PassengerLife : MonoBehaviour
     {
         if (figure == null)
             return;
-        float dt = Time.deltaTime;
+        gathered += Time.deltaTime;
+        if (clips != null && !clips.PosedThisFrame)
+            return; // turned on top of last frame's pose they'd add up
+        float dt = gathered;
+        gathered = 0f;
         if (dt <= 0f)
             return;
         // Out of the trip (parked in the pool, hidden): nothing in their hands either.

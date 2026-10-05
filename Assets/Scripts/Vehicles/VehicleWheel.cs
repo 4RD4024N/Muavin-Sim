@@ -27,6 +27,9 @@ public class VehicleWheel : MonoBehaviour
 
     private float springLength = -1f;
     private float currentSteer;
+    // Kneeling (the dash's rocker, Vehicle): the spring shortened by this much, so the hull sits
+    // that much lower at rest.
+    public float Kneel { get; set; }
     private float rollingSpeed;
     // The visual spin: an angle, applied to the mesh's rest pose under the steer pivot.
     private float spinAngle;
@@ -138,6 +141,10 @@ public class VehicleWheel : MonoBehaviour
     // every step.
     public float TractionScale { get; set; } = 1f;
     public float LateralScale { get; set; } = 1f;
+    // Of its sideways grip, what a tire keeps once it slides (slip angle past ~8°, all of it
+    // gone by 20°): 1 grips on as hard (a bus), less lets a slide carry on (a car's drift).
+    public float SlideGripShare { get; set; } = 1f;
+    private const float PeakSlipAngle = 8f, SlidSlipAngle = 20f;
 
     // Step 1 of 2: find the ground, apply the suspension, and work out sideways grip and the
     // traction left for driving. Vehicle then splits engine force across each axle's
@@ -171,7 +178,7 @@ public class VehicleWheel : MonoBehaviour
         // Compression rate straight from the hull's velocity at the anchor - no spikes when a
         // wheel lands after being airborne, unlike differencing spring lengths frame to frame.
         float compressionSpeed = -Vector3.Dot(body.GetPointVelocity(anchor), hullUp);
-        float suspensionForce = springStrength * compression + damperStrength * compressionSpeed;
+        float suspensionForce = springStrength * Mathf.Max(0f, compression - Kneel) + damperStrength * compressionSpeed;
         suspensionForce = Mathf.Clamp(suspensionForce, 0f, massShare * Physics.gravity.magnitude * 6f);
         body.AddForceAtPosition(hullUp * suspensionForce, anchor, ForceMode.Force);
 
@@ -193,7 +200,9 @@ public class VehicleWheel : MonoBehaviour
         // down together let full throttle eat the rear wheels' cornering grip, so the bus
         // stopped turning under power.
         float maxTire = tireFriction * suspensionForce * (IsFlat ? FlatGrip : 1f);
-        pendingLateral = Mathf.Clamp(lateral, -maxTire, maxTire);
+        float slipAngle = Mathf.Atan2(Mathf.Abs(sideSpeed), Mathf.Max(Mathf.Abs(ForwardSpeed), 2f)) * Mathf.Rad2Deg;
+        float sideMost = maxTire * Mathf.Lerp(1f, SlideGripShare, Mathf.InverseLerp(PeakSlipAngle, SlidSlipAngle, slipAngle));
+        pendingLateral = Mathf.Clamp(lateral, -sideMost, sideMost);
         LongitudinalLimit = Mathf.Sqrt(Mathf.Max(0f, maxTire * maxTire - pendingLateral * pendingLateral));
 
         contactPoint = hit.point;

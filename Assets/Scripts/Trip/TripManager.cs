@@ -81,11 +81,13 @@ public class TripManager : NetworkBehaviour
         new Line { destination = "Hasanoğlan", length = 30000f, restStopAt = 15500f, fare = 400, unlockLevel = 2, demandBase = 9f, demandPerLevel = 1.5f },
         new Line { destination = "Elmadağ", length = 38000f, restStopAt = 15500f, fare = 500, unlockLevel = 4, demandBase = 11f, demandPerLevel = 2f },
         new Line { destination = "Kırıkkale", length = 73500f, restStopAt = 40000f, fare = 800, unlockLevel = 6, demandBase = 14f, demandPerLevel = 2.5f },
-        // Ankara - Eskişehir (D200 / O-20 west): the towns where the route's sections meet.
-        new Line { destination = "Sincan", length = 13800f, restStopAt = 0f, fare = 300, unlockLevel = 1, demandBase = 7f, demandPerLevel = 1f, route = 1 },
-        new Line { destination = "Polatlı", length = 71900f, restStopAt = 38000f, fare = 800, unlockLevel = 5, demandBase = 13f, demandPerLevel = 2.5f, route = 1 },
-        new Line { destination = "Sivrihisar", length = 132400f, restStopAt = 72500f, fare = 1300, unlockLevel = 7, demandBase = 14f, demandPerLevel = 2.5f, route = 1 },
-        new Line { destination = "Eskişehir", length = 225000f, restStopAt = 112000f, fare = 2000, unlockLevel = 8, demandBase = 16f, demandPerLevel = 3f, route = 1 },
+        // Ankara - Eskişehir (D200 / O-20 west): the towns where the route's sections meet. The
+        // route models of 2026-10-06 lost the 299 m interchange loop at km 7: every place past
+        // it is 300 m nearer than in the first models (P1 13.64 km; joints 71.85 / 132.36 / 178.87 km).
+        new Line { destination = "Sincan", length = 13500f, restStopAt = 0f, fare = 300, unlockLevel = 1, demandBase = 7f, demandPerLevel = 1f, route = 1 },
+        new Line { destination = "Polatlı", length = 71600f, restStopAt = 37700f, fare = 800, unlockLevel = 5, demandBase = 13f, demandPerLevel = 2.5f, route = 1 },
+        new Line { destination = "Sivrihisar", length = 132100f, restStopAt = 72200f, fare = 1300, unlockLevel = 7, demandBase = 14f, demandPerLevel = 2.5f, route = 1 },
+        new Line { destination = "Eskişehir", length = 224700f, restStopAt = 111700f, fare = 2000, unlockLevel = 8, demandBase = 16f, demandPerLevel = 3f, route = 1 },
     };
 
     [Header("Schedule")]
@@ -425,7 +427,14 @@ public class TripManager : NetworkBehaviour
     // until the camera is beyond the draw distance (RouteCulling.Range), then it goes - so it
     // never vanishes in sight (or from under anyone still standing there).
     private readonly List<(GameObject go, Bounds bounds)> retired = new List<(GameObject, Bounds)>();
+    // Out-of-sight stops being taken apart a slice a frame (Dismantle): the big terminal is
+    // thousands of objects and ~200 colliders - destroyed at once it held a frame up ~25 ms.
+    private readonly List<(Transform node, int next)> dismantling = new List<(Transform, int)>();
+    private const int DismantlePerFrame = 150;
     private float retireCheck;
+    // The route (RouteSet.Version) the stop standing now was built on: one built on a route
+    // that's gone since is taken down at once, not left standing (OnRouteChanged).
+    private int stopRouteVersion = int.MinValue;
     private GameObject policeVisual;
     // Flashing light materials: which color property lights them, and its "on" color.
     private readonly List<(Material material, int property, Color on)> policeLights = new List<(Material, int, Color)>();
@@ -881,8 +890,10 @@ public class TripManager : NetworkBehaviour
     public override void OnNetworkSpawn()
     {
         // The line's route is the road here too (before the stops are built on it).
-        routeIndex.OnValueChanged += (_, route) => RouteSet.Instance?.Activate(route);
+        // Behind the loading screen when it has to be loaded (each peer).
+        routeIndex.OnValueChanged += (_, route) => RouteSet.Instance?.ActivateWithScreen(route);
         RouteSet.Instance?.Activate(routeIndex.Value);
+        RouteSet.Changed += OnRouteChanged;
         WorldOrigin.Shifted += OnWorldShifted;
         stopKind.OnValueChanged += (_, _) => RebuildStopVisual();
         stopPosition.OnValueChanged += (_, _) => RebuildStopVisual();
@@ -912,6 +923,7 @@ public class TripManager : NetworkBehaviour
     {
         if (Instance == this)
             Instance = null;
+        RouteSet.Changed -= OnRouteChanged;
         WorldOrigin.Shifted -= OnWorldShifted;
         if (stopVisual != null)
             Destroy(stopVisual);
@@ -968,6 +980,72 @@ public class TripManager : NetworkBehaviour
         retired.Add((go, bounds));
     }
 
+    // Gone now: switched off this frame (its colliders with it - nothing stands on it or hits
+    // it any more), then taken apart a slice a frame.
+    private void Dismantle(GameObject go)
+    {
+        if (go == null)
+            return;
+        go.SetActive(false);
+        dismantling.Add((go.transform, 0));
+    }
+
+    // Another route is the road now (RouteSet). The stops left behind stood on the one that's
+    // gone: they go at once, not when out of sight - both routes leave Ankara from the same
+    // spot, so the old terminal would stand right across the new one (and its road), 86 m
+    // from it and turned the other way, for as long as anyone was there to see it. The stop
+    // standing now: on the server StartTrip takes it down itself a moment later (the trip's
+    // route changes there, before the terminal is set up again); on a client it may have
+    // arrived ahead of the route's load and been built on the old ground - built again.
+    private void OnRouteChanged()
+    {
+        foreach ((GameObject go, Bounds _) in retired)
+            Dismantle(go);
+        retired.Clear();
+        if (CurrentStop == StopKind.None || stopVisual == null)
+        {
+            RouteBuildings.ClearAreas(null);
+            RoadsideGrass.Instance?.ClearArea(null);
+            RouteSigns.Instance?.ClearArea(null);
+            return;
+        }
+        if (!IsServer && stopRouteVersion != RouteSet.Version)
+            RebuildStopVisual();
+    }
+
+    // A slice of what's being taken apart: big branches opened up, small ones destroyed whole,
+    // DismantlePerFrame objects a frame; a node goes once its children are gone.
+    private void TickDismantle()
+    {
+        int budget = DismantlePerFrame;
+        while (budget > 0 && dismantling.Count > 0)
+        {
+            int top = dismantling.Count - 1;
+            (Transform node, int next) = dismantling[top];
+            if (node == null)
+            {
+                dismantling.RemoveAt(top);
+                continue;
+            }
+            if (next >= node.childCount)
+            {
+                Destroy(node.gameObject);
+                dismantling.RemoveAt(top);
+                budget--;
+                continue;
+            }
+            dismantling[top] = (node, next + 1);
+            Transform child = node.GetChild(next);
+            if (child.childCount > 32)
+            {
+                dismantling.Add((child, 0));
+                continue;
+            }
+            Destroy(child.gameObject);
+            budget -= 1 + child.childCount;
+        }
+    }
+
     // Every peer, a few times a second: what was left behind and is now beyond the draw
     // distance of this machine's camera goes.
     private void TickRetired()
@@ -987,7 +1065,7 @@ public class TripManager : NetworkBehaviour
             if (go != null && bounds.SqrDistance(eye) < range * range)
                 continue;
             if (go != null)
-                Destroy(go);
+                dismantling.Add((go.transform, 0));
             retired.RemoveAt(i);
         }
         if (retired.Count == 0 && CurrentStop == StopKind.None)
@@ -1119,6 +1197,14 @@ public class TripManager : NetworkBehaviour
         StartTrip(first: false);
     }
 
+    private bool routeLoadHeld;
+
+    private System.Collections.IEnumerator StartTripNextFrame(bool first)
+    {
+        yield return null;
+        StartTrip(first);
+    }
+
     private void StartTrip(bool first)
     {
         if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
@@ -1129,15 +1215,28 @@ public class TripManager : NetworkBehaviour
             return;
         if (NeedsSwap(wanted))
         {
+            LoadingScreen.Show("Otobüs hazırlanıyor...");
             StartCoroutine(SwapBus(wanted, () => StartTrip(first)));
             return;
         }
+        // A line on a route that has to be loaded first: the loading screen up, and the trip
+        // started a frame later behind it (the load holds the game up a moment).
+        int wantedRoute = Mathf.Max(0, lines[Mathf.Clamp(nextLine, 0, lines.Length - 1)].route);
+        if (!routeLoadHeld && RouteSet.Instance != null && RouteSet.Instance.NeedsLoad(wantedRoute))
+        {
+            routeLoadHeld = true;
+            LoadingScreen.Show(RouteSet.Instance.LoadingText(wantedRoute));
+            StartCoroutine(StartTripNextFrame(first));
+            return;
+        }
+        routeLoadHeld = false;
         vehicle?.ServerSetBusModel(wanted);
         lineIndex.Value = (byte)Mathf.Clamp(nextLine, 0, lines.Length - 1);
         Line line = CurrentLine;
         // The line's route becomes the road (here at once; the others from routeIndex).
         routeIndex.Value = (byte)Mathf.Max(0, line.route);
         RouteSet.Instance?.Activate(routeIndex.Value);
+        LoadingScreen.HideAfter(0.6f); // up for a route load or a bus swap: down after the first frames
         restStopDistance = line.restStopAt;
         destinationDistance = line.length - line.restStopAt;
         // The bus sets the price too: a luxury coach's tickets cost more (BusCatalog.fareFactor).
@@ -3188,15 +3287,19 @@ public class TripManager : NetworkBehaviour
     private void RebuildStopVisual()
     {
         // Rebuilt where it stands (the same stop again): straight away; somewhere else (or no
-        // stop now): left standing until it's out of sight.
+        // stop now): left standing until it's out of sight - unless it stood on a route that's
+        // been swapped out since (the trip moved to the other one): then it goes now.
         bool inPlace = CurrentStop != StopKind.None && stopVisual != null
                        && Vector3.Distance(stopVisual.transform.position, StopAt) < 40f;
+        bool stale = stopRouteVersion != RouteSet.Version;
         foreach (GameObject old in new[] { stopVisual, marketStand, tireShop, fuelStation, garageDesk, stopExtras })
         {
             if (old == null)
                 continue;
             if (inPlace)
                 Destroy(old);
+            else if (stale)
+                Dismantle(old);
             else
                 Retire(old);
         }
@@ -3206,6 +3309,7 @@ public class TripManager : NetworkBehaviour
         fuelStation = null;
         garageDesk = null;
         stopExtras = null;
+        stopRouteVersion = RouteSet.Version;
         if (CurrentStop == StopKind.None)
         {
             // The buildings come back under it once the last one left behind is gone.
@@ -3578,7 +3682,7 @@ public class TripManager : NetworkBehaviour
         }
         // Now and then a customer at the cart or the stall.
         Transform customer = FindChild(piece.transform, "Point_Customer");
-        if (customer != null && officerTemplate != null && name != "Vendor_Kiosk" && random.NextDouble() < 0.5)
+        if (customer != null && officerTemplate != null && name != "Vendor_Kiosk" && random.NextDouble() < 0.5 * GraphicsQuality.CrowdShare)
         {
             GameObject person = RestStopCrowd.SpawnPerson(officerTemplate, stopExtras.transform, customer.position, customer.rotation, random.Next());
             if (person != null)
@@ -4288,6 +4392,7 @@ public class TripManager : NetworkBehaviour
             vehicle = Vehicle.ServiceBus;
         UpdateRadarFlash();
         TickRetired();
+        TickDismantle();
         BlinkHazards();
         ReflectHeadlights();
         AnimateToll();

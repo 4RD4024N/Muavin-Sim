@@ -27,9 +27,9 @@
   "z": 0.0
  },
  "origin_in_prev_local_m": null,
- "length_m": 13942.32963725329,
+ "length_m": 13643.250174664567,
  "section_spacing_m": 8.0,
- "node_count": 1744,
+ "node_count": 1707,
  "global_km_start": 0.0,
  "cross_section_m": {
   "asphalt": [
@@ -72,7 +72,7 @@
   },
   {
    "name": "Sincan (D200 en yakın nokta)",
-   "km": 13.94,
+   "km": 13.64,
    "type": "anchor"
   }
  ],
@@ -119,12 +119,12 @@
   },
   {
    "name": "Ümit",
-   "km": 11.54,
+   "km": 11.24,
    "dist_to_road_m": 1081
   },
   {
    "name": "Koru",
-   "km": 13.01,
+   "km": 12.72,
    "dist_to_road_m": 583
   }
  ],
@@ -141,23 +141,27 @@
    ],
    [
     3.103,
-    7.071
+    7.006
    ],
    [
-    8.318,
-    9.31
+    8.027,
+    8.987
    ],
    [
-    9.758,
-    10.814
+    9.115,
+    9.339
    ],
    [
-    11.806,
-    12.286
+    9.467,
+    10.523
    ],
    [
-    12.318,
-    13.79
+    11.515,
+    11.995
+   ],
+   [
+    12.027,
+    13.499
    ]
   ],
   "lane_add_L_km": [
@@ -178,28 +182,24 @@
     6.847
    ],
    [
-    6.879,
-    7.199
+    7.899,
+    9.307
    ],
    [
-    8.19,
-    9.598
+    9.499,
+    10.587
    ],
    [
-    9.79,
-    10.91
+    10.811,
+    11.419
    ],
    [
-    11.102,
-    11.71
+    11.643,
+    12.987
    ],
    [
-    11.934,
-    13.278
-   ],
-   [
-    13.502,
-    13.854
+    13.211,
+    13.531
    ]
   ],
   "extra_lane_width_m": 3.0,
@@ -225,14 +225,14 @@
    },
    {
     "type": "bridge",
-    "km_start": 7.007,
-    "km_end": 7.007,
+    "km_start": 7.038,
+    "km_end": 7.038,
     "name": "Sakıp Sabancı Bulvarı"
    },
    {
     "type": "viaduct",
-    "km_start": 12.414,
-    "km_end": 13.182,
+    "km_start": 12.123,
+    "km_end": 12.891,
     "name": "Dumlupınar Bulvarı"
    }
   ],
@@ -241,25 +241,25 @@
     "id": 8740675,
     "hw": "footway",
     "name": "",
-    "km": 9.326
+    "km": 9.027
    },
    {
     "id": 1016279401,
     "hw": "footway",
     "name": "",
-    "km": 10.494
+    "km": 10.195
    },
    {
     "id": 1222762899,
     "hw": "footway",
     "name": "",
-    "km": 10.494
+    "km": 10.195
    },
    {
     "id": 225379814,
     "hw": "footway",
     "name": "",
-    "km": 11.958
+    "km": 11.659
    }
   ],
   "ramps": [
@@ -279,7 +279,7 @@
     "side": "R",
     "len": 390,
     "loop": false,
-    "km": 9.974
+    "km": 9.675
    },
    {
     "id": 4636835,
@@ -304,9 +304,9 @@
     "type": "trunk_link",
     "name": "Çayyolu;Alacaatlı;Bağlıca;Etimesgut",
     "side": "L",
-    "len": 230,
+    "len": 231,
     "loop": false,
-    "km": 13.23
+    "km": 12.931
    },
    {
     "id": 28264294,
@@ -315,7 +315,7 @@
     "side": "L",
     "len": 215,
     "loop": true,
-    "km": 9.79
+    "km": 9.491
    },
    {
     "id": 28264295,
@@ -324,7 +324,7 @@
     "side": "R",
     "len": 331,
     "loop": true,
-    "km": 9.774
+    "km": 9.475
    },
    {
     "id": 28264296,
@@ -333,7 +333,7 @@
     "side": "R",
     "len": 333,
     "loop": true,
-    "km": 9.622
+    "km": 9.323
    },
    {
     "id": 28264297,
@@ -342,7 +342,7 @@
     "side": "L",
     "len": 344,
     "loop": true,
-    "km": 9.606
+    "km": 9.307
    },
    {
     "id": 28264298,
@@ -351,7 +351,7 @@
     "side": "L",
     "len": 367,
     "loop": false,
-    "km": 9.454
+    "km": 9.155
    },
    {
     "id": 28285147,
@@ -396,16 +396,16 @@
     "side": "L",
     "len": 70,
     "loop": false,
-    "km": 12.766
+    "km": 12.459
    },
    {
     "id": 51885587,
     "type": "trunk_link",
     "name": "Otogar;Sincan;Etimesgut",
     "side": "R",
-    "len": 371,
+    "len": 370,
     "loop": false,
-    "km": 9.438
+    "km": 9.139
    },
    {
     "id": 67605346,
@@ -448,27 +448,27 @@
     "type": "trunk_link",
     "name": "1596. Cadde",
     "side": "L",
-    "len": 339,
+    "len": 337,
     "loop": false,
-    "km": 8.15
+    "km": 7.851
    },
    {
     "id": 227093902,
     "type": "secondary_link",
     "name": "Ankaralılar Caddesi",
     "side": "L",
-    "len": 31,
+    "len": 32,
     "loop": false,
-    "km": 11.494
+    "km": 11.195
    },
    {
     "id": 227093913,
     "type": "trunk_link",
     "name": "",
     "side": "R",
-    "len": 26,
+    "len": 27,
     "loop": false,
-    "km": 11.414
+    "km": 11.115
    },
    {
     "id": 240916495,
@@ -477,7 +477,7 @@
     "side": "R",
     "len": 417,
     "loop": false,
-    "km": 13.246
+    "km": 12.947
    },
    {
     "id": 240916496,
@@ -486,7 +486,7 @@
     "side": "L",
     "len": 467,
     "loop": false,
-    "km": 12.334
+    "km": 12.035
    },
    {
     "id": 240916500,
@@ -495,7 +495,7 @@
     "side": "R",
     "len": 471,
     "loop": false,
-    "km": 12.326
+    "km": 12.027
    },
    {
     "id": 240916501,
@@ -504,7 +504,7 @@
     "side": "R",
     "len": 81,
     "loop": false,
-    "km": 12.862
+    "km": 12.563
    },
    {
     "id": 454545723,
@@ -513,52 +513,61 @@
     "side": "L",
     "len": 72,
     "loop": false,
-    "km": 12.854
+    "km": 12.555
    },
    {
     "id": 749262026,
     "type": "trunk_link",
     "name": "Söğütözü;Otogar",
     "side": "L",
-    "len": 343,
+    "len": 259,
     "loop": false,
-    "km": 7.742
+    "km": 7.531
    },
    {
     "id": 824996402,
     "type": "trunk_link",
     "name": "Ümitköy;Çevreyolu",
     "side": "L",
-    "len": 179,
+    "len": 178,
     "loop": true,
-    "km": 7.918
+    "km": 7.619
    },
    {
     "id": 911000552,
     "type": "trunk_link",
     "name": "Ümitköy;Çevreyolu;Eskişehir",
     "side": "R",
-    "len": 414,
+    "len": 419,
     "loop": false,
-    "km": 8.102
+    "km": 7.811
    },
    {
     "id": 911000553,
     "type": "primary_link",
     "name": "",
     "side": "R",
-    "len": 173,
+    "len": 183,
     "loop": false,
-    "km": 7.63
+    "km": 7.339
    },
    {
     "id": 911000556,
     "type": "primary_link",
     "name": "",
     "side": "R",
-    "len": 129,
+    "len": 170,
+    "loop": true,
+    "km": 7.062
+   },
+   {
+    "id": 911000557,
+    "type": "primary_link",
+    "name": "Çukurambar;Söğütözü;Otogar",
+    "side": "L",
+    "len": 255,
     "loop": false,
-    "km": 7.43
+    "km": 6.887
    },
    {
     "id": 1147386384,
@@ -574,9 +583,9 @@
     "type": "secondary_link",
     "name": "Ankaralılar Caddesi",
     "side": "L",
-    "len": 86,
+    "len": 85,
     "loop": false,
-    "km": 11.406
+    "km": 11.107
    },
    {
     "id": 1420065644,
@@ -585,7 +594,7 @@
     "side": "L",
     "len": 20,
     "loop": false,
-    "km": 12.798
+    "km": 12.499
    },
    {
     "id": 1420065645,
@@ -594,7 +603,7 @@
     "side": "R",
     "len": 41,
     "loop": false,
-    "km": 12.854
+    "km": 12.555
    },
    {
     "id": 1420065646,
@@ -603,42 +612,42 @@
     "side": "R",
     "len": 43,
     "loop": false,
-    "km": 12.726
+    "km": 12.427
    },
    {
     "id": 1450930899,
     "type": "primary_link",
     "name": "",
     "side": "R",
-    "len": 193,
+    "len": 254,
     "loop": true,
-    "km": 7.223
+    "km": 7.046
    },
    {
     "id": 1450930900,
     "type": "primary_link",
     "name": "",
     "side": "R",
-    "len": 201,
+    "len": 213,
     "loop": true,
-    "km": 6.999
+    "km": 7.006
    },
    {
     "id": 1450930901,
     "type": "primary_link",
     "name": "",
     "side": "R",
-    "len": 248,
+    "len": 244,
     "loop": false,
     "km": 6.863
    }
   ],
   "registration": {
    "shift_median_m": 0.3,
-   "shift_p90_m": 3.2,
+   "shift_p90_m": 3.4,
    "ramp_skips": {
     "far": 33,
-    "median": 2,
+    "median": 1,
     "short": 3,
     "end": 2
    },

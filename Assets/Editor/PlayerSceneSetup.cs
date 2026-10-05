@@ -148,6 +148,9 @@ public static class PlayerSceneSetup
         typeof(TrafficManager).GetField("models", PrivateInstance)?.SetValue(trafficManager, trafficModels);
 
         GameObject[] busPrefabs = BuildBusPrefabs();
+        GameObject builtBus = GameObject.Find("Bus");
+        if (builtBus != null)
+            BusSeatMerge.Merge(builtBus, "Bus_Big"); // the scene's own bus too
         typeof(TripManager).GetField("busPrefabs", PrivateInstance)?.SetValue(tripManager, busPrefabs);
 
         GameObject playerPrefab = BuildPlayerPrefab();
@@ -841,7 +844,7 @@ public static class PlayerSceneSetup
         return SetupBusInterior(bus, hullBounds, wheelCenterHeight);
     }
 
-    // The Ankara - Kırıkkale route (Assets/Models/environment/AnkaraKirikkale_Road.glb): the
+    // The Ankara - Kırıkkale route (Assets/Models/environment/AnkaraKirikkale_Road_v2.glb): the
     // road the bus drives instead of the generated one. Both carriageways, shoulders, median
     // and the ground either side get colliders; the guardrails stay visual, since stops stand
     // on the right shoulder where the rail runs. The bus's carriageway center line is read
@@ -907,7 +910,7 @@ public static class PlayerSceneSetup
                 "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P4A_Road.glb",
                 "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P4B_Road.glb",
             },
-            townUntil = 13800f,
+            townUntil = 13500f, // Sincan: P1 ends at 13.64 km since the km 7 loop went (2026-10-06 models)
             frameLength = 30000f,
         },
     };
@@ -973,6 +976,8 @@ public static class PlayerSceneSetup
             bus.transform.SetPositionAndRotation(point - hullOffset + Vector3.up * 0.05f, rotation);
         }
         Debug.Log($"[Route] {entries.Count} routes; bus at {bus.transform.position}.");
+        // Each route a prefab loaded only while it's the road (RouteSet.Load): not all of them in memory.
+        RouteResources.Convert(set);
     }
 
     // One route: its section models laid end to end under 'root', colliders, buildings, and its
@@ -1947,10 +1952,18 @@ public static class PlayerSceneSetup
         return center;
     }
 
-    // The tachograph: the driving-time recorder on the bus, and its unit on the dashboard just
-    // right of the steering wheel, screen turned to the driver (the Tachograph.glb model, or a
-    // small black box). The bus is unrotated here: front -X, right (door side) +Z.
+    // The tachograph: the driving-time recorder on the bus, and its unit in the overhead console
+    // over the driver - at the front of the ceiling just behind the windscreen's top, set into
+    // the console's underside with its screen turned down to the driver's eye (the Tachograph.glb
+    // model in OverheadConsole.glb, or a small black box under a dark housing). The bus is
+    // unrotated here: front -X, right (door side) +Z. The dashboard's center console beside the
+    // wheel (DashConsole, where the unit used to sit) is the radio's.
     public const string TachographModelPath = "Assets/Models/equipments/Tachograph.glb";
+    public const string OverheadConsoleModelPath = "Assets/Models/equipments/OverheadConsole.glb";
+    // The conductor's call board (ServiceCallDisplay): under the ceiling just right of the
+    // overhead console, facing the seats - the ServiceDisplay.glb model (its 0.56 x 0.22 m screen
+    // at Point_Display), or a flat dark panel with a black glass.
+    public const string ServiceDisplayModelPath = "Assets/Models/equipments/ServiceDisplay.glb";
 
     // The bus's outside hatches (BusHatches): every luggage bay door, paired with the bay
     // behind it (by where they overlap along the bus), and the engine cover at the back - the
@@ -2310,10 +2323,334 @@ public static class PlayerSceneSetup
         typeof(TireSystem).GetField("mechanicModel", PrivateInstance)?.SetValue(tires, AssetDatabase.LoadAssetAtPath<GameObject>(TireMechanicModelPath));
         if (steeringWheel == null)
             return;
-
-        // On top of the dashboard piece nearest a spot 0.7 m right of the wheel (the center
-        // console, clear of the wheel's rim), worked out from the dashboard's collider boxes.
         Transform busTransform = bus.transform;
+        Vector3 lossy = busTransform.lossyScale;
+        Vector3 unscale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+
+        // The dashboard's center console, 0.7 m right of the wheel (clear of its rim): an anchor
+        // there for the radio (SetupBusRadioAndLivery), turned to the driver.
+        Vector3 consoleSpot = DashboardConsoleSpot(busTransform, steeringWheel, out Vector3 toDriverFlat);
+        Transform dashConsole = CreateBusPoint(busTransform, "DashConsole", consoleSpot);
+        dashConsole.rotation = Quaternion.LookRotation(toDriverFlat, Vector3.up);
+
+        // The overhead console: at the front of the ceiling over the driver, hanging just behind
+        // the windscreen's top - the model, or a dark housing. The unit is set into its underside
+        // at the back, turned down at the driver's eye.
+        Vector3 eyeLocal = DriverEyeLocal(busTransform, steeringWheel);
+        Vector3 eye = busTransform.TransformPoint(eyeLocal);
+        FrontCeilingLocal(busTransform, eyeLocal, eyeLocal.z, out float frontX, out float ceilingY);
+        GameObject console = new GameObject("OverheadConsole");
+        console.transform.SetParent(busTransform, false);
+        console.transform.SetPositionAndRotation(busTransform.TransformPoint(new Vector3(frontX + 0.28f, ceilingY, eyeLocal.z)),
+            Quaternion.LookRotation(busTransform.right, Vector3.up)); // +Z to the rear: at the driver
+        console.transform.localScale = unscale;
+        Transform mount = null;
+        GameObject consoleModel = AssetDatabase.LoadAssetAtPath<GameObject>(OverheadConsoleModelPath);
+        if (consoleModel != null)
+        {
+            // Its origin is the middle of its top (on the ceiling); Point_Tachograph is where the
+            // unit's middle goes, posed as the unit is to sit (its +Z the screen's way).
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(consoleModel, console.transform);
+            instance.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
+            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(collider);
+            mount = FindDeep(instance.transform, "Point_Tachograph");
+        }
+        else
+        {
+            GameObject housing = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(housing.GetComponent<Collider>());
+            housing.name = "Housing";
+            housing.transform.SetParent(console.transform, false);
+            housing.transform.localPosition = new Vector3(0f, -0.07f, 0f); // its top a hair into the ceiling
+            housing.transform.localScale = new Vector3(0.46f, 0.16f, 0.34f);
+            housing.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Tachograph_Body", new Color(0.05f, 0.05f, 0.06f));
+        }
+        Vector3 unitCenter;
+        Quaternion unitRotation;
+        if (mount != null)
+        {
+            unitCenter = mount.position;
+            unitRotation = mount.rotation;
+        }
+        else
+        {
+            // Half set into the housing's rear bottom edge, its screen out below it, turned down
+            // at the eye (25-45 degrees).
+            unitCenter = console.transform.TransformPoint(new Vector3(0f, -0.15f, 0.17f));
+            unitRotation = TurnedDownAt(unitCenter, eye, 25f, 45f);
+        }
+
+        GameObject unit = new GameObject("Tachograph");
+        unit.transform.SetParent(busTransform, false);
+        unit.transform.SetPositionAndRotation(unitCenter, unitRotation); // the unit's middle, +Z at the driver
+        unit.transform.localScale = unscale;
+
+        // The screen text: at the model's Point_Display, or on the box's face. A TextMesh reads
+        // from its -Z side, so it's turned round to face the driver.
+        Vector3 screen = new Vector3(0f, 0f, 0.0745f);
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(TachographModelPath);
+        if (model != null)
+        {
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, unit.transform);
+            instance.transform.SetLocalPositionAndRotation(new Vector3(0f, -0.0375f, 0f), Quaternion.identity); // its origin is its bottom
+            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(collider);
+            Transform point = FindDeep(instance.transform, "Point_Display");
+            if (point != null)
+                screen = unit.transform.InverseTransformPoint(point.position);
+        }
+        else
+        {
+            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(box.GetComponent<Collider>());
+            box.name = "Unit";
+            box.transform.SetParent(unit.transform, false);
+            box.transform.localScale = new Vector3(0.21f, 0.075f, 0.147f);
+            box.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Tachograph_Body", new Color(0.05f, 0.05f, 0.06f));
+        }
+
+        GameObject textObj = new GameObject("Display");
+        textObj.transform.SetParent(unit.transform, false);
+        textObj.transform.SetLocalPositionAndRotation(screen + new Vector3(0f, 0f, 0.002f), Quaternion.Euler(0f, 180f, 0f));
+        Font font = UiTheme.Font;
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.fontSize = 60;
+        text.characterSize = 0.0014f;
+        text.anchor = TextAnchor.MiddleCenter;
+        text.alignment = TextAlignment.Center;
+        text.color = new Color(0.55f, 1f, 0.55f);
+        text.text = "TAKOGRAF";
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        typeof(Tachograph).GetField("display", PrivateInstance)?.SetValue(tachograph, text);
+        Debug.Log($"[Tachograph] in the overhead console ({(consoleModel != null ? "model" : "housing")}), {(mount != null ? "at Point_Tachograph" : "turned down at the eye")}.");
+    }
+
+    // The conductor's call board over the front of the cabin: a screen under the ceiling just
+    // right of the driver's overhead console, facing the seats and tilted down a little - the
+    // model, or a flat dark panel with a black glass. Its rows (the seat's number, an arrow,
+    // what's wanted) and its scroll bar are laid out on the screen here; ServiceCallDisplay
+    // lights and scrolls them.
+    private static void SetupServiceCallDisplay(GameObject bus, Transform steeringWheel)
+    {
+        ServiceCallDisplay board = bus.GetComponent<ServiceCallDisplay>() ?? bus.AddComponent<ServiceCallDisplay>();
+        if (steeringWheel == null)
+            return;
+        Transform busTransform = bus.transform;
+        Vector3 lossy = busTransform.lossyScale;
+        Vector3 unscale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
+        Vector3 eye = DriverEyeLocal(busTransform, steeringWheel);
+        float z = eye.z + 0.57f; // past the overhead console's side: its half width, a gap, half its own
+        FrontCeilingLocal(busTransform, eye, z, out float frontX, out float ceilingY);
+        // The panel's middle, its top just under the ceiling. The seats are to the rear (+X) and
+        // below; the text reads from the pivot's -Z side, so +Z points the other way, 12 degrees
+        // up from level.
+        Vector3 center = busTransform.TransformPoint(new Vector3(frontX + 0.32f, ceilingY - 0.15f, z));
+        Vector3 toSeats = (busTransform.right * Mathf.Cos(12f * Mathf.Deg2Rad) - Vector3.up * Mathf.Sin(12f * Mathf.Deg2Rad)).normalized;
+        GameObject pivot = new GameObject("ServiceDisplay");
+        pivot.transform.SetParent(busTransform, false);
+        pivot.transform.SetPositionAndRotation(center, Quaternion.LookRotation(-toSeats, Vector3.up));
+        pivot.transform.localScale = unscale;
+
+        Vector3 screen = new Vector3(0f, 0f, -0.027f);
+        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(ServiceDisplayModelPath);
+        if (model != null)
+        {
+            // Its origin is the middle of its top (on the ceiling), its screen on its +Z side -
+            // turned round here, the seats being on the pivot's -Z side.
+            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, pivot.transform);
+            instance.transform.SetLocalPositionAndRotation(new Vector3(0f, 0.15f, 0f), Quaternion.Euler(0f, 180f, 0f));
+            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+                Object.DestroyImmediate(collider);
+            Transform point = FindDeep(instance.transform, "Point_Display");
+            if (point != null)
+                screen = pivot.transform.InverseTransformPoint(point.position);
+        }
+        else
+        {
+            GameObject panel = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(panel.GetComponent<Collider>());
+            panel.name = "Panel";
+            panel.transform.SetParent(pivot.transform, false);
+            panel.transform.localScale = new Vector3(0.62f, 0.28f, 0.05f);
+            panel.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("CallDisplay_Body", new Color(0.09f, 0.09f, 0.1f));
+            GameObject glass = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            Object.DestroyImmediate(glass.GetComponent<Collider>());
+            glass.name = "Glass";
+            glass.transform.SetParent(pivot.transform, false);
+            glass.transform.localPosition = new Vector3(0f, 0f, -0.025f);
+            glass.transform.localScale = new Vector3(0.56f, 0.22f, 0.004f);
+            glass.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("CallDisplay_Glass", new Color(0.02f, 0.02f, 0.025f));
+        }
+
+        // Six rows down the screen (ServiceCallDisplay.Rows), 3.4 cm apart, with a seventh under
+        // the bottom edge that scrolls in: the seat's number ending at one column, the arrow,
+        // what's wanted starting at the next - 3.2 cm letters. Down the right edge the scroll
+        // bar's track and thumb (unit squares, their meshes made at run time, sized by scale).
+        Font font = UiTheme.Font;
+        int rowCount = ServiceCallDisplay.Rows + 1;
+        var seats = new TextMesh[rowCount];
+        var arrows = new MeshRenderer[rowCount];
+        var wants = new TextMesh[rowCount];
+        float front = screen.z - 0.002f;
+        float topY = screen.y + (ServiceCallDisplay.Rows - 1) * 0.5f * ServiceCallDisplay.RowPitch;
+        for (int i = 0; i < rowCount; i++)
+        {
+            float y = topY - i * ServiceCallDisplay.RowPitch;
+            seats[i] = BoardText(pivot.transform, $"Seat_{i + 1}", new Vector3(screen.x - 0.175f, y, front), TextAnchor.MiddleRight, font);
+            arrows[i] = BoardLed(pivot.transform, $"Arrow_{i + 1}", new Vector3(screen.x - 0.145f, y, front), Vector3.one * 0.8f, "CallDisplay_Led", ServiceCallDisplay.Led);
+            wants[i] = BoardText(pivot.transform, $"Want_{i + 1}", new Vector3(screen.x - 0.115f, y, front), TextAnchor.MiddleLeft, font);
+        }
+        float barHeight = (ServiceCallDisplay.Rows - 1) * ServiceCallDisplay.RowPitch + ServiceCallDisplay.LetterSize;
+        Vector3 barAt = new Vector3(screen.x + 0.262f, screen.y, front);
+        Color trackColor = new Color(ServiceCallDisplay.Led.r * 0.28f, ServiceCallDisplay.Led.g * 0.28f, ServiceCallDisplay.Led.b * 0.28f);
+        MeshRenderer track = BoardLed(pivot.transform, "ScrollTrack", barAt, new Vector3(0.006f, barHeight, 1f), "CallDisplay_Track", trackColor);
+        MeshRenderer thumb = BoardLed(pivot.transform, "ScrollThumb", barAt, new Vector3(0.006f, barHeight * 0.5f, 1f), "CallDisplay_Led", ServiceCallDisplay.Led);
+        var type = typeof(ServiceCallDisplay);
+        type.GetField("seats", PrivateInstance)?.SetValue(board, seats);
+        type.GetField("arrows", PrivateInstance)?.SetValue(board, arrows);
+        type.GetField("wants", PrivateInstance)?.SetValue(board, wants);
+        type.GetField("scrollTrack", PrivateInstance)?.SetValue(board, track);
+        type.GetField("scrollThumb", PrivateInstance)?.SetValue(board, thumb);
+        Debug.Log($"[Call display] {(model != null ? "model" : "placeholder panel")} under the front of the ceiling, {ServiceCallDisplay.Rows} rows + 1 scrolling in, scroll bar.");
+    }
+
+    // A lit shape on the board (an arrow, the scroll bar's parts): an empty mesh filter -
+    // ServiceCallDisplay gives it its mesh and its blended LED material at run time - with a
+    // lit material of the colour so it reads in the editor too.
+    private static MeshRenderer BoardLed(Transform pivot, string name, Vector3 local, Vector3 scale, string materialName, Color color)
+    {
+        GameObject shape = new GameObject(name);
+        shape.transform.SetParent(pivot, false);
+        shape.transform.localPosition = local;
+        shape.transform.localScale = scale;
+        shape.AddComponent<MeshFilter>();
+        MeshRenderer renderer = shape.AddComponent<MeshRenderer>();
+        renderer.sharedMaterial = GetOrCreateLitMaterial(materialName, color);
+        renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        renderer.receiveShadows = false;
+        return renderer;
+    }
+
+    private static TextMesh BoardText(Transform pivot, string name, Vector3 local, TextAnchor anchor, Font font)
+    {
+        GameObject textObj = new GameObject(name);
+        textObj.transform.SetParent(pivot, false);
+        textObj.transform.localPosition = local;
+        TextMesh text = textObj.AddComponent<TextMesh>();
+        text.font = font;
+        text.fontSize = 64;
+        text.fontStyle = FontStyle.Bold;
+        text.characterSize = ServiceCallDisplay.LetterSize / (text.fontSize * 0.1f); // 3.2 cm letters
+        text.anchor = anchor;
+        text.alignment = anchor == TextAnchor.MiddleRight ? TextAlignment.Right : TextAlignment.Left;
+        text.color = ServiceCallDisplay.Led;
+        text.text = "";
+        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
+        return text;
+    }
+
+    // The driver's eye, bus space: Point_DriverEye, or a guess over the wheel.
+    private static Vector3 DriverEyeLocal(Transform busTransform, Transform steeringWheel)
+    {
+        Transform eye = FindDeep(busTransform, "Point_DriverEye");
+        Vector3 world = eye != null ? eye.position : steeringWheel.position + busTransform.right * 0.45f + Vector3.up * 0.4f;
+        return busTransform.InverseTransformPoint(world);
+    }
+
+    // The front of the cabin's ceiling, bus space: where the windscreen's top edge is (x, from
+    // the glass's vertices about its middle) and how high the ceiling's underside is 0.3 m
+    // behind it at 'z' (the ceiling's vertices around there) - the overhead gear hangs just
+    // behind the glass, under the ceiling. Guessed from the eye without the parts.
+    private static void FrontCeilingLocal(Transform busTransform, Vector3 eye, float z, out float frontX, out float ceilingY)
+    {
+        frontX = eye.x - 0.6f;
+        ceilingY = eye.y + 0.75f;
+        var glass = new List<Vector3>();
+        Transform shield = FindDeep(busTransform, "Bus_Glass_Windshield");
+        if (shield != null)
+        {
+            foreach (MeshFilter filter in shield.GetComponentsInChildren<MeshFilter>(true))
+                AddLocalVertices(busTransform, filter, glass);
+        }
+        // Only the glass ahead of the driver: the model's windscreen mesh carries the rear window
+        // too, whose top edge stands higher - the first build put the overhead gear at the back.
+        glass.RemoveAll(v => v.x > eye.x - 0.15f);
+        if (glass.Count > 0)
+        {
+            float minZ = float.MaxValue, maxZ = float.MinValue;
+            foreach (Vector3 v in glass)
+            {
+                minZ = Mathf.Min(minZ, v.z);
+                maxZ = Mathf.Max(maxZ, v.z);
+            }
+            float midZ = (minZ + maxZ) * 0.5f;
+            float top = float.MinValue;
+            foreach (Vector3 v in glass)
+            {
+                if (Mathf.Abs(v.z - midZ) < 0.5f)
+                    top = Mathf.Max(top, v.y);
+            }
+            float sumX = 0f;
+            int n = 0;
+            foreach (Vector3 v in glass)
+            {
+                if (Mathf.Abs(v.z - midZ) < 0.5f && v.y > top - 0.08f)
+                {
+                    sumX += v.x;
+                    n++;
+                }
+            }
+            float edgeX = n > 0 ? sumX / n : float.NaN;
+            if (n > 0 && top > eye.y + 0.2f && top < eye.y + 1.5f && edgeX < eye.x - 0.2f && edgeX > eye.x - 1.6f)
+            {
+                frontX = edgeX;
+                ceilingY = Mathf.Max(top, eye.y + 0.55f);
+            }
+        }
+        var ceiling = new List<Vector3>();
+        foreach (MeshFilter filter in busTransform.GetComponentsInChildren<MeshFilter>(true))
+        {
+            if (filter.name.StartsWith("Int_Ceiling"))
+                AddLocalVertices(busTransform, filter, ceiling);
+        }
+        float queryX = frontX + 0.3f;
+        float lowest = float.MaxValue;
+        foreach (Vector3 v in ceiling)
+        {
+            if (Mathf.Abs(v.x - queryX) < 0.3f && Mathf.Abs(v.z - z) < 0.3f)
+                lowest = Mathf.Min(lowest, v.y);
+        }
+        if (lowest < float.MaxValue && lowest > eye.y + 0.35f && lowest < eye.y + 1.6f)
+            ceilingY = lowest;
+    }
+
+    private static void AddLocalVertices(Transform busTransform, MeshFilter filter, List<Vector3> into)
+    {
+        Mesh mesh = filter != null ? filter.sharedMesh : null;
+        if (mesh == null)
+            return;
+        Transform node = filter.transform;
+        foreach (Vector3 v in mesh.vertices)
+            into.Add(busTransform.InverseTransformPoint(node.TransformPoint(v)));
+    }
+
+    // Facing 'at' from 'from' (+Z that way), tilted down by between the two angles (degrees).
+    private static Quaternion TurnedDownAt(Vector3 from, Vector3 at, float minPitch, float maxPitch)
+    {
+        Vector3 to = at - from;
+        Vector3 flat = new Vector3(to.x, 0f, to.z);
+        float yaw = flat.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(flat, Vector3.up).eulerAngles.y : 0f;
+        float pitch = Mathf.Clamp(Mathf.Atan2(-to.y, flat.magnitude) * Mathf.Rad2Deg, minPitch, maxPitch);
+        return Quaternion.Euler(pitch, yaw, 0f);
+    }
+
+    // On top of the dashboard piece nearest a spot 0.7 m right of the wheel (the center
+    // console, clear of the wheel's rim), worked out from the dashboard's collider boxes - and
+    // the level way from there to the driver's eye.
+    private static Vector3 DashboardConsoleSpot(Transform busTransform, Transform steeringWheel, out Vector3 toDriver)
+    {
         Vector3 wheelLocal = busTransform.InverseTransformPoint(steeringWheel.position);
         Vector3 target = wheelLocal + new Vector3(0f, 0f, 0.7f);
         Vector3 spotLocal = target;
@@ -2354,55 +2691,10 @@ public static class PlayerSceneSetup
                 spotLocal.y = Mathf.Max(spotLocal.y, local.max.y);
         }
         Vector3 spot = busTransform.TransformPoint(spotLocal);
-        Transform eye = busTransform.Find("Point_DriverEye");
-        Vector3 toDriver = (eye != null ? eye.position : steeringWheel.position + busTransform.right) - spot;
+        Transform eye = FindDeep(busTransform, "Point_DriverEye");
+        toDriver = (eye != null ? eye.position : steeringWheel.position + busTransform.right) - spot;
         toDriver.y = 0f;
-
-        GameObject unit = new GameObject("Tachograph");
-        unit.transform.SetParent(busTransform, false);
-        unit.transform.SetPositionAndRotation(spot, Quaternion.LookRotation(toDriver, Vector3.up)); // +Z at the driver
-        Vector3 lossy = busTransform.lossyScale;
-        unit.transform.localScale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
-
-        // The screen text: at the model's Point_Display, or on the box's face. A TextMesh reads
-        // from its -Z side, so it's turned round to face the driver.
-        Vector3 screen = new Vector3(0f, 0.035f, 0.071f);
-        GameObject model = AssetDatabase.LoadAssetAtPath<GameObject>(TachographModelPath);
-        if (model != null)
-        {
-            GameObject instance = (GameObject)PrefabUtility.InstantiatePrefab(model, unit.transform);
-            instance.transform.SetLocalPositionAndRotation(Vector3.zero, Quaternion.identity);
-            foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
-                Object.DestroyImmediate(collider);
-            Transform point = FindDeep(instance.transform, "Point_Display");
-            if (point != null)
-                screen = unit.transform.InverseTransformPoint(point.position);
-        }
-        else
-        {
-            GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
-            Object.DestroyImmediate(box.GetComponent<Collider>());
-            box.name = "Unit";
-            box.transform.SetParent(unit.transform, false);
-            box.transform.localPosition = new Vector3(0f, 0.035f, 0f);
-            box.transform.localScale = new Vector3(0.2f, 0.07f, 0.14f);
-            box.GetComponent<Renderer>().sharedMaterial = GetOrCreateLitMaterial("Tachograph_Body", new Color(0.05f, 0.05f, 0.06f));
-        }
-
-        GameObject textObj = new GameObject("Display");
-        textObj.transform.SetParent(unit.transform, false);
-        textObj.transform.SetLocalPositionAndRotation(screen + new Vector3(0f, 0f, 0.002f), Quaternion.Euler(0f, 180f, 0f));
-        Font font = UiTheme.Font;
-        TextMesh text = textObj.AddComponent<TextMesh>();
-        text.font = font;
-        text.fontSize = 60;
-        text.characterSize = 0.0014f;
-        text.anchor = TextAnchor.MiddleCenter;
-        text.alignment = TextAlignment.Center;
-        text.color = new Color(0.55f, 1f, 0.55f);
-        text.text = "TAKOGRAF";
-        textObj.GetComponent<MeshRenderer>().sharedMaterial = font.material;
-        typeof(Tachograph).GetField("display", PrivateInstance)?.SetValue(tachograph, text);
+        return spot;
     }
 
     // The analog instruments behind the wheel (DashboardGauges): the model's needles
@@ -4049,8 +4341,8 @@ public static class PlayerSceneSetup
         probe.boxProjection = false;
     }
 
-    // The radio in the dashboard beside the tachograph (BusRadio, RadioUnit: E / R at the
-    // wheel), and the company's name on the bus (BusLivery): along both sides on the lower
+    // The radio on the dashboard's center console right of the wheel (BusRadio, RadioUnit: E / R
+    // at the wheel), and the company's name on the bus (BusLivery): along both sides on the lower
     // band of the windows, and across the back. The bus is unrotated here: front -X, door +Z.
     // Working outside mirrors (BusMirrors): a glass on each mirror head - over the model's
     // Mirror_Glass_L/R if it has them, else over the head's chrome face - 4 mm proud of it,
@@ -4138,12 +4430,12 @@ public static class PlayerSceneSetup
         Vector3 unscale = new Vector3(1f / lossy.x, 1f / lossy.y, 1f / lossy.z);
 
         BusRadio radio = bus.GetComponent<BusRadio>() ?? bus.AddComponent<BusRadio>();
-        Transform tachograph = FindDeep(busTransform, "Tachograph");
-        if (tachograph != null)
+        Transform dashConsole = FindDeep(busTransform, "DashConsole"); // the center console's top, right of the wheel (SetupTachograph)
+        if (dashConsole != null)
         {
             GameObject unit = new GameObject("RadioUnit");
             unit.transform.SetParent(busTransform, false);
-            unit.transform.SetPositionAndRotation(tachograph.position + busTransform.forward * 0.26f, tachograph.rotation);
+            unit.transform.SetPositionAndRotation(dashConsole.position, dashConsole.rotation);
             unit.transform.localScale = unscale;
             GameObject box = GameObject.CreatePrimitive(PrimitiveType.Cube);
             Object.DestroyImmediate(box.GetComponent<Collider>());
@@ -4197,7 +4489,7 @@ public static class PlayerSceneSetup
         Vector3 back = new Vector3(hull.max.x + 0.015f, backY, hull.center.z);
         letters.Add(LiveryOnBody(busTransform, back, Vector3.right, 0.016f, unscale));
         typeof(BusLivery).GetField("letters", PrivateInstance)?.SetValue(livery, letters.ToArray());
-        Debug.Log($"[Livery] radio {(tachograph != null ? "beside the tachograph" : "missing")}, {letters.Count} company signs.");
+        Debug.Log($"[Livery] radio {(dashConsole != null ? "on the center console" : "missing")}, {letters.Count} company signs.");
     }
 
     private static TextMesh LiveryText(Transform bus, Vector3 position, Quaternion rotation, float size, Vector3 unscale)
@@ -4390,6 +4682,7 @@ public static class PlayerSceneSetup
             }
         }
         SetupTachograph(bus, steeringWheel);
+        SetupServiceCallDisplay(bus, steeringWheel);
         SetupGauges(bus, steeringWheel);
         SetupBusWeatherGear(bus);
         SetupBusDrivingGear(bus);
@@ -5857,6 +6150,7 @@ public static class PlayerSceneSetup
                 SetupBusFinish(variant);
                 variant.name = model;
                 KeepWhenOwnerLeaves(variant);
+                BusSeatMerge.Merge(variant, CurrentBusModel); // the seats one renderer
                 prefabs[i] = PrefabUtility.SaveAsPrefabAsset(variant, $"{BusPrefabFolder}/{model}.prefab");
                 Object.DestroyImmediate(variant);
                 Debug.Log($"[Buses] {model}: prefab built.");
@@ -5982,7 +6276,7 @@ public static class PlayerSceneSetup
         commandButtons.AddRange(CreateButtonRow(right, "StockRow", "İkramları doldur", "Başlangıca al"));
         commandButtons.AddRange(CreateButtonRow(right, "RoadRow", "Takografı sıfırla", "Polis çevirmesi"));
         commandButtons.AddRange(CreateButtonRow(right, "FuelRow", "Depoyu doldur", "Yakıtı bitir"));
-        commandButtons.AddRange(CreateButtonRow(right, "PowerRow", "Güç -%20", "Güç +%25"));
+        commandButtons.AddRange(CreateButtonRow(right, "PowerRow", "-100 hp / -100 Nm", "+100 hp / +100 Nm"));
         Button devCloseButton = CreateButton(right, "Kapat (P)");
 
         canvasObj.SetActive(true);

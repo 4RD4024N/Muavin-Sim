@@ -23,9 +23,12 @@ public class DashPanel : MonoBehaviour
         Temperature, Fan, Recirculate, WindowLeft, WindowRight,
         RadioPower, RadioPrev, RadioNext, Volume,
         EngineStart, Lights, FogFront, FogRear, Defrost, Washer, Asr, Esp, PassengerCall, Spare,
+        // The old buses' turn-key ignition; the stalks on the column; the extra panel; the props.
+        KeyStart, CruiseSet, CruiseUp, CruiseDown, SignalUp, SignalDown, Flash, WiperMode,
+        Announce, SunVisor, Limiter, Kneel, AirHorn, ReadingLights,
     }
 
-    public enum Kind : byte { Rocker, Button, Knob, Lever }
+    public enum Kind : byte { Rocker, Button, Knob, Lever, Key }
 
     public class Switch
     {
@@ -43,8 +46,11 @@ public class DashPanel : MonoBehaviour
         public GameObject[] OutlineOf;  // what its outline goes around
         public List<GameObject> Outline;
         public float Radius;            // how big it is to aim at (m)
-        public float Pose;              // eased: -1..1 rocker, 0..1 button/lever, 0..1 knob
+        public float Pose;              // eased: -1..1 rocker, 0..1 button/lever, 0..1 knob, 0..1 key (off, on, start)
         public float Kick;              // a moment pressed in (the spares)
+        public Vector3 PressAxis;       // a button's way in, in its parent's frame (away from the driver on a panel)
+        public float PressDepth = 0.003f;
+        public Vector3 KnobAxis = Vector3.forward; // what a knob turns about (a stalk's collar: its X)
     }
 
     // A switch: its part names in the model ("Rocker_" + Node, "Bezel_" + Node...), its printed
@@ -57,13 +63,16 @@ public class DashPanel : MonoBehaviour
         public string Label;
         public Color Lamp;
 
-        public Spec(Control control, Kind kind, string node, string label, Color lamp)
+        public bool Bare;   // on a stalk or a prop: no printed name or setting (the prompt says it all)
+
+        public Spec(Control control, Kind kind, string node, string label, Color lamp, bool bare = false)
         {
             Control = control;
             Kind = kind;
             Node = node;
             Label = label;
             Lamp = lamp;
+            Bare = bare;
         }
     }
 
@@ -130,6 +139,44 @@ public class DashPanel : MonoBehaviour
         new Spec(Control.Spare, Kind.Button, "DriveSpare1", "YEDEK", Green),
     };
 
+    // The old buses' pod (DashPanel_Drive_Old): a turn-key ignition instead of the start button.
+    private static readonly Spec[] DriveOldSpecs =
+    {
+        new Spec(Control.KeyStart, Kind.Key, "EngineStart", "KONTAK", Amber),
+        new Spec(Control.Lights, Kind.Knob, "Lights", "FARLAR", Green),
+        new Spec(Control.PassengerCall, Kind.Button, "PassengerCall", "YOLCU ÇAĞRI", Amber),
+        new Spec(Control.Spare, Kind.Button, "DriveSpare1", "YEDEK", Green),
+    };
+    private static readonly string[] OldBodies = { "Bus_MidiOld", "Bus_CoachOld", "Bus_Retro80" };
+
+    // The small panel over the right console (DashPanel_Extra).
+    private static readonly Spec[] ExtraSpecs =
+    {
+        new Spec(Control.Limiter, Kind.Rocker, "Limiter", "HIZ SINIRI", Amber),
+        new Spec(Control.Kneel, Kind.Rocker, "Kneel", "ALÇALTMA", Green),
+        new Spec(Control.AirHorn, Kind.Rocker, "AirHorn", "HAVALI KORNA", Blue),
+        new Spec(Control.ReadingLights, Kind.Rocker, "ReadingLights", "OKUMA LAMBASI", Green),
+    };
+
+    // The stalks on the column (CruiseStalk, IndicatorStalk), the microphone on the console
+    // (PaHandset) and the visor over the windscreen (SunVisor): bare - nothing printed on them.
+    private static readonly Spec[] CruiseStalkSpecs =
+    {
+        new Spec(Control.CruiseSet, Kind.Button, "CruiseSet", "", Green, bare: true),
+        new Spec(Control.CruiseUp, Kind.Button, "CruiseUp", "", Green, bare: true),
+        new Spec(Control.CruiseDown, Kind.Button, "CruiseDown", "", Green, bare: true),
+    };
+    private static readonly Spec[] IndicatorStalkSpecs =
+    {
+        new Spec(Control.SignalUp, Kind.Button, "SignalUp", "", Green, bare: true),
+        new Spec(Control.SignalDown, Kind.Button, "SignalDown", "", Green, bare: true),
+        new Spec(Control.Flash, Kind.Button, "Flash", "", Blue, bare: true),
+        new Spec(Control.WiperMode, Kind.Knob, "Wipers", "", Green, bare: true),
+        new Spec(Control.Washer, Kind.Button, "Washer", "", Blue, bare: true),
+    };
+    private static readonly Spec[] HandsetSpecs = { new Spec(Control.Announce, Kind.Button, "Announce", "", Red, bare: true) };
+    private static readonly Spec[] VisorSpecs = { new Spec(Control.SunVisor, Kind.Lever, "SunVisor", "", Green, bare: true) };
+
     // A car's centre console (Console_<car>.glb, at the car model's Point_Console): its switches
     // are buttons and two knobs, small and close together.
     private static readonly Spec[] CarSpecs =
@@ -163,6 +210,10 @@ public class DashPanel : MonoBehaviour
     private int calls = -1; // passengers wanting something (the call lamp)
     private float nextCallCount;
     private Switch highlighted;
+    // The old buses' key: turned to ON (this machine's driver), and the moment it's at START.
+    private bool keyOn;
+    private float keyStartUntil;
+    private float announceUntil; // the handset lifted a moment after an announcement
 
     private void Awake()
     {
@@ -328,6 +379,76 @@ public class DashPanel : MonoBehaviour
                 s.Kick = 1f;
                 TripHud.Toast(CallList());
                 break;
+            case Control.KeyStart:
+                // OFF -> ON (a click) -> START (another: the engine, the key springing back to ON);
+                // running, a click turns it OFF and the engine with it.
+                if (vehicle.EngineSwitchedOn)
+                {
+                    vehicle.DriverToggleEngine();
+                    keyOn = false;
+                }
+                else if (!keyOn)
+                {
+                    keyOn = true;
+                    TripHud.Toast("Kontak açık - bir daha çevir: marş.");
+                }
+                else
+                {
+                    keyStartUntil = Time.time + 0.5f;
+                    vehicle.DriverToggleEngine();
+                }
+                break;
+            case Control.CruiseSet:
+                s.Kick = 1f;
+                vehicle.DriverToggleCruise();
+                break;
+            case Control.CruiseUp:
+            case Control.CruiseDown:
+                s.Kick = 1f;
+                vehicle.DriverAdjustCruise(s.Control == Control.CruiseUp ? 5f : -5f);
+                break;
+            case Control.SignalUp:
+                s.Kick = 1f;
+                vehicle.DriverSetSignal(Vehicle.Signal.Right);
+                break;
+            case Control.SignalDown:
+                s.Kick = 1f;
+                vehicle.DriverSetSignal(Vehicle.Signal.Left);
+                break;
+            case Control.Flash:
+                s.Kick = 1f;
+                vehicle.DriverFlash();
+                break;
+            case Control.WiperMode:
+                cabin.Wipers = (byte)Step(cabin.Wipers, step, 0, 2, wrap);
+                vehicle.DriverSetCabin(cabin);
+                break;
+            case Control.Announce:
+                announceUntil = Time.time + 3f;
+                TripManager.Instance?.RequestCabinAnnouncement();
+                break;
+            case Control.SunVisor:
+                cabin.Visor = !cabin.Visor;
+                vehicle.DriverSetCabin(cabin);
+                break;
+            case Control.Limiter:
+                cabin.Limiter = !cabin.Limiter;
+                vehicle.DriverSetCabin(cabin);
+                TripHud.Toast(cabin.Limiter ? $"Hız sınırlayıcı açık - {Vehicle.LimiterKmh:0} km/s üstüne çıkmaz." : "Hız sınırlayıcı kapalı.");
+                break;
+            case Control.Kneel:
+                cabin.Kneel = !cabin.Kneel;
+                vehicle.DriverSetCabin(cabin);
+                TripHud.Toast(cabin.Kneel ? "Süspansiyon alçaltma açık - otobüs durunca 6 cm iner." : "Süspansiyon normal.");
+                break;
+            case Control.AirHorn:
+                s.Kick = 1f;
+                vehicle.DriverAirHorn();
+                break;
+            case Control.ReadingLights:
+                cabin.ReadingLights = !cabin.ReadingLights;
+                vehicle.DriverSetCabin(cabin);
+                break;
             default:
                 s.Kick = 1f;
                 TripHud.Toast("Yedek tuş - şimdilik bir şeye bağlı değil.");
@@ -409,6 +530,35 @@ public class DashPanel : MonoBehaviour
                 return cabin.EspOff ? "Sol tık - ESP'yi aç (savrulma önleme)" : "Sol tık - ESP'yi kapat";
             case Control.PassengerCall:
                 return calls > 0 ? $"Sol tık - Yolcu çağrısı: {calls} yolcu bir şey istiyor (kim?)" : "Yolcu çağrı lambası - çağrı yok";
+            case Control.KeyStart:
+                return vehicle.EngineSwitchedOn ? "Sol tık - Kontağı kapat (motor durur)"
+                    : keyOn ? "Sol tık - Marş (anahtarı sonuna kadar çevir)" : "Sol tık - Kontağı aç (anahtarı çevir)";
+            case Control.CruiseSet:
+                return vehicle.CruiseSpeed > 0f ? $"Sol tık - Hız sabitleyiciyi kapat ({vehicle.CruiseSpeed * 3.6f:0} km/s)" : "Sol tık - Hız sabitleyici: bu hızı tut";
+            case Control.CruiseUp:
+                return vehicle.CruiseSpeed > 0f ? $"Sol tık - Sabit hızı artır (+5: {vehicle.CruiseSpeed * 3.6f + 5f:0} km/s)" : "Sol tık - Hız sabitleyici: bu hızı tut";
+            case Control.CruiseDown:
+                return vehicle.CruiseSpeed > 0f ? $"Sol tık - Sabit hızı azalt (-5: {vehicle.CruiseSpeed * 3.6f - 5f:0} km/s)" : "Sol tık - Hız sabitleyici: bu hızı tut";
+            case Control.SignalUp:
+                return vehicle.CurrentSignal == Vehicle.Signal.Right ? "Sol tık - Sağ sinyali kapat" : "Sol tık - Sağ sinyal";
+            case Control.SignalDown:
+                return vehicle.CurrentSignal == Vehicle.Signal.Left ? "Sol tık - Sol sinyali kapat" : "Sol tık - Sol sinyal";
+            case Control.Flash:
+                return "Sol tık - Selektör";
+            case Control.WiperMode:
+                return $"Sol tık - Silecek: {WiperName(cabin.Wipers)} → {WiperName((cabin.Wipers + 1) % 3)} (tekerlek de çevirir)";
+            case Control.Announce:
+                return "Sol tık - Mikrofon: yolculara anons (N de yapar)";
+            case Control.SunVisor:
+                return cabin.Visor ? "Sol tık - Güneşliği kaldır" : "Sol tık - Güneşliği indir (alçak güneşe karşı)";
+            case Control.Limiter:
+                return cabin.Limiter ? "Sol tık - Hız sınırlayıcıyı kapat" : $"Sol tık - Hız sınırlayıcı ({Vehicle.LimiterKmh:0} km/s)";
+            case Control.Kneel:
+                return cabin.Kneel ? "Sol tık - Süspansiyonu normale al" : "Sol tık - Süspansiyonu alçalt (durunca 6 cm iner)";
+            case Control.AirHorn:
+                return "Sol tık - Havalı korna";
+            case Control.ReadingLights:
+                return cabin.ReadingLights ? "Sol tık - Okuma lambalarını kapat" : "Sol tık - Okuma lambalarını yak";
             default:
                 return "Yedek tuş - bağlı değil";
         }
@@ -486,10 +636,16 @@ public class DashPanel : MonoBehaviour
     {
         if (vehicle == null || switches.Count == 0)
             return;
+        CountCalls(); // the call chime rings for whoever is near it
+        if (!vehicle.CameraNear)
+            return; // the switches' poses and lamps only for someone close enough to see them
         Vehicle.CabinSettings cabin = vehicle.Cabin;
         bool blink = Mathf.Repeat(Time.time, 0.8f) < 0.4f;
         float dt = Time.deltaTime;
-        CountCalls();
+        bool drivenHere = vehicle.IsDrivenByLocalPlayer;
+        if (!drivenHere)
+            keyOn = false; // the key goes back to OFF with the driver gone (the engine does too)
+        WorldEnvironment.SetSunVisor(this, drivenHere && cabin.Visor);
         foreach (Switch s in switches)
         {
             float target;
@@ -623,6 +779,75 @@ public class DashPanel : MonoBehaviour
                     target = (float)level / BusRadio.VolumeMax;
                     state = level.ToString();
                     break;
+                case Control.KeyStart:
+                {
+                    bool on = vehicle.EngineSwitchedOn || (keyOn && drivenHere);
+                    lit = vehicle.EngineSwitchedOn;
+                    target = Time.time < keyStartUntil ? 1f : on ? 0.667f : 0f;
+                    state = vehicle.EngineRunning ? "ÇALIŞIYOR" : on ? "KONTAK" : "KAPALI";
+                    break;
+                }
+                case Control.CruiseSet:
+                    lit = vehicle.CruiseSpeed > 0f;
+                    target = 0f;
+                    state = "";
+                    break;
+                case Control.CruiseUp:
+                case Control.CruiseDown:
+                    lit = false;
+                    target = 0f;
+                    state = "";
+                    break;
+                case Control.SignalUp:
+                    lit = vehicle.CurrentSignal == Vehicle.Signal.Right && blink;
+                    target = 0f;
+                    state = "";
+                    break;
+                case Control.SignalDown:
+                    lit = vehicle.CurrentSignal == Vehicle.Signal.Left && blink;
+                    target = 0f;
+                    state = "";
+                    break;
+                case Control.Flash:
+                    lit = vehicle.Flashing;
+                    target = 0f;
+                    state = "";
+                    break;
+                case Control.WiperMode:
+                    lit = cabin.Wipers != 0;
+                    target = cabin.Wipers / 2f;
+                    state = "";
+                    break;
+                case Control.Announce:
+                    lit = Time.time < announceUntil || CabinVoice.Capturing;
+                    target = Time.time < announceUntil ? 1f : 0f;
+                    state = "";
+                    break;
+                case Control.SunVisor:
+                    lit = false;
+                    target = cabin.Visor ? 1f : 0f;
+                    state = "";
+                    break;
+                case Control.Limiter:
+                    lit = cabin.Limiter;
+                    target = lit ? 1f : -1f;
+                    state = lit ? $"{Vehicle.LimiterKmh:0}" : "KAPALI";
+                    break;
+                case Control.Kneel:
+                    lit = cabin.Kneel;
+                    target = lit ? 1f : -1f;
+                    state = lit ? "ALÇAK" : "NORMAL";
+                    break;
+                case Control.AirHorn:
+                    lit = vehicle.Horn;
+                    target = -1f;
+                    state = "";
+                    break;
+                case Control.ReadingLights:
+                    lit = cabin.ReadingLights;
+                    target = lit ? 1f : -1f;
+                    state = lit ? "AÇIK" : "KAPALI";
+                    break;
                 default:
                     lit = false;
                     target = s.Kind == Kind.Rocker ? -1f : 0f;
@@ -671,17 +896,31 @@ public class DashPanel : MonoBehaviour
                 s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(away * rock, 0f, 0f);
                 break;
             case Kind.Button:
-                s.Moving.localPosition = s.MovingRest + new Vector3(0f, 0f, away * 0.003f * Mathf.Max(s.Pose, s.Kick));
+                // In along its own way (away from the driver on a panel; into a stalk, down into
+                // a paddle; the handset lifts).
+                s.Moving.localPosition = s.MovingRest + s.PressAxis * (s.PressDepth * Mathf.Max(s.Pose, s.Kick));
                 break;
             case Kind.Knob:
+            {
                 // 270° of travel: lower left (min) round over the top to lower right (max), seen
-                // from the driver.
-                float angle = Mathf.Lerp(-135f, 135f, s.Pose);
-                s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(0f, 0f, s.Facing * angle);
+                // from the driver; a stalk's wiper collar turns 90° about the stalk.
+                float angle = s.Control == Control.WiperMode ? Mathf.Lerp(0f, 90f, s.Pose) : Mathf.Lerp(-135f, 135f, s.Pose);
+                s.Moving.localRotation = s.MovingRestRotation * Quaternion.AngleAxis(s.Facing * angle, s.KnobAxis);
                 break;
+            }
             case Kind.Lever:
+                if (s.Control == Control.SunVisor)
+                {
+                    // Stowed along the ceiling; down, it swings about its hinge (X) in front of the glass.
+                    s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(-105f * s.Pose, 0f, 0f);
+                    break;
+                }
                 // Released it leans away; pulled, back toward the driver.
                 s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(s.Facing * Mathf.Lerp(-25f, 40f, s.Pose), 0f, 0f);
+                break;
+            case Kind.Key:
+                // Turned clockwise (as the driver sees it) about the lock: 60° to ON, 90° to START.
+                s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(0f, 0f, -s.Facing * 90f * s.Pose);
                 break;
         }
     }
@@ -714,9 +953,77 @@ public class DashPanel : MonoBehaviour
             AttachRadio(unit);
         // Left, by the side window toward the door: the handbrake, the windows, ASR / ESP.
         BuildPanel(models.leftPanel, "DashPanel_Left", eye, leftPanelOffset, LeftSpecs);
-        // Left of the wheel: the start button, the light switch, the call lamp.
-        BuildPanel(models.drivePanel, "DashPanel_Drive", eye, drivePanelOffset, DriveSpecs);
+        // Left of the wheel: the start button, the light switch, the call lamp - on the old
+        // buses a turn-key ignition in the button's place.
+        bool oldBus = System.Array.IndexOf(OldBodies, vehicle.BodyModel) >= 0;
+        if (oldBus && models.drivePanelOld != null)
+            BuildPanel(models.drivePanelOld, "DashPanel_Drive", eye, drivePanelOffset, DriveOldSpecs);
+        else
+            BuildPanel(models.drivePanel, "DashPanel_Drive", eye, drivePanelOffset, DriveSpecs);
+        // Over the right console: the limiter, kneeling, the air horn, the reading lamps.
+        if (main != null && models.extraPanel != null)
+        {
+            Bounds mainBounds = RendererBounds(main);
+            BuildPanelAt(models.extraPanel, "DashPanel_Extra", eye, main.position + transform.up * (mainBounds.extents.y + 0.07f), ExtraSpecs);
+        }
+        BuildStalks(eye, models);
+        BuildHandset(models);
+        BuildVisor(eye, models);
         BuildOutlinesAndSound(main != null ? main : transform, eye);
+    }
+
+    // The stalks either side of the steering column, just behind the wheel's rim: the cruise
+    // stalk on the right (its length along the bus's right), the indicator stalk on the left
+    // (its flash pad on the side toward the driver). The column runs along the wheel's own up.
+    private void BuildStalks(Vector3 eye, DashModels models)
+    {
+        Transform wheel = vehicle.SteeringWheelTransform;
+        if (wheel == null)
+            return;
+        Vector3 column = wheel.up * -Mathf.Sign(Vector3.Dot(wheel.up, eye - wheel.position));
+        Vector3 right = transform.forward; // the bus's right (door) side
+        Vector3 up = transform.up;
+        Vector3 root = wheel.position + column * 0.11f - up * 0.015f;
+        if (models.cruiseStalk != null)
+            BuildProp(models.cruiseStalk, "CruiseStalk", root + right * 0.085f, Quaternion.LookRotation(-transform.right, up), CruiseStalkSpecs);
+        if (models.indicatorStalk != null)
+            BuildProp(models.indicatorStalk, "IndicatorStalk", root - right * 0.085f, Quaternion.LookRotation(transform.right, up), IndicatorStalkSpecs);
+    }
+
+    // The announcement microphone on its cradle, on the console's top right of the wheel (the
+    // DashConsole anchor the scene setup leaves there, turned to the driver).
+    private void BuildHandset(DashModels models)
+    {
+        Transform anchor = FindDeep(transform, "DashConsole");
+        if (anchor == null || models.paHandset == null)
+            return;
+        BuildProp(models.paHandset, "PaHandset", anchor.position, anchor.rotation, HandsetSpecs);
+    }
+
+    // The sun visor's hinge up under the windscreen's top, ahead of the driver's eyes; stowed it
+    // lies along the ceiling toward the glass, down it hangs in front of the view.
+    private void BuildVisor(Vector3 eye, DashModels models)
+    {
+        if (models.sunVisor == null)
+            return;
+        Vector3 hinge = eye - transform.right * 0.5f + transform.up * 0.62f;
+        BuildProp(models.sunVisor, "SunVisor", hinge, Quaternion.LookRotation(transform.right, transform.up), VisorSpecs);
+    }
+
+    // A prop set where it's told (no face to find): its switches, bare.
+    private Transform BuildProp(GameObject model, string name, Vector3 position, Quaternion rotation, Spec[] specs)
+    {
+        GameObject instance = Instantiate(model, transform);
+        instance.name = name;
+        Transform prop = instance.transform;
+        foreach (Collider collider in instance.GetComponentsInChildren<Collider>(true))
+            Destroy(collider);
+        Vector3 lossy = transform.lossyScale;
+        prop.localScale = new Vector3(1f / Mathf.Max(0.0001f, lossy.x), 1f / Mathf.Max(0.0001f, lossy.y), 1f / Mathf.Max(0.0001f, lossy.z));
+        prop.SetPositionAndRotation(position, rotation);
+        foreach (Spec spec in specs)
+            ModelSwitch(prop, spec, 1f, 0f);
+        return prop;
     }
 
     private void BuildOutlinesAndSound(Transform clickFrom, Vector3 eye)
@@ -830,7 +1137,8 @@ public class DashPanel : MonoBehaviour
 
     private void ModelSwitch(Transform panel, Spec spec, float facing, float faceZ)
     {
-        string prefix = spec.Kind == Kind.Rocker ? "Rocker" : spec.Kind == Kind.Button ? "Button" : spec.Kind == Kind.Knob ? "Knob" : "Lever";
+        string prefix = spec.Kind == Kind.Rocker ? "Rocker" : spec.Kind == Kind.Button ? "Button" : spec.Kind == Kind.Knob ? "Knob"
+            : spec.Kind == Kind.Key ? "Key" : "Lever";
         string node = spec.Node;
         Transform moving = FindDeep(panel, $"{prefix}_{node}");
         if (moving == null)
@@ -866,7 +1174,15 @@ public class DashPanel : MonoBehaviour
             above = below = 0.027f;
             radius = 0.019f;
         }
-        Text(panel, spec.Label, new Vector2(at.x, at.y + above), capHeight, Color.white, facing, faceZ);
+        if (spec.Bare)
+        {
+            // A stalk's paddles and tips, the wiper collar, the handset, the visor: aimed at by
+            // their own size, nothing printed around them.
+            radius = spec.Control == Control.SunVisor ? 0.12f : spec.Control == Control.Announce ? 0.05f
+                : spec.Control == Control.WiperMode ? 0.014f : 0.012f;
+        }
+        else
+            Text(panel, spec.Label, new Vector2(at.x, at.y + above), capHeight, Color.white, facing, faceZ);
 
         var s = new Switch
         {
@@ -878,9 +1194,37 @@ public class DashPanel : MonoBehaviour
             MovingRestRotation = moving.localRotation,
             Facing = facing,
             Radius = radius,
-            State = Text(panel, "", new Vector2(at.x, at.y - below), 0.0058f, StateOff, facing, faceZ),
+            State = spec.Bare ? null : Text(panel, "", new Vector2(at.x, at.y - below), 0.0058f, StateOff, facing, faceZ),
             OutlineOf = fixedPart != null ? new[] { fixedPart.gameObject, moving.gameObject } : new[] { moving.gameObject },
+            PressAxis = new Vector3(0f, 0f, -facing),
         };
+        switch (spec.Control)
+        {
+            case Control.CruiseSet:
+                s.PressAxis = Vector3.left; // the tip, into the stalk
+                break;
+            case Control.Washer when spec.Bare:
+                s.PressAxis = Vector3.left;
+                break;
+            case Control.CruiseUp:
+            case Control.SignalUp:
+                s.PressAxis = Vector3.down; // the top paddle, down into the stalk
+                break;
+            case Control.CruiseDown:
+            case Control.SignalDown:
+                s.PressAxis = Vector3.up;
+                break;
+            case Control.Flash:
+                s.PressAxis = Vector3.back; // the pad on the driver's side, pushed in
+                break;
+            case Control.Announce:
+                s.PressAxis = Vector3.up; // the handset lifted off its cradle
+                s.PressDepth = 0.03f;
+                break;
+            case Control.WiperMode:
+                s.KnobAxis = Vector3.right; // the collar turns about the stalk
+                break;
+        }
         if (lamp != null && lamp.TryGetComponent(out Renderer lampRenderer))
         {
             lampRenderer.sharedMaterial = LampMaterial(spec.Lamp);
@@ -933,6 +1277,7 @@ public class DashPanel : MonoBehaviour
             case Kind.Button: above = 0.026f; below = 0.026f; radius = 0.016f; break;
             case Kind.Knob: above = 0.040f; below = 0.042f; radius = 0.026f; break;
             case Kind.Lever: above = 0.062f; below = 0.066f; radius = 0.04f; break;
+            case Kind.Key: above = 0.040f; below = 0.042f; radius = 0.024f; break;
             default: above = 0.032f; below = 0.031f; radius = 0.022f; break;
         }
     }

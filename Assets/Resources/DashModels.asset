@@ -16,3 +16,9 @@ MonoBehaviour:
   leftPanel: {fileID: -603868107628973780, guid: 832a8add94c3c7745b0acbf5fa03a576, type: 3}
   centerPanel: {fileID: -6448483847065246298, guid: c604fdc9728d52444afe181508f92c80, type: 3}
   drivePanel: {fileID: 4574267262771617672, guid: 67433dc678f1b154fa96e652a4a6b084, type: 3}
+  drivePanelOld: {fileID: -940759502331602403, guid: c2900c15fb6703444abbf9fe71ad56a9, type: 3}
+  extraPanel: {fileID: 8467986026409959666, guid: b44e235a7da20ef4e9c7accb862c118c, type: 3}
+  cruiseStalk: {fileID: 3954670430393542249, guid: 38df300403415b04ca1a8726d6c784f3, type: 3}
+  indicatorStalk: {fileID: -1736944600560365065, guid: 3123a38122422974d8717ad7692e319c, type: 3}
+  paHandset: {fileID: 7846983209522521637, guid: c2edbf12753d18e4b8f12fb1c7ec3e49, type: 3}
+  sunVisor: {fileID: 8147412887690991495, guid: a22f7dbc52a96734ab8179a9f266a12e, type: 3}

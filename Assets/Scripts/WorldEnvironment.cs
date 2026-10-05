@@ -81,6 +81,23 @@ public class WorldEnvironment : NetworkBehaviour
 
     public float Hour => hour;
     public float TimeScale => netTimeScale.Value;
+    // 0..1: the driver's sun visor down in the bus the local player drives (DashPanel sets it).
+    public static float SunVisor { get; private set; }
+    private static object sunVisorBy;
+
+    public static void SetSunVisor(object by, bool down)
+    {
+        if (down)
+        {
+            sunVisorBy = by;
+            SunVisor = 1f;
+        }
+        else if (sunVisorBy == by || sunVisorBy == null)
+        {
+            sunVisorBy = null;
+            SunVisor = 0f;
+        }
+    }
     public Weather CurrentWeather => (Weather)netWeather.Value;
     // 0 in daylight, 1 at night - for headlights and such.
     public float Darkness { get; private set; }
@@ -272,6 +289,9 @@ public class WorldEnvironment : NetworkBehaviour
         // rain, and down to a couple of hundred meters in the morning mist.
         float fogEnd = Mathf.Lerp(Mathf.Lerp(1100f, 850f, overcast), 520f, rain);
         fogEnd = Mathf.Lerp(fogEnd, 150f, MorningMist);
+        // No further than the graphics quality draws the world (RouteCulling stops at
+        // GraphicsQuality.MaxViewRange): the fog closes in before its edge.
+        fogEnd = Mathf.Min(fogEnd, GraphicsQuality.MaxViewRange * 0.8f);
         RenderSettings.fogDensity = 1.63f / fogEnd;
         RenderSettings.fogStartDistance = 0f;
         RenderSettings.fogEndDistance = fogEnd;
@@ -313,13 +333,16 @@ public class WorldEnvironment : NetworkBehaviour
         Shader.SetGlobalFloat(WindowsLitId, WindowsLitShare(hour) * dusk);
         Shader.SetGlobalFloat(ShopsLitId, (hour > 8f && hour < 22.5f ? 0.9f : 0.12f) * dusk);
 
+        // The driver's sun visor down (DashPanel, on the bus the local player drives) takes most
+        // of the low sun's glare out of the view.
+        float shade = 1f - 0.85f * SunVisor;
         if (bloom != null)
         {
-            bloom.intensity.Override(bloomBase * (1f + 0.9f * golden));
-            bloom.tint.Override(Color.Lerp(bloomTintBase, new Color(1f, 0.82f, 0.62f), golden * 0.7f));
+            bloom.intensity.Override(bloomBase * (1f + 0.9f * golden * shade));
+            bloom.tint.Override(Color.Lerp(bloomTintBase, new Color(1f, 0.82f, 0.62f), golden * 0.7f * shade));
         }
         if (lensFlare != null)
-            lensFlare.intensity.Override(0.9f * golden);
+            lensFlare.intensity.Override(0.9f * golden * shade);
     }
 
     // The share of the buildings' windows lit at night, by the hour: most in the evening, fewer
@@ -369,7 +392,7 @@ public class WorldEnvironment : NetworkBehaviour
         Destroy(dome.GetComponent<Collider>());
         dome.name = "OvercastDome";
         dome.transform.SetParent(cloudRoot, false);
-        dome.transform.localScale = Vector3.one * 1800f; // radius 900, inside the 1000 m far clip
+        dome.transform.localScale = Vector3.one * OvercastRadius * 2f; // kept inside the far clip (UpdateClouds)
         Renderer domeRenderer = dome.GetComponent<Renderer>();
         domeRenderer.shadowCastingMode = ShadowCastingMode.Off;
         domeRenderer.receiveShadows = false;
@@ -430,6 +453,13 @@ public class WorldEnvironment : NetworkBehaviour
         }
     }
 
+    // The overcast shell's radius at most - and always just inside the camera's far plane.
+    // RouteCulling pulls the far plane in with the fog (710 m in rain, 900 m at the lowest
+    // quality, 260 m in the morning mist): a 900 m shell beyond it was clipped away in the
+    // middle of the view (where its depth is greatest) and drawn only toward the edges - a
+    // clear patch in an overcast sky wherever one looked up.
+    private const float OvercastRadius = 900f;
+
     private void UpdateClouds(float daylight)
     {
         Camera camera = Camera.main;
@@ -440,7 +470,12 @@ public class WorldEnvironment : NetworkBehaviour
             Vector3 position = camera.transform.position;
             cloudRoot.position = new Vector3(position.x, 0f, position.z);
             if (overcastDome != null)
+            {
                 overcastDome.position = position;
+                float diameter = Mathf.Min(OvercastRadius, camera.farClipPlane * 0.9f) * 2f;
+                if (Mathf.Abs(overcastDome.localScale.x - diameter) > 1f)
+                    overcastDome.localScale = Vector3.one * diameter;
+            }
         }
         int shown = Mathf.RoundToInt(clouds.Count * Mathf.Lerp(0.15f, 1f, cloudiness));
         for (int i = 0; i < clouds.Count; i++)
@@ -486,7 +521,10 @@ public class WorldEnvironment : NetworkBehaviour
         collision.quality = ParticleSystemCollisionQuality.Low;
         collision.lifetimeLoss = 1f;
         collision.radiusScale = 0.5f;
-        collision.enableDynamicColliders = true;
+        // Only the world's still things stop a drop (roofs, canopies, the ground): the moving ones
+        // cost the most to test and gain nothing - the buses' insides are kept clear anyway
+        // (KeepOutOfBuses), and a drop through a passing car's roof isn't seen.
+        collision.enableDynamicColliders = false;
         var renderer = rainObject.GetComponent<ParticleSystemRenderer>();
         renderer.renderMode = ParticleSystemRenderMode.Stretch;
         renderer.velocityScale = 0.035f;
@@ -562,6 +600,7 @@ public class WorldEnvironment : NetworkBehaviour
         collision.mode = ParticleSystemCollisionMode.Collision3D;
         collision.quality = ParticleSystemCollisionQuality.Low;
         collision.lifetimeLoss = 1f;
+        collision.enableDynamicColliders = false;
         var renderer = snowObject.GetComponent<ParticleSystemRenderer>();
         renderer.renderMode = ParticleSystemRenderMode.Billboard;
         renderer.shadowCastingMode = ShadowCastingMode.Off;
@@ -582,12 +621,12 @@ public class WorldEnvironment : NetworkBehaviour
             rainParticles.transform.position = position + ahead + Vector3.up * 14f;
         }
         var emission = rainParticles.emission;
-        emission.rateOverTime = rainPerSecond * rain;
+        emission.rateOverTime = rainPerSecond * rain * GraphicsQuality.ParticleShare;
         if (snowParticles != null)
         {
             snowParticles.transform.position = rainParticles.transform.position - Vector3.up * 4f;
             var snowEmission = snowParticles.emission;
-            snowEmission.rateOverTime = 1800f * snow;
+            snowEmission.rateOverTime = 1800f * snow * GraphicsQuality.ParticleShare;
         }
 
         KeepOutOfBuses(rainParticles, rain);

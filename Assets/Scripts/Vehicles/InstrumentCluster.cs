@@ -509,6 +509,8 @@ public class InstrumentCluster : MonoBehaviour
 
     private void LateUpdate()
     {
+        if (!vehicle.CameraNear)
+            return; // nobody near enough to read it
         float dt = Time.deltaTime;
         bool running = vehicle.EngineRunning;
         if (running && !wasRunning)

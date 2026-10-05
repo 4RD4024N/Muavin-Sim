@@ -19,19 +19,40 @@ public class RouteSurfaces : MonoBehaviour
 
     [SerializeField] private Swap[] swaps = new Swap[0];
 
+    private readonly Dictionary<string, Material> byName = new Dictionary<string, Material>();
+    private static RouteSurfaces instance;
+
     private void Awake()
     {
-        var byName = new Dictionary<string, Material>();
+        instance = this;
         foreach (Swap swap in swaps)
         {
             if (!string.IsNullOrEmpty(swap.source) && swap.material != null)
                 byName[swap.source] = swap.material;
         }
+        SwapIn(FindObjectsByType<Renderer>(FindObjectsInactive.Include));
+    }
+
+    private void OnDestroy()
+    {
+        if (instance == this)
+            instance = null;
+    }
+
+    // A route loaded later (RouteSet.Load, when its line comes up): its surfaces swapped as it
+    // comes in, before anything else looks at it.
+    public static void Apply(GameObject root)
+    {
+        if (instance != null && root != null)
+            instance.SwapIn(root.GetComponentsInChildren<Renderer>(true));
+    }
+
+    private void SwapIn(Renderer[] renderers)
+    {
         if (byName.Count == 0)
             return;
-
         int swapped = 0;
-        foreach (Renderer renderer in FindObjectsByType<Renderer>(FindObjectsInactive.Include))
+        foreach (Renderer renderer in renderers)
         {
             Material[] materials = renderer.sharedMaterials;
             bool changed = false;

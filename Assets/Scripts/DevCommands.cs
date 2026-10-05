@@ -29,6 +29,9 @@ public class DevCommands : NetworkBehaviour
         OtherRoute,
         PassengerTrouble,
         TollAhead,
+        SummonCarHatch,
+        SummonCarCoupe,
+        SummonCarRally,
     }
 
     public static DevCommands Instance { get; private set; }
@@ -38,9 +41,10 @@ public class DevCommands : NetworkBehaviour
     public void Run(Command command) => RunServerRpc((byte)command);
 
     [Rpc(SendTo.Server)]
-    private void RunServerRpc(byte command)
+    private void RunServerRpc(byte command, RpcParams rpcParams = default)
     {
         Vehicle bus = FindBus();
+        ulong sender = rpcParams.Receive.SenderClientId;
         string done;
         switch ((Command)command)
         {
@@ -80,13 +84,17 @@ public class DevCommands : NetworkBehaviour
                 break;
             case Command.PowerDown:
             case Command.PowerUp:
-                if (bus == null)
+                // The vehicle the asker drives (a car too), else the bus.
+                Vehicle tuned = Vehicle.All.Find(v => v != null && v.IsOccupied && v.DriverClientId == sender) ?? bus;
+                if (tuned == null)
                 {
                     done = "yapılamadı (bulunamadı)";
                     break;
                 }
-                bus.ServerDevScalePower((Command)command == Command.PowerUp ? 1.25f : 0.8f);
-                done = $"Otobüs gücü: %{bus.PowerScale * 100f:0}";
+                int step = (Command)command == Command.PowerUp ? 100 : -100;
+                tuned.ServerDevAddPower(step, step);
+                string what = tuned.IsCar ? tuned.Car.Spec.Name : "Otobüs";
+                done = $"{what}: {tuned.Horsepower:0} hp ({tuned.ExtraHp:+0;-0;0}), tork {tuned.ExtraTorque:+0;-0;0} Nm";
                 break;
             case Command.AccidentAhead:
             case Command.BreakdownAhead:
@@ -110,6 +118,12 @@ public class DevCommands : NetworkBehaviour
             case Command.OtherRoute:
                 done = TripManager.Instance != null ? TripManager.Instance.ServerDevOtherRoute() : "yapılamadı (bulunamadı)";
                 break;
+            case Command.SummonCarHatch:
+            case Command.SummonCarCoupe:
+            case Command.SummonCarRally:
+                string id = (Command)command == Command.SummonCarHatch ? "Car_Hatch" : (Command)command == Command.SummonCarCoupe ? "Car_Coupe" : "Car_Rally";
+                done = SummonCar(id, rpcParams.Receive.SenderClientId);
+                break;
             default:
                 return;
         }
@@ -122,6 +136,39 @@ public class DevCommands : NetworkBehaviour
             return "yapılamadı (bulunamadı)";
         action(target);
         return message;
+    }
+
+    // The car, in front of the player who asked (5 m ahead, facing where they look) - to get
+    // in with E. Not inside a bus, not one somebody drives.
+    private static string SummonCar(string id, ulong clientId)
+    {
+        Car car = System.Array.Find(FindObjectsByType<Car>(), c => c.Id == id);
+        PlayerController player = PlayerController.OfClient(clientId);
+        if (car == null || player == null)
+            return "yapılamadı (bulunamadı)";
+        string name = car.Spec.Name;
+        if (car.TryGetComponent(out Vehicle vehicle) && vehicle.IsOccupied)
+            return $"{name} şu an sürülüyor";
+        Vector3 forward = Vector3.ProjectOnPlane(player.transform.forward, Vector3.up);
+        forward = forward.sqrMagnitude > 0.01f ? forward.normalized : Vector3.forward;
+        Vector3 spot = player.transform.position + forward * 5f;
+        float best = float.MaxValue;
+        Vector3 ground = Vector3.zero;
+        foreach (RaycastHit hit in Physics.RaycastAll(spot + Vector3.up * 4f, Vector3.down, 12f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.distance >= best || hit.collider.GetComponentInParent<PlayerController>() != null || hit.collider.GetComponentInParent<Car>() == car)
+                continue;
+            best = hit.distance;
+            ground = hit.point;
+            if (hit.collider.GetComponentInParent<Vehicle>() != null)
+                ground = Vector3.positiveInfinity; // a bus there: the roof or its cabin
+        }
+        if (best == float.MaxValue)
+            return $"{name} getirilemedi (önünde zemin yok)";
+        if (float.IsInfinity(ground.x))
+            return $"{name} getirilemedi (otobüsün dışında, boş bir yerde çağır)";
+        car.ServerPark(ground + Vector3.up * 0.1f, Quaternion.LookRotation(forward, Vector3.up) * Quaternion.Euler(0f, 90f, 0f)); // its front (-X) ahead
+        return $"{name} önüne getirildi - binmek için E";
     }
 
     private static Vehicle FindBus()

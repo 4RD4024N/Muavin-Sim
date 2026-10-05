@@ -37,11 +37,12 @@ public class RestStopCrowd : MonoBehaviour
                 tables.Add(t);
         }
 
-        // Seated: about half the seats, at least one at each table.
+        // Seated: about half the seats (fewer at a lower graphics quality - GraphicsQuality.CrowdShare).
+        float crowd = GraphicsQuality.CrowdShare;
         int person_ = 0;
         foreach (Transform seat in seats)
         {
-            if (random.NextDouble() > 0.45)
+            if (random.NextDouble() > 0.45 * crowd)
                 continue;
             GameObject sitter = Spawn(person, seat.position - Vector3.up * (HipHeight - 0.03f), seat.rotation, random, person_++);
             if (sitter == null)
@@ -67,7 +68,7 @@ public class RestStopCrowd : MonoBehaviour
 
         // Smoking by the building's corner (model space; its X may come mirrored).
         Vector3[] smokeSpots = { new Vector3(13.2f, 0.18f, 16.3f), new Vector3(14.1f, 0.18f, 17.1f) };
-        for (int i = 0; i < smokeSpots.Length; i++)
+        for (int i = 0; i < (crowd < 0.5f ? 1 : smokeSpots.Length); i++)
         {
             Vector3 local = new Vector3(smokeSpots[i].x * modelSide, smokeSpots[i].y, smokeSpots[i].z);
             Vector3 other = new Vector3(smokeSpots[1 - i].x * modelSide, 0.18f, smokeSpots[1 - i].z);
@@ -84,7 +85,7 @@ public class RestStopCrowd : MonoBehaviour
         // The queue at the market counter, facing it.
         if (market != null)
         {
-            int queue = 2 + random.Next(2);
+            int queue = Mathf.RoundToInt((2 + random.Next(2)) * crowd);
             for (int i = 0; i < queue; i++)
             {
                 Vector3 at = market.TransformPoint(new Vector3((float)(random.NextDouble() - 0.5) * 0.3f, 0f, -1.2f - i * 0.85f));
@@ -112,6 +113,7 @@ public class RestStopCrowd : MonoBehaviour
             Destroy(c);
         HumanAppearance appearance = copy.GetComponentInChildren<HumanAppearance>(true);
         appearance?.Apply(look, conductor: false);
+        LightProbesOff.Apply(copy);
         return copy;
     }
 

@@ -122,10 +122,12 @@ public class Vehicle : Interactable
     private BusFuel fuel;
     public VehicleWheel[] AllWheels => allWheels;
     private bool EngineDead => (engine != null && engine.Stalled) || (fuel != null && fuel.Empty);
-    // No limiter: the engine, the gearing and the air decide how fast it goes. Only a flat tire
-    // or a weak engine hold it back.
-    private float TopSpeed => Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : float.MaxValue,
-                                        engine != null ? engine.TopSpeedCap : float.MaxValue);
+    // No limiter by default: the engine, the gearing and the air decide how fast it goes. Only a
+    // flat tire or a weak engine hold it back - or the dash's speed limiter, switched on.
+    public const float LimiterKmh = 100f;
+    private float TopSpeed => Mathf.Min(Mathf.Min(tires != null && tires.AnyFlat ? tires.FlatSpeedCap : float.MaxValue,
+                                        engine != null ? engine.TopSpeedCap : float.MaxValue),
+                                        cabin.Limiter ? LimiterKmh / 3.6f : float.MaxValue);
 
     private readonly NetworkVariable<ulong> driverClientId = new NetworkVariable<ulong>(
         UnoccupiedSentinel,
@@ -191,10 +193,17 @@ public class Vehicle : Interactable
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private bool highBeam;
     private bool flashHeld;
-    // The engine's pull, scaled from the dev tools (P): 25% .. 300% of the bus's own.
-    private readonly NetworkVariable<float> netPowerScale = new NetworkVariable<float>(
-        1f, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
-    public float PowerScale => netPowerScale.Value;
+    // Added from the dev tools (P), 100 at a time: horsepower (the torque curve scaled so the
+    // peak power rises by as much) and torque (Nm across the whole rev range).
+    private readonly NetworkVariable<short> netExtraHp = new NetworkVariable<short>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<short> netExtraTorque = new NetworkVariable<short>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    public int ExtraHp => netExtraHp.Value;
+    public int ExtraTorque => netExtraTorque.Value;
+    // The engine's own horsepower (a bus's with its engine tune).
+    public float BaseHorsepower => car != null ? car.Spec.Horsepower : Spec.horsepower * Mods.PowerFactor;
+    public float Horsepower => BaseHorsepower + netExtraHp.Value;
     // What's fitted to this bus (BusMods, from BusLivery on every peer): engine tune, suspension.
     public BusMods.Set Mods { get; set; }
 
@@ -309,6 +318,12 @@ public class Vehicle : Interactable
         centerOfMassAboveAxles = 0.12f;
         retarderStages = 0;
         retarderMaxForce = 0f;
+        // Past its peak a car's tire slides on with less grip (a drift holds) - a bus's doesn't.
+        foreach (VehicleWheel wheel in allWheels)
+        {
+            if (wheel != null)
+                wheel.SlideGripShare = 0.72f;
+        }
     }
     public static event System.Action<Vehicle> SpecChanged;
 
@@ -324,10 +339,12 @@ public class Vehicle : Interactable
         SpecChanged?.Invoke(this);
     }
 
-    public void ServerDevScalePower(float factor)
+    public void ServerDevAddPower(int horsepower, int torque)
     {
-        if (IsServer)
-            netPowerScale.Value = Mathf.Clamp(Mathf.Round(netPowerScale.Value * factor * 100f) / 100f, 0.25f, 3f);
+        if (!IsServer)
+            return;
+        netExtraHp.Value = (short)Mathf.Clamp(netExtraHp.Value + horsepower, 50 - Mathf.RoundToInt(BaseHorsepower), 3000);
+        netExtraTorque.Value = (short)Mathf.Clamp(netExtraTorque.Value + torque, -3000, 5000);
     }
 
     // The cabin lights' switch on the dash: automatic (on after dark), on, off.
@@ -357,6 +374,10 @@ public class Vehicle : Interactable
         public bool AsrOff;       // traction control switched off
         public bool EspOff;       // stability control switched off
         public bool Washing;      // the washer squirting (a few seconds from its button)
+        public bool Limiter;      // the speed limiter (LimiterKmh)
+        public bool Kneel;        // air suspension lowered while standing
+        public bool ReadingLights; // the passengers' reading lamps
+        public bool Visor;        // the driver's sun visor down
 
         public const int LightsOff = 0, LightsPark = 1, LightsDipped = 2, LightsAuto = 3;
 
@@ -366,7 +387,8 @@ public class Vehicle : Interactable
             | (WindowLeft ? 1 << 4 : 0) | (WindowRight ? 1 << 5 : 0)
             | ((Mathf.Clamp(Temperature, TempMin, TempMax) - TempMin) & 15) << 6 | (Mathf.Clamp(Fan, 0, FanMax) & 7) << 10
             | (Lights & 3) << 13 | (FogFront ? 1 << 15 : 0) | (FogRear ? 1 << 16 : 0) | (Defrost ? 1 << 17 : 0)
-            | (AsrOff ? 1 << 18 : 0) | (EspOff ? 1 << 19 : 0) | (Washing ? 1 << 20 : 0);
+            | (AsrOff ? 1 << 18 : 0) | (EspOff ? 1 << 19 : 0) | (Washing ? 1 << 20 : 0)
+            | (Limiter ? 1 << 21 : 0) | (Kneel ? 1 << 22 : 0) | (ReadingLights ? 1 << 23 : 0) | (Visor ? 1 << 24 : 0);
 
         public static CabinSettings Unpack(int value) => new CabinSettings
         {
@@ -384,6 +406,10 @@ public class Vehicle : Interactable
             AsrOff = (value & 1 << 18) != 0,
             EspOff = (value & 1 << 19) != 0,
             Washing = (value & 1 << 20) != 0,
+            Limiter = (value & 1 << 21) != 0,
+            Kneel = (value & 1 << 22) != 0,
+            ReadingLights = (value & 1 << 23) != 0,
+            Visor = (value & 1 << 24) != 0,
         };
     }
     // Server-written: the start button asks (RequestEngineServerRpc); off whenever the driver
@@ -441,6 +467,8 @@ public class Vehicle : Interactable
     private CabinSettings cabin = CabinSettings.Default;
     private Signal signal;
     private bool hornHeld;
+    private float hornUntil, flashUntil; // a blast / a flash from the dash's stalk and rocker, timed
+    private float kneelAmount;           // how far the suspension has gone down (m), eased
     private int retarderStage;
     private float retarderForce;
     private float signalPeakSteer; // how far the wheel went the signalled way (self-cancel)
@@ -476,6 +504,10 @@ public class Vehicle : Interactable
     private float accelerator;
     private float brakeAmount;
     private bool handbrake;
+    // A car's handbrake held (Space): the rear wheels locked to throw the tail out - not the
+    // parking brake on the console (handbrake), which holds all four.
+    private bool carHandbrakeHeld;
+    private const float CarHandbrakeLateral = 0.3f; // a locked rear tire's share of its sideways grip
     // Cruise control (driver's machine only): the held speed in m/s, 0 when off.
     private float cruiseSpeed;
     private float cruiseThrottle;
@@ -515,6 +547,8 @@ public class Vehicle : Interactable
     public float EnginePowerKw => drivetrain.PowerKw;
     public float EngineLoad => drivetrain.Torque / 1350f;
     public float CruiseSpeed => cruiseSpeed;
+    // The cab's steering wheel (the stalks hang off its column - DashPanel).
+    public Transform SteeringWheelTransform => steeringWheel;
     // The engine runs once started with the dash's start button (DashPanel), someone at the wheel.
     public bool EngineRunning => IsOccupied && engineOn.Value && !EngineDead;
     public bool EngineSwitchedOn => engineOn.Value;
@@ -554,8 +588,30 @@ public class Vehicle : Interactable
     private float appliedFrequency;
     private float appliedDamping;
     private readonly Dictionary<VehicleWheel, float> driveShare = new Dictionary<VehicleWheel, float>();
+    // A car's: what the engine asked of each driven wheel before its differential held it to the
+    // tire's grip - more than the tire can take is a wheel spinning up (ASR, the tail stepping out).
+    private readonly Dictionary<VehicleWheel, float> driveAsked = new Dictionary<VehicleWheel, float>();
 
     public bool IsOccupied => driverClientId.Value != UnoccupiedSentinel;
+
+    // This machine's camera close enough to see the cab (its gauges, switches): what's only
+    // there to be looked at in it is left alone otherwise. Worked out once a frame.
+    private const float CabinViewDistance = 14f;
+    private int cameraNearFrame = -1;
+    private bool cameraNear;
+    public bool CameraNear
+    {
+        get
+        {
+            if (cameraNearFrame != Time.frameCount)
+            {
+                cameraNearFrame = Time.frameCount;
+                Camera view = Camera.main;
+                cameraNear = view != null && (view.transform.position - transform.position).sqrMagnitude < CabinViewDistance * CabinViewDistance;
+            }
+            return cameraNear;
+        }
+    }
     public ulong DriverClientId => driverClientId.Value;
     public bool IsDrivenByLocalPlayer => IsOccupied && NetworkManager.Singleton != null && driverClientId.Value == NetworkManager.Singleton.LocalClientId;
 
@@ -870,7 +926,10 @@ public class Vehicle : Interactable
         // Sat down at the wheel with the engine off: where the start button is.
         bool drivenHere = IsDrivenByLocalPlayer;
         if (drivenHere && !wasDrivenHere && !engineOn.Value)
-            TripHud.Toast("Motor kapalı - çalıştırmak için paneldeki MARŞ tuşuna bak, sol tıkla.");
+            TripHud.Toast(car != null ? "Motor kapalı - orta konsoldaki START tuşuna bak, sol tıkla."
+                : "Motor kapalı - çalıştırmak için paneldeki MARŞ tuşuna bak, sol tıkla.");
+        if (drivenHere && !wasDrivenHere && car != null)
+            TripHud.Toast("Drift: Space el freni (arka tekerler). Gazla kaydırmak için konsoldan ASR ve ESP'yi kapat.");
         wasDrivenHere = drivenHere;
 
         Keyboard keyboard = Keyboard.current;
@@ -879,7 +938,7 @@ public class Vehicle : Interactable
         if (!engineOn.Value && keyboard.wKey.isPressed && Time.time >= nextEngineHint && !UiFocus.GameInputBlocked)
         {
             nextEngineHint = Time.time + 6f;
-            TripHud.Toast("Motor çalışmıyor - paneldeki MARŞ tuşu.");
+            TripHud.Toast("Motor çalışmıyor - paneldeki MARŞ tuşu (eski otobüslerde kontak anahtarı).");
         }
 
         // A menu or a text field has the keys (and the scroll wheel): the controls are let go.
@@ -887,6 +946,7 @@ public class Vehicle : Interactable
         {
             hornHeld = false;
             flashHeld = false;
+            carHandbrakeHeld = false;
         }
         else
             ReadDriverKeys(keyboard);
@@ -895,6 +955,7 @@ public class Vehicle : Interactable
 
     private void ReadDriverKeys(Keyboard keyboard)
     {
+        carHandbrakeHeld = car != null && keyboard.spaceKey.isPressed;
         if (keyboard.qKey.wasPressedThisFrame)
             RequestToggleRoadServerRpc();
         if (keyboard.leftShiftKey.wasPressedThisFrame || keyboard.rightShiftKey.wasPressedThisFrame)
@@ -910,14 +971,14 @@ public class Vehicle : Interactable
             SetSignal(signal == Signal.Left ? Signal.Off : Signal.Left);
         if (keyboard.xKey.wasPressedThisFrame)
             SetSignal(signal == Signal.Right ? Signal.Off : Signal.Right);
-        hornHeld = keyboard.kKey.isPressed;
+        hornHeld = keyboard.kKey.isPressed || Time.time < hornUntil;
         if (keyboard.uKey.wasPressedThisFrame)
             highBeam = !highBeam;
-        flashHeld = keyboard.yKey.isPressed;
+        flashHeld = keyboard.yKey.isPressed || Time.time < flashUntil;
 
         // Retarder stalk: wheel down pulls it a stage further, up eases it, J throws it off
-        // (not while the wheel turns a knob on the dash).
-        float scroll = Mouse.current != null && !DashScrollCaptured ? Mouse.current.scroll.ReadValue().y : 0f;
+        // (not while the wheel turns a knob on the dash, or zooms the view with the right button).
+        float scroll = Mouse.current != null && !DashScrollCaptured && !PlayerController.ZoomHeld ? Mouse.current.scroll.ReadValue().y : 0f;
         if (scroll < -0.1f)
             retarderStage = Mathf.Min(retarderStages, retarderStage + 1);
         else if (scroll > 0.1f)
@@ -998,6 +1059,47 @@ public class Vehicle : Interactable
     {
         if (IsDrivenByLocalPlayer)
             RequestEngineServerRpc();
+    }
+
+    // The cruise stalk's end button: hold this speed / let go.
+    public void DriverToggleCruise()
+    {
+        if (IsDrivenByLocalPlayer)
+            ToggleCruise();
+    }
+
+    // The stalk's up / down: the held speed by 'deltaKmh'; with it off, it holds the speed now.
+    public void DriverAdjustCruise(float deltaKmh)
+    {
+        if (!IsDrivenByLocalPlayer)
+            return;
+        if (cruiseSpeed <= 0f)
+        {
+            ToggleCruise();
+            return;
+        }
+        cruiseSpeed = Mathf.Max(cruiseMinSpeed, cruiseSpeed + deltaKmh / 3.6f);
+    }
+
+    // The indicator stalk: the signal on that side, or off again when it was already on.
+    public void DriverSetSignal(Signal value)
+    {
+        if (IsDrivenByLocalPlayer)
+            SetSignal(signal == value ? Signal.Off : value);
+    }
+
+    // The stalk pulled: a flash of the high beam.
+    public void DriverFlash()
+    {
+        if (IsDrivenByLocalPlayer)
+            flashUntil = Time.time + 0.5f;
+    }
+
+    // The dash's air-horn rocker: a long blast.
+    public void DriverAirHorn()
+    {
+        if (IsDrivenByLocalPlayer)
+            hornUntil = Time.time + 1.1f;
     }
 
     // The washer's button: a few seconds of squirting (the wipers come on with it - BusWipers).
@@ -1310,6 +1412,16 @@ public class Vehicle : Interactable
             }
             return;
         }
+
+        // Kneeling: the air suspension let down 6 cm while the bus stands (the dash's rocker),
+        // back up as it moves off - eased, as the bags fill and empty.
+        float kneelTarget = cabin.Kneel && Mathf.Abs(ForwardSpeed) < 1f ? 0.06f : 0f;
+        kneelAmount = Mathf.MoveTowards(kneelAmount, kneelTarget, 0.04f * dt);
+        foreach (VehicleWheel wheel in allWheels)
+        {
+            if (wheel != null)
+                wheel.Kneel = kneelAmount;
+        }
         lastPosition = transform.position;
         UpdateLoadMass();
         bool spinModel = TireModel.Advanced;
@@ -1409,7 +1521,16 @@ public class Vehicle : Interactable
         float engineSideSpeed = spinModelOn ? DrivenTreadSpeed(forwardSpeed) : forwardSpeed;
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && EngineRunning,
             engineSideSpeed, DriveWheelRadius, dt);
-        drive *= netPowerScale.Value * (car != null ? 1f : Spec.PowerFactor * Mods.PowerFactor);
+        float engineFactor = car != null ? 1f : Spec.PowerFactor * Mods.PowerFactor;
+        float crank = drivetrain.Torque * engineFactor;
+        if (crank > 1f && (netExtraHp.Value != 0 || netExtraTorque.Value != 0))
+        {
+            // The dev tools' extra horsepower and torque, on the throttle as it's pressed.
+            float tuned = crank * Horsepower / Mathf.Max(1f, BaseHorsepower) + netExtraTorque.Value * accelerator;
+            drive *= engineFactor * Mathf.Max(0f, tuned) / crank;
+        }
+        else
+            drive *= engineFactor;
 
         // Retarder: holds the bus back through the driveline while off the throttle.
         // Off as soon as the gas pedal is touched (even when the limiter gives no throttle).
@@ -1476,6 +1597,7 @@ public class Vehicle : Interactable
 
         // Step 2: engine force goes out through each driven axle's differential.
         driveShare.Clear();
+        driveAsked.Clear();
         int drivenWheelCount = 0;
         foreach (VehicleWheel[] axle in drivenAxles)
             drivenWheelCount += axle.Length;
@@ -1495,6 +1617,11 @@ public class Vehicle : Interactable
                         axles++;
                 }
                 drivePerWheel = drive * axleShare / Mathf.Max(1, axles) / axle.Length;
+            }
+            if (car != null)
+            {
+                foreach (VehicleWheel wheel in axle)
+                    driveAsked[wheel] = drivePerWheel;
             }
             if (axle.Length == 2 && spinModelOn)
             {
@@ -1516,22 +1643,36 @@ public class Vehicle : Interactable
 
         brake = Mathf.Max(brake, TractionAndStability(hullUp, hullForward, forwardSpeed, driving, groundedCount, wheelCount));
 
+        // A car's handbrake: on the rear wheels only, past the anti-lock - locked, they slide.
+        bool yanked = carHandbrakeHeld && driving;
+        int rearCount = 0;
+        foreach (VehicleWheel wheel in allWheels)
+        {
+            if (wheel != null && !wheel.IsSteerable)
+                rearCount++;
+        }
         foreach (VehicleWheel wheel in allWheels)
         {
             if (wheel == null)
                 continue;
 
             driveShare.TryGetValue(wheel, out float wheelDrive);
+            bool locked = yanked && !wheel.IsSteerable;
+            float wheelBrake = brake / wheelCount + (locked ? handbrakeForce / Mathf.Max(1, rearCount) : 0f);
             if (spinModelOn)
             {
                 bool drivenWheel = drivenSet.Contains(wheel);
                 float spinMass = SpinMass(wheel, drivenWheel);
-                if (wheel.ApplyTireForcesWithSpin(body, hullUp, wheelDrive, brake / wheelCount, massShare, dt, pitchTransfer, rollTransfer,
-                        spinMass, drivenWheel && !cabin.AsrOff, true))
+                if (wheel.ApplyTireForcesWithSpin(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchTransfer, rollTransfer,
+                        spinMass, drivenWheel && !cabin.AsrOff, !locked))
                     asrUntil = Time.time + 0.4f;
             }
             else
-                wheel.ApplyTireForces(body, hullUp, wheelDrive, brake / wheelCount, massShare, dt, pitchTransfer, rollTransfer);
+            {
+                if (locked && Mathf.Abs(wheel.ForwardSpeed) > 2f)
+                    wheel.LateralScale *= CarHandbrakeLateral;
+                wheel.ApplyTireForces(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchTransfer, rollTransfer);
+            }
             wheel.UpdateVisual(hullForward, hullUp, dt);
         }
 
@@ -1563,7 +1704,8 @@ public class Vehicle : Interactable
             foreach (KeyValuePair<VehicleWheel, float> share in driveShare)
             {
                 VehicleWheel wheel = share.Key;
-                if (wheel != null && wheel.IsGrounded && Mathf.Abs(share.Value) > wheel.LongitudinalLimit * 1.02f)
+                float asked = driveAsked.TryGetValue(wheel, out float askedOf) ? askedOf : share.Value;
+                if (wheel != null && wheel.IsGrounded && Mathf.Abs(asked) > wheel.LongitudinalLimit * 1.02f)
                     spinning.Add(wheel);
             }
         }
@@ -1579,10 +1721,18 @@ public class Vehicle : Interactable
                 bool digging = road < 0.6f && Mathf.Abs(forwardSpeed) < 3f;
                 wheel.TractionScale = digging ? 1.12f : 0.8f;
                 wheel.LateralScale = digging ? 0.8f : 0.45f;
+                if (car != null && !digging && driveAsked.TryGetValue(wheel, out float asked))
+                {
+                    // The harder a car's tire is asked past its grip, the more of its sideways
+                    // grip goes: a touch of throttle steps the tail out, full throttle swings it.
+                    float over = Mathf.Abs(asked) / Mathf.Max(1f, wheel.LongitudinalLimit);
+                    wheel.LateralScale = Mathf.Lerp(0.85f, 0.3f, Mathf.InverseLerp(1f, 2f, over));
+                    wheel.TractionScale = 0.85f;
+                }
             }
         }
 
-        if (settings.EspOff || Mathf.Abs(forwardSpeed) < 5f || groundedCount < wheelCount / 2)
+        if (settings.EspOff || carHandbrakeHeld || Mathf.Abs(forwardSpeed) < 5f || groundedCount < wheelCount / 2)
             return 0f;
         Vector3 hullRight = Vector3.Cross(hullUp, hullForward);
         float sideways = Vector3.Dot(body.linearVelocity, hullRight);

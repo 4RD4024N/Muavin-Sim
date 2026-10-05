@@ -157,9 +157,10 @@ public class StreetLights : MonoBehaviour
             nearest.Add((d, head));
         }
         nearest.Sort((a, b) => a.d.CompareTo(b.d));
+        int lit = Mathf.Min(pool.Count, GraphicsQuality.StreetLights); // fewer at a lower graphics quality
         for (int i = 0; i < pool.Count; i++)
         {
-            bool used = i < nearest.Count;
+            bool used = i < nearest.Count && i < lit;
             pool[i].enabled = used;
             if (used)
                 pool[i].transform.position = nearest[i].p;

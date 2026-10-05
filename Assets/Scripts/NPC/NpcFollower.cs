@@ -470,10 +470,22 @@ public class NpcFollower : MonoBehaviour
         return desired;
     }
 
+    // Standing still on the ground (waiting at the stop): the controller's sweep for gravity
+    // only now and then - every step it cost a physics query per waiting passenger for nothing.
+    private const int IdleMoveEvery = 10;
+    private int idleSteps;
+
     private void MoveAndFace(Vector3 moveDirection, float speed)
     {
         if (!controller.enabled)
             return;
+        if (moveDirection.sqrMagnitude <= 0.0001f && controller.isGrounded)
+        {
+            if (++idleSteps % IdleMoveEvery != 0)
+                return;
+        }
+        else
+            idleSteps = 0;
 
         if (controller.isGrounded && verticalVelocity.y < 0f)
             verticalVelocity.y = -2f;

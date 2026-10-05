@@ -117,3 +117,4 @@ InitTestScene*.unity*
 .claude/
 .neuvikon-session.*
 /graphify-out/
+PerfReport.txt

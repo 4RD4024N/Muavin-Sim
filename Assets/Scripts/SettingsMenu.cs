@@ -30,7 +30,9 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Text distanceValueText;
     [SerializeField] private Button headBobButton;
     private Button tireModelButton;
+    private Button graphicsButton;
     private Button shaderRecordButton;
+    private Button perfButton;
     [SerializeField] private Button namesButton;
     [SerializeField] private Button resumeButton;
     [SerializeField] private Button controlsButton;
@@ -110,6 +112,12 @@ public class SettingsMenu : MonoBehaviour
             tireModelButton.transform.SetSiblingIndex(headBobButton.transform.GetSiblingIndex() + 1);
             tireModelButton.onClick.RemoveAllListeners();
             tireModelButton.onClick.AddListener(() => { TireModel.Advanced = !TireModel.Advanced; UpdateLabels(); });
+
+            // The graphics quality (GraphicsQuality): Düşük / Orta / Yüksek, in turn.
+            graphicsButton = Instantiate(headBobButton.gameObject, headBobButton.transform.parent).GetComponent<Button>();
+            graphicsButton.transform.SetSiblingIndex(headBobButton.transform.GetSiblingIndex());
+            graphicsButton.onClick.RemoveAllListeners();
+            graphicsButton.onClick.AddListener(() => { GraphicsQuality.Cycle(); UpdateLabels(); });
         }
         namesButton?.onClick.AddListener(() => { PlayerNetInfo.ShowNames = !PlayerNetInfo.ShowNames; UpdateLabels(); });
         settingsCard = settingsRoot.transform.Find("SettingsCard") as RectTransform;
@@ -171,12 +179,25 @@ public class SettingsMenu : MonoBehaviour
             hourSlider.maxValue = 24f;
             hourSlider.onValueChanged.AddListener(value => WorldEnvironment.Instance?.SetHourServerRpc(value));
         }
+        RelabelPowerButtons();
         AddDevExtras();
         // Taller than the screen (900 high): the rows scroll inside the card instead of running
         // off its bottom.
         MakeScrollable(devRoot.transform.Find("DevCard") as RectTransform, 840f);
         MakeScrollable(settingsCard, 860f); // with the Steam button it may not fit either
         UpdateLabels();
+    }
+
+    // The scene's panel was built with "Güç -%20 / +%25": now 100 hp and 100 Nm at a time.
+    private void RelabelPowerButtons()
+    {
+        foreach ((DevCommands.Command command, string label) in new[] { (DevCommands.Command.PowerDown, "-100 hp / -100 Nm"), (DevCommands.Command.PowerUp, "+100 hp / +100 Nm") })
+        {
+            int i = (int)command;
+            Text text = i < commandButtons.Length && commandButtons[i] != null ? commandButtons[i].GetComponentInChildren<Text>() : null;
+            if (text != null)
+                text.text = label;
+        }
     }
 
     // Tools added after the scene's panel was built: snow, and the road's events.
@@ -195,6 +216,8 @@ public class SettingsMenu : MonoBehaviour
         AddCommandRow(row, (DevCommands.Command.RoadsideStopAhead, "Ara durak (ileride)"), (DevCommands.Command.LosePassenger, "Yolcu kaybolsun"));
         AddCommandRow(row, (DevCommands.Command.SkipAhead, "10 km ileri"), (DevCommands.Command.OtherRoute, "Diğer güzergâh"));
         AddCommandRow(row, (DevCommands.Command.PassengerTrouble, "Yolcu olayı"), (DevCommands.Command.TollAhead, "Gişe (ileride)"));
+        AddCommandRow(row, (DevCommands.Command.SummonCarHatch, "Şimşek GTi getir"), (DevCommands.Command.SummonCarCoupe, "Kartal GT getir"));
+        AddCommandRow(row, (DevCommands.Command.SummonCarRally, "Boran RS getir"));
 
         // Recording the shaders a play-through uses, to make them in advance (ShaderWarmup).
         Transform shaderRow = Instantiate(row.gameObject, row.parent).transform;
@@ -209,6 +232,22 @@ public class SettingsMenu : MonoBehaviour
         {
             shaderRecordButton = shaderButtons[0];
             shaderRecordButton.onClick.AddListener(() => { ShaderWarmup.ToggleRecording(); UpdateLabels(); });
+        }
+
+        // The game measured from start to stop, the report written to a file (PerfCapture) -
+        // works in a build.
+        Transform perfRow = Instantiate(row.gameObject, row.parent).transform;
+        perfRow.SetSiblingIndex(shaderRow.GetSiblingIndex() + 1);
+        Button[] perfButtons = perfRow.GetComponentsInChildren<Button>(true);
+        for (int i = 0; i < perfButtons.Length; i++)
+        {
+            perfButtons[i].onClick.RemoveAllListeners();
+            perfButtons[i].gameObject.SetActive(i == 0);
+        }
+        if (perfButtons.Length > 0)
+        {
+            perfButton = perfButtons[0];
+            perfButton.onClick.AddListener(() => { PerfCapture.Toggle(); UpdateLabels(); });
         }
     }
 
@@ -420,6 +459,12 @@ public class SettingsMenu : MonoBehaviour
         Text shaderLabel = shaderRecordButton != null ? shaderRecordButton.GetComponentInChildren<Text>() : null;
         if (shaderLabel != null)
             shaderLabel.text = ShaderWarmup.Recording ? "Shader kaydını bitir (kaydediliyor...)" : "Shader kaydı başlat";
+        Text perfLabel = perfButton != null ? perfButton.GetComponentInChildren<Text>() : null;
+        if (perfLabel != null)
+            perfLabel.text = PerfCapture.Running ? "Performans ölçümünü bitir (ölçülüyor...)" : "Performans ölçümü başlat";
+        Text graphicsLabel = graphicsButton != null ? graphicsButton.GetComponentInChildren<Text>() : null;
+        if (graphicsLabel != null)
+            graphicsLabel.text = $"Grafik kalitesi: {GraphicsQuality.Name(GraphicsQuality.Current)}";
         Text tireLabel = tireModelButton != null ? tireModelButton.GetComponentInChildren<Text>() : null;
         if (tireLabel != null)
             tireLabel.text = $"Lastik fiziği: {(TireModel.Advanced ? "Teker hızlı (deneysel)" : "Klasik")}";
