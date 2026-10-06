@@ -5273,6 +5273,12 @@ public static class PlayerSceneSetup
             new DrinkProps.HeldModel { drink = DrinkType.Cake, model = LoadModel(CakeModelPath), height = 0.03f },
             new DrinkProps.HeldModel { drink = DrinkType.Juice, model = LoadModel(JuiceBoxModelPath), height = 0.101f },
             new DrinkProps.HeldModel { drink = DrinkType.Soda, model = LoadModel(SodaBottleModelPath), height = 0.13f },
+            // The coffee in its cup: a column inside the cup's walls, below the rim.
+            new DrinkProps.HeldModel
+            {
+                drink = DrinkType.Coffee, model = LoadModel(CoffeeCupModelPath), height = 0.085f,
+                liquidBottom = 0.02f, liquidTop = 0.07f, liquidDiameter = 0.055f, // inside the cup's narrower lower walls
+            },
             new DrinkProps.HeldModel { drink = DrinkType.Supplies, model = LoadModel(SupplyCrateModelPath), height = 0.22f },
             new DrinkProps.HeldModel { drink = DrinkType.CounterRefill, model = LoadModel(DepotCrateModelPath), height = 0.164f },
         };
@@ -5280,6 +5286,10 @@ public static class PlayerSceneSetup
     }
 
     public const string KettleModelPath = "Assets/Models/equipments/Kettle.glb";
+    public const string CoffeeMachineModelPath = "Assets/Models/equipments/CoffeeMachine.glb";
+    public const string CoffeeCupModelPath = "Assets/Models/equipments/CoffeeCup.glb";
+    public const string CoffeePodModelPath = "Assets/Resources/DepotPicker/CoffeePod.glb";
+    public const string GalleyBinModelPath = "Assets/Models/equipments/GalleyBin.glb";
     public const string CupModelPath = "Assets/Models/equipments/Cartoon_Cup.glb";
     public const float CupHeight = 0.09f;
     public const string CologneModelPath = "Assets/Models/equipments/Cologne.glb";
@@ -5326,6 +5336,7 @@ public static class PlayerSceneSetup
             ("CakeDispenser", DrinkType.Cake, "E - Kek al"),
             ("JuiceDispenser", DrinkType.Juice, "E - Meyve suyu al"),
             ("SodaDispenser", DrinkType.Soda, "E - Soda al"),
+            ("CoffeeDispenser", DrinkType.Coffee, "E - Kahve yap"),
         };
         float width = g.size.x / stands.Length;
         for (int i = 0; i < stands.Length; i++)
@@ -5333,8 +5344,44 @@ public static class PlayerSceneSetup
             Bounds section = new Bounds();
             section.SetMinMax(new Vector3(g.min.x + width * i, floorY, g.min.z), new Vector3(g.min.x + width * (i + 1), top, g.max.z));
             CreateDispenser(bus, stands[i].name, stands[i].drink, section, false,
-                new Vector3(section.center.x, top, propsZ), stands[i].prompt);
+                new Vector3(section.center.x, top, propsZ), stands[i].prompt, aisleSide);
         }
+
+        // The waste flap low in the counter's aisle side, under the first section (GalleyBin):
+        // the collected empties go in here.
+        float aisleFace = aisleSide > 0f ? g.max.z : g.min.z;
+        GameObject bin = new GameObject("GalleyBin");
+        bin.transform.SetParent(bus, false);
+        bin.transform.position = new Vector3(g.min.x + width * 0.5f, floorY + 0.32f, aisleFace + aisleSide * 0.025f);
+        bin.transform.rotation = Quaternion.LookRotation(new Vector3(0f, 0f, aisleSide), Vector3.up);
+        Vector3 lossyBin = bus.lossyScale;
+        bin.transform.localScale = new Vector3(1f / lossyBin.x, 1f / lossyBin.y, 1f / lossyBin.z);
+        BoxCollider binBox = bin.AddComponent<BoxCollider>();
+        binBox.size = new Vector3(Mathf.Min(width * 0.85f, 0.32f), 0.4f, 0.05f);
+        GameObject binModel = LoadModel(GalleyBinModelPath);
+        if (binModel != null)
+        {
+            GameObject flap = ModelFit.Instantiate(binModel, bin.transform, 0.4f, null, "BinFlap");
+            flap.transform.localPosition = new Vector3(0f, -0.2f, 0f);
+            // Its face (Point_Front) turned out to the aisle (the bin's +Z).
+            Transform face = FindDeep(flap.transform, "Point_Front");
+            if (face != null)
+            {
+                Vector3 out_ = bin.transform.InverseTransformPoint(face.position) - flap.transform.localPosition;
+                out_.y = 0f;
+                if (out_.sqrMagnitude > 1e-6f)
+                    flap.transform.localRotation = Quaternion.FromToRotation(out_.normalized, Vector3.forward) * flap.transform.localRotation;
+            }
+        }
+        else
+        {
+            GameObject plate = Primitive(PrimitiveType.Cube, bin.transform, new Vector3(binBox.size.x, 0.4f, 0.012f), new Color(0.7f, 0.72f, 0.75f));
+            plate.transform.localPosition = Vector3.zero;
+            GameObject slot = Primitive(PrimitiveType.Cube, bin.transform, new Vector3(binBox.size.x * 0.7f, 0.06f, 0.014f), new Color(0.08f, 0.08f, 0.09f));
+            slot.transform.localPosition = new Vector3(0f, 0.12f, 0.002f);
+        }
+        GalleyBin binUse = bin.AddComponent<GalleyBin>();
+        SetPrompt(binUse, "E - Çöp");
     }
 
     // A free-standing serving stand (for a bus model without a galley).
@@ -5349,7 +5396,8 @@ public static class PlayerSceneSetup
     // or an invisible one over part of the model) and what's on it - the kettle and tea
     // glasses, a water jug and cups, cologne bottles - around propsWorld. Built in world units
     // under a root that cancels the bus scale.
-    private static void CreateDispenser(Transform bus, string name, DrinkType drink, Bounds counterWorld, bool visibleCounter, Vector3 propsWorld, string prompt)
+    // 'aisleSide': which way along the bus's Z the aisle is from the counter (+1 / -1).
+    private static void CreateDispenser(Transform bus, string name, DrinkType drink, Bounds counterWorld, bool visibleCounter, Vector3 propsWorld, string prompt, float aisleSide = -1f)
     {
         GameObject root = new GameObject(name);
         root.transform.SetParent(bus, false);
@@ -5406,6 +5454,12 @@ public static class PlayerSceneSetup
                     PlaceProp(ModelFit.Instantiate(kettleModel, top, 0.26f, null, "Kettle"), new Vector3(0f, 0f, -0.1f));
                 else
                     PlaceProp(Primitive(PrimitiveType.Cylinder, top, new Vector3(0.16f, 0.13f, 0.16f), Color.gray), new Vector3(0f, 0.13f, -0.1f));
+                // The kettle is used on its own (TeaKettle): water on, brew, a stale pot out.
+                GameObject kettleUse = new GameObject("KettleUse");
+                kettleUse.transform.SetParent(top, false);
+                kettleUse.transform.localPosition = new Vector3(0f, 0.14f, -0.1f);
+                kettleUse.AddComponent<BoxCollider>().size = new Vector3(0.2f, 0.28f, 0.2f);
+                SetPrompt(kettleUse.AddComponent<TeaKettle>(), "E - Çaydanlık");
                 GameObject teaGlass = LoadModel(TeaGlassModelPath);
                 if (teaGlass != null)
                     AddModels(items, teaGlass, TeaGlassHeight, null, "TeaGlass", new Vector3(0f, 0f, 0.06f), new Vector3(0f, 0f, 0.175f), new Vector3(0f, 0f, 0.29f));
@@ -5439,6 +5493,58 @@ public static class PlayerSceneSetup
                 AddItems(items, drink, JuiceBoxModelPath, 0.101f, null,
                     new Vector3(0f, trayFloor, -0.08f), new Vector3(0f, trayFloor, 0f), new Vector3(0f, trayFloor, 0.08f));
                 break;
+            case DrinkType.Coffee:
+            {
+                // The capsule machine at the back, its spout and the finished cup (Point_Cup,
+                // GalleyAppliances) towards the aisle, the capsules in front of it.
+                float toAisle = aisleSide >= 0f ? 1f : -1f;
+                GameObject machineModel = LoadModel(CoffeeMachineModelPath);
+                GameObject machine;
+                if (machineModel != null)
+                    machine = ModelFit.Instantiate(machineModel, top, 0.3f, null, "CoffeeMachine");
+                else
+                {
+                    // Built facing +Z, turned to the aisle below.
+                    machine = new GameObject("CoffeeMachine");
+                    machine.transform.SetParent(top, false);
+                    Color body = new Color(0.12f, 0.12f, 0.13f), steel = new Color(0.6f, 0.62f, 0.65f);
+                    Primitive(PrimitiveType.Cube, machine.transform, new Vector3(0.14f, 0.3f, 0.1f), body).transform.localPosition = new Vector3(0f, 0.15f, -0.03f);
+                    Primitive(PrimitiveType.Cube, machine.transform, new Vector3(0.11f, 0.012f, 0.08f), steel).transform.localPosition = new Vector3(0f, 0.006f, 0.055f);
+                    Primitive(PrimitiveType.Cube, machine.transform, new Vector3(0.14f, 0.07f, 0.09f), body).transform.localPosition = new Vector3(0f, 0.265f, 0.06f);
+                    Primitive(PrimitiveType.Cylinder, machine.transform, new Vector3(0.02f, 0.012f, 0.02f), steel).transform.localPosition = new Vector3(0f, 0.218f, 0.07f);
+                    Transform placeholderCup = new GameObject("Point_Cup").transform;
+                    placeholderCup.SetParent(machine.transform, false);
+                    placeholderCup.localPosition = new Vector3(0f, 0.012f, 0.065f);
+                    machine.transform.localRotation = Quaternion.Euler(0f, toAisle > 0f ? 0f : 180f, 0f);
+                }
+                PlaceProp(machine, new Vector3(0f, 0f, -toAisle * 0.11f));
+                Transform cup = FindDeep(machine.transform, "Point_Cup");
+                if (cup != null && machineModel != null)
+                {
+                    // Its spout turned to the aisle, whichever way it was made.
+                    Vector3 toCup = top.InverseTransformPoint(cup.position) - machine.transform.localPosition;
+                    toCup.y = 0f;
+                    if (toCup.sqrMagnitude > 1e-6f)
+                        machine.transform.localRotation = Quaternion.FromToRotation(toCup.normalized, new Vector3(0f, 0f, toAisle)) * machine.transform.localRotation;
+                }
+                if (cup == null)
+                {
+                    cup = new GameObject("Point_Cup").transform;
+                    cup.SetParent(top, false);
+                    cup.localPosition = new Vector3(0f, 0.012f, -toAisle * 0.11f + toAisle * 0.075f);
+                }
+                if (LoadModel(CoffeePodModelPath) == null)
+                {
+                    // Small capsules (AddItems' stand-in is a bottle-sized cylinder).
+                    foreach (Vector3 at in new[] { new Vector3(-0.03f, 0f, toAisle * 0.1f), new Vector3(0.03f, 0f, toAisle * 0.1f), new Vector3(-0.03f, 0f, toAisle * 0.16f), new Vector3(0.03f, 0f, toAisle * 0.16f) })
+                        PlaceProp(Primitive(PrimitiveType.Cylinder, items, new Vector3(0.036f, 0.016f, 0.036f), DrinkTypes.DisplayColor(DrinkType.Coffee)), at + Vector3.up * 0.016f);
+                }
+                else
+                AddItems(items, drink, CoffeePodModelPath, 0.032f, null,
+                    new Vector3(-0.03f, 0f, toAisle * 0.1f), new Vector3(0.03f, 0f, toAisle * 0.1f),
+                    new Vector3(-0.03f, 0f, toAisle * 0.16f), new Vector3(0.03f, 0f, toAisle * 0.16f));
+                break;
+            }
             default:
                 AddItems(items, drink, SodaBottleModelPath, 0.13f, null, new Vector3(0f, 0f, -0.06f), Vector3.zero, new Vector3(0f, 0f, 0.06f));
                 break;

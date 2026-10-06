@@ -255,6 +255,27 @@ public class Vehicle : Interactable
     private Car car;
     public bool IsCar => car != null;
     public Car Car => car;
+
+    // The hull as a box in the world - its middle, its front (local -X), its right (local +Z)
+    // and half its length and width - for the traffic to keep clear of; false without one.
+    public bool HullBox(out Vector3 center, out Vector3 forward, out Vector3 right, out float halfLength, out float halfWidth)
+    {
+        Transform t = hullExtents != null ? hullExtents.transform : transform;
+        forward = -t.right;
+        right = t.forward;
+        if (hullExtents == null)
+        {
+            center = transform.position;
+            halfLength = IsCar ? 2.3f : 6.7f;
+            halfWidth = IsCar ? 0.95f : 1.27f;
+            return false;
+        }
+        Vector3 scale = t.lossyScale;
+        center = t.TransformPoint(hullExtents.center);
+        halfLength = Mathf.Abs(hullExtents.size.x * scale.x) * 0.5f;
+        halfWidth = Mathf.Abs(hullExtents.size.z * scale.z) * 0.5f;
+        return true;
+    }
     // How it sounds and whether it's battery-driven: the car's own, or the bus's (BusCatalog).
     public BusCatalog.Voice Voice => car != null ? car.Spec.Voice : Spec.voice;
     public bool IsElectric => car == null && Spec.electric;

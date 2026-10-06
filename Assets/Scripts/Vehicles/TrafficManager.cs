@@ -83,6 +83,8 @@ public class TrafficManager : NetworkBehaviour
     };
 
     public const byte FlagBrake = 1, FlagSignalLeft = 2, FlagSignalRight = 4, FlagSiren = 8;
+    public const byte FlagFlash = 16, FlagHorn = 32; // a flash of the headlights, a toot of the horn
+    private const byte LitFlash = 64;                // the headlights up bright (the flash's pattern)
     private const byte LitSirenRed = 16, LitBeacon = 32; // what the lamps show only, not synced
     // Red-red then blue-blue, a quick double flash each.
     public static bool SirenRedPhase(float time) => Mathf.Repeat(time, 0.8f) < 0.4f;
@@ -116,6 +118,12 @@ public class TrafficManager : NetworkBehaviour
     private float[] signalFor;
     private float[] lateralSpeed;
     private bool[] siren;          // an emergency vehicle on a call
+    // Manners (server): seconds left of moving over to the right for a player who asked (horn or
+    // flash from behind), of staying right after it, of a slow truck's "clear, go round" right
+    // blinker, of a flash of the lights and of a toot; the wait before tooting again; how long
+    // it's stood behind a player's vehicle; and whether it's flashed at someone's high beams.
+    private float[] yieldFor, keepRightFor, courtesyFor, flashFor, hornFor, hornCooldown, blockedFor;
+    private bool[] flashedAtBeam;
     private float[] heldUpByBus;   // seconds such a one has been stuck behind the bus
     private bool[] warnedBus;
     private const float GiveUpAfter = 40f;
@@ -137,6 +145,8 @@ public class TrafficManager : NetworkBehaviour
         public float netLateral, netLateralRaw; // the server's sideways place, carried on between updates
         public float lateralRate;               // sideways speed shown (eased)
         public byte litFlags = 255; // what the lamps last showed (brake, signals, blink phase)
+        public float flashStart = -10f; // when its last flash of the headlights began (shown here)
+        public bool honking;            // its horn flag as last seen
         public Rigidbody body;
         public Transform[] wheels;
         public float wheelRadius = 0.33f;
@@ -174,37 +184,35 @@ public class TrafficManager : NetworkBehaviour
     private Vector3 busCenter, busForward, busRight;
     private float busHalfLength, busHalfWidth;
 
+    // Server, each step: every vehicle the players have in the world (the bus, the cars, a bus
+    // parked at the terminal) as a box, for the traffic to keep clear of wherever it stands.
+    private struct Obstacle
+    {
+        public Vehicle vehicle;
+        public Vector3 center, forward, right, velocity;
+        public float halfLength, halfWidth, reach;
+    }
+
+    // Where a player's driven vehicle is along the route (looked up a few times a second, each
+    // with its own search hint): its distance, sideways place, and which way it's heading (+1
+    // our way, -1 the oncoming way, 0 across or off the road).
+    private class RouteSpot
+    {
+        public int hint;
+        public float progress, lateral, nextLookup, nextWide;
+        public int way;
+        public byte signals; // horn 1, flash 2, as last seen
+    }
+    private readonly Dictionary<Vehicle, RouteSpot> spots = new Dictionary<Vehicle, RouteSpot>();
+    private readonly List<Obstacle> obstacles = new List<Obstacle>();
+    private readonly List<int> nearObstacles = new List<int>();
+
     private RoadGenerator Road => RoadGenerator.Instance != null && RoadGenerator.Instance.IsFixedRoute ? RoadGenerator.Instance : null;
 
     private void Awake()
     {
         cars = new NetworkList<Car>();
         Instance = this;
-    }
-
-    // Server: the bus sounded its horn - the car ahead of it in its lane moves over if it can,
-    // and puts its foot down anyway.
-    public void ServerHonk()
-    {
-        RoadGenerator road = Road;
-        if (!IsServer || sim == null || road == null || !BusOnRoute(road, out float busProgress, out float busLateral, out _))
-            return;
-        for (int i = 0; i < sim.Length; i++)
-        {
-            Car car = sim[i];
-            if (!car.Active || car.direction < 0 || Mathf.Abs(car.lateral - busLateral) > 2.6f)
-                continue;
-            float ahead = car.distance - busProgress;
-            if (ahead < 0f || ahead > 60f)
-                continue;
-            float other = Mathf.Approximately(targetLateral[i], OurSlowLane) ? OurFastLane : OurSlowLane;
-            if (LaneFree(road, i, other, car, 30f, 15f, busProgress, busLateral))
-            {
-                targetLateral[i] = other;
-                signalFor[i] = 0f;
-            }
-            desiredSpeed[i] = Mathf.Min(desiredSpeed[i] + 3f, 34f);
-        }
     }
 
     // The world's origin moved (WorldOrigin): every car shown here jumps with it - put there,
@@ -248,6 +256,14 @@ public class TrafficManager : NetworkBehaviour
             siren = new bool[carCount];
             heldUpByBus = new float[carCount];
             warnedBus = new bool[carCount];
+            yieldFor = new float[carCount];
+            keepRightFor = new float[carCount];
+            courtesyFor = new float[carCount];
+            flashFor = new float[carCount];
+            hornFor = new float[carCount];
+            hornCooldown = new float[carCount];
+            blockedFor = new float[carCount];
+            flashedAtBeam = new bool[carCount];
             sim = new Car[carCount];
             for (int i = 0; i < carCount; i++)
                 sim[i] = new Car { model = 255 };
@@ -319,6 +335,8 @@ public class TrafficManager : NetworkBehaviour
         if (road == null || !BusOnRoute(road, out float busProgress, out float busLateral, out float busSpeed))
             return;
 
+        GatherObstacles();
+        ReactToPlayers(road);
         float length = road.RouteLength;
         for (int i = 0; i < sim.Length; i++)
         {
@@ -363,8 +381,13 @@ public class TrafficManager : NetworkBehaviour
                     wanted = Mathf.Min(wanted, Mathf.Lerp(trip.TollPassSpeed * 0.85f, wanted, Mathf.Clamp01(toToll / 300f)));
             }
 
+            // Waving a player past: easing off a little.
+            if (courtesyFor[i] > 0f)
+                wanted = Mathf.Min(wanted, Mathf.Max(desiredSpeed[i] * 0.8f, desiredSpeed[i] - 2.5f));
+
             // What's ahead in this lane: other cars, and the bus.
             float gap = float.MaxValue, leaderSpeed = wanted;
+            bool byPlayer = false; // what's closest is one of the players' vehicles
             for (int j = 0; j < sim.Length; j++)
             {
                 Car other = sim[j];
@@ -384,6 +407,7 @@ public class TrafficManager : NetworkBehaviour
                 {
                     gap = g;
                     leaderSpeed = Mathf.Max(0f, busSpeed * car.direction);
+                    byPlayer = true;
                 }
             }
             float incident = IncidentAhead(car, car.lateral, halfLength);
@@ -391,12 +415,18 @@ public class TrafficManager : NetworkBehaviour
             {
                 gap = incident;
                 leaderSpeed = 0f;
+                byPlayer = false;
             }
-            float busInTheWay = BusInTheWay(road, car, halfLength);
-            if (busInTheWay < gap)
+            // Any of the players' vehicles where it really stands (pulled in at the terminal or a
+            // stop, across the lane pulling out, a car parked on the road): looking as far ahead
+            // as this car needs to stop from its speed.
+            float lookAhead = Mathf.Clamp(car.speed * car.speed / 8f + 20f, 30f, 130f);
+            float blocked = ObstacleAhead(road, car, halfLength, Sizes[car.model].y * 0.5f, lookAhead, out float blockerSpeed);
+            if (blocked < gap)
             {
-                gap = busInTheWay;
-                leaderSpeed = 0f;
+                gap = blocked;
+                leaderSpeed = blockerSpeed;
+                byPlayer = true;
             }
 
             // Keep their gap (their own seconds behind, at least 6 m), easing in behind.
@@ -413,6 +443,23 @@ public class TrafficManager : NetworkBehaviour
                 accel = (isTruck || tractor ? 0.8f : 1.8f) * Mathf.Lerp(1f, 0.45f, car.speed / 33f);
             else
                 accel = gap < safeGap ? Mathf.Lerp(7f, 3f, Mathf.InverseLerp(4f, safeGap, gap)) : 2f;
+            // Closing on something slower (or standing) faster than that gentle letting off can
+            // shed: brake as hard as stopping short of it really takes (up to 9 m/s²) - without
+            // this a car at 100 km/h only started braking hard once inside its following gap and
+            // ran into a bus standing at the terminal or across the lane.
+            float closing = car.speed - leaderSpeed;
+            if (closing > 0f && gap < float.MaxValue)
+            {
+                float room = Mathf.Max(0.5f, gap - 3f);
+                float needed = (car.speed * car.speed - leaderSpeed * leaderSpeed) / (2f * room);
+                if (needed > 1.5f)
+                {
+                    target = Mathf.Min(target, leaderSpeed);
+                    accel = Mathf.Max(accel, Mathf.Min(needed * 1.2f, 9f));
+                }
+            }
+            if (!siren[i])
+                Complain(i, car, gap, leaderSpeed, byPlayer, dt);
             float before = car.speed;
             car.speed = Mathf.MoveTowards(car.speed, target, accel * dt);
             bool braking = car.speed < 0.3f || before - car.speed > 1.2f * dt;
@@ -421,7 +468,22 @@ public class TrafficManager : NetworkBehaviour
             bool forward = car.direction > 0;
             float slowLane = forward ? OurSlowLane : OncomingSlowLane, fastLane = forward ? OurFastLane : OncomingFastLane;
             bool settled = Mathf.Abs(car.lateral - targetLateral[i]) < 0.05f;
-            if (signalFor[i] < 0f)
+            yieldFor[i] = Mathf.Max(0f, yieldFor[i] - dt);
+            keepRightFor[i] = Mathf.Max(0f, keepRightFor[i] - dt);
+            courtesyFor[i] = Mathf.Max(0f, courtesyFor[i] - dt);
+            flashFor[i] = Mathf.Max(0f, flashFor[i] - dt);
+            hornFor[i] = Mathf.Max(0f, hornFor[i] - dt);
+            if (yieldFor[i] > 0f && settled && signalFor[i] <= 0f && Mathf.Approximately(targetLateral[i], fastLane))
+            {
+                // Asked to make way (a horn or a flash from behind): over to the right as soon
+                // as the right lane is clear - signalling first - and staying there a while.
+                if (LaneFree(road, i, slowLane, car, 25f, 12f, busProgress, busLateral))
+                {
+                    StartLaneChange(i, slowLane);
+                    keepRightFor[i] = 25f;
+                }
+            }
+            else if (signalFor[i] < 0f)
             {
                 // Just moved over, or gave up on it: a few seconds before thinking of it again.
                 signalFor[i] = Mathf.Min(0f, signalFor[i] + dt);
@@ -433,7 +495,7 @@ public class TrafficManager : NetworkBehaviour
                 bool sirenBehind = !siren[i] && Mathf.Approximately(targetLateral[i], fastLane) && SirenBehind(i, car, 150f);
                 if (sirenBehind && LaneFree(road, i, slowLane, car, 25f, 12f, busProgress, busLateral))
                     StartLaneChange(i, slowLane);
-                else if (Mathf.Approximately(targetLateral[i], slowLane) && gap < 70f && leaderSpeed < wanted - 2.5f
+                else if (keepRightFor[i] <= 0f && courtesyFor[i] <= 0f && Mathf.Approximately(targetLateral[i], slowLane) && gap < 70f && leaderSpeed < wanted - 2.5f
                     && LaneFree(road, i, fastLane, car, 35f, 25f, busProgress, busLateral))
                     StartLaneChange(i, fastLane);
                 else if (!siren[i] && Mathf.Approximately(targetLateral[i], fastLane) && (isTruck || tractor || Random.value < 0.004f || (gap < 40f && leaderSpeed < 1f))
@@ -447,7 +509,9 @@ public class TrafficManager : NetworkBehaviour
                 if (signalFor[i] <= 0f)
                 {
                     bool back = Mathf.Approximately(pendingLane[i], slowLane);
-                    if (LaneFree(road, i, pendingLane[i], car, back ? 45f : 30f, 18f, busProgress, busLateral))
+                    // Making way for a player: the same short look as when it decided to.
+                    bool yielding = back && yieldFor[i] > 0f;
+                    if (LaneFree(road, i, pendingLane[i], car, yielding ? 25f : back ? 45f : 30f, yielding ? 12f : 18f, busProgress, busLateral))
                         targetLateral[i] = pendingLane[i];
                     signalFor[i] = -Random.Range(4f, 8f);
                 }
@@ -468,8 +532,10 @@ public class TrafficManager : NetworkBehaviour
             // right of our carriageway - for oncoming cars their right is our left).
             float signalSide = signalFor[i] > 0f ? pendingLane[i] - car.lateral : Mathf.Abs(across) > 0.3f ? across : 0f;
             signalSide *= car.direction;
+            if (courtesyFor[i] > 0f && Mathf.Abs(signalSide) <= 0.1f)
+                signalSide = 1f; // the right blinker: "clear, go round"
             car.flags = (byte)((braking ? FlagBrake : 0) | (signalSide < -0.1f ? FlagSignalLeft : 0) | (signalSide > 0.1f ? FlagSignalRight : 0)
-                               | (siren[i] ? FlagSiren : 0));
+                               | (siren[i] ? FlagSiren : 0) | (flashFor[i] > 0f ? FlagFlash : 0) | (hornFor[i] > 0f ? FlagHorn : 0));
             if (siren[i])
                 WatchBusAhead(i, car, busProgress, busLateral, dt);
             car.distance += car.speed * car.direction * dt;
@@ -574,20 +640,225 @@ public class TrafficManager : NetworkBehaviour
         return tightest < 1e-4f ? float.MaxValue : Mathf.Max(6f, Mathf.Sqrt(grip / tightest));
     }
 
-    // How far this car can go before its lane runs into the bus where it really stands (any
-    // stretch of route, any direction), looking 30 m ahead; MaxValue when it doesn't.
-    private float BusInTheWay(RoadGenerator road, Car car, float halfLength)
+    // Server: what the players' drivers do at the traffic. A horn or a flash of the lights at
+    // the one ahead in their lane: in the fast lane it moves over to the right once the right
+    // lane is clear; a slow truck or tractor in the right lane blinks its right indicator
+    // ("clear, go round") when the left lane ahead is free; a car there just picks up a little.
+    // High beams at night: the oncoming drivers flash theirs back, once each.
+    private void ReactToPlayers(RoadGenerator road)
     {
-        for (int step = 0; step <= 6; step++)
+        WorldEnvironment world = WorldEnvironment.Instance;
+        bool dark = world != null && world.Darkness > 0.35f;
+        foreach (Obstacle o in obstacles)
         {
-            float along = step * 5f;
+            Vehicle vehicle = o.vehicle;
+            if (vehicle == null || !vehicle.IsOccupied)
+                continue;
+            if (!spots.TryGetValue(vehicle, out RouteSpot spot))
+                spots[vehicle] = spot = new RouteSpot();
+            if (Time.time >= spot.nextLookup)
+            {
+                spot.nextLookup = Time.time + 0.3f;
+                // Searching the whole route (tens of thousands of nodes) only every few seconds
+                // for one off the road - in the terminal's yard - not on every lookup.
+                bool widen = Time.time >= spot.nextWide;
+                spot.progress = road.ProgressAlong(o.center, ref spot.hint, out float sideways, widen);
+                if (widen && sideways > 25f)
+                    spot.nextWide = Time.time + 3f;
+                spot.way = 0;
+                if (sideways < 25f && road.SampleRoute(spot.progress, out Vector3 center, out Vector3 direction))
+                {
+                    spot.lateral = Vector3.Dot(o.center - center, Vector3.Cross(Vector3.up, direction));
+                    float heading = Vector3.Dot(o.forward, direction);
+                    spot.way = heading > 0.7f ? 1 : heading < -0.7f ? -1 : 0;
+                }
+            }
+            byte signals = (byte)((vehicle.Horn ? 1 : 0) | (vehicle.Flashing ? 2 : 0));
+            bool honked = (signals & 1) != 0 && (spot.signals & 1) == 0;
+            bool flashed = (signals & 2) != 0 && (spot.signals & 2) == 0;
+            spot.signals = signals;
+            if (spot.way == 0)
+                continue;
+            if (honked || flashed)
+            {
+                int ahead = CarAhead(spot, o.halfLength, flashed ? 160f : 90f);
+                if (ahead >= 0)
+                    MakeWay(road, ahead);
+            }
+            if (dark && vehicle.HighBeam)
+                FlashBackAtBeams(spot);
+        }
+        if (spots.Count > 8)
+        {
+            var gone = new List<Vehicle>();
+            foreach (Vehicle vehicle in spots.Keys)
+            {
+                if (vehicle == null || !vehicle.IsOccupied)
+                    gone.Add(vehicle);
+            }
+            foreach (Vehicle vehicle in gone)
+                spots.Remove(vehicle);
+        }
+    }
+
+    // The nearest car going the same way in the vehicle's lane, up to 'range' meters ahead of
+    // its front; -1 for none.
+    private int CarAhead(RouteSpot spot, float halfLength, float range)
+    {
+        int best = -1;
+        float nearest = range;
+        for (int i = 0; i < sim.Length; i++)
+        {
+            Car car = sim[i];
+            if (!car.Active || car.direction != spot.way || Mathf.Abs(car.lateral - spot.lateral) > 2.3f)
+                continue;
+            float ahead = (car.distance - spot.progress) * spot.way - halfLength - Sizes[car.model].x * 0.5f;
+            if (ahead < -0.5f || ahead > nearest)
+                continue;
+            nearest = ahead;
+            best = i;
+        }
+        return best;
+    }
+
+    private void MakeWay(RoadGenerator road, int i)
+    {
+        if (siren[i])
+            return; // one on a call keeps its lane
+        Car car = sim[i];
+        bool forward = car.direction > 0;
+        float slowLane = forward ? OurSlowLane : OncomingSlowLane, fastLane = forward ? OurFastLane : OncomingFastLane;
+        if (Mathf.Approximately(targetLateral[i], fastLane))
+        {
+            yieldFor[i] = 15f;
+            desiredSpeed[i] = Mathf.Min(desiredSpeed[i] + 1.5f, 34f);
+        }
+        else if (IsTruck(car.model) || car.model == (byte)Model.Tractor || car.speed < 20f)
+        {
+            if (courtesyFor[i] <= 0f && signalFor[i] <= 0f && LaneFree(road, i, fastLane, car, 150f, 0f, 0f, float.MaxValue))
+                courtesyFor[i] = 4f;
+        }
+        else
+        {
+            desiredSpeed[i] = Mathf.Min(desiredSpeed[i] + 2f, 34f);
+        }
+    }
+
+    // Oncoming drivers dazzled by the player's high beams flash theirs: once each, from 220 m
+    // down to 40.
+    private void FlashBackAtBeams(RouteSpot spot)
+    {
+        for (int i = 0; i < sim.Length; i++)
+        {
+            Car car = sim[i];
+            if (!car.Active || flashedAtBeam[i] || car.direction != -spot.way || siren[i])
+                continue;
+            float ahead = (car.distance - spot.progress) * spot.way;
+            if (ahead < 40f || ahead > 220f)
+                continue;
+            flashedAtBeam[i] = true;
+            if (Random.value < 0.75f)
+                flashFor[i] = 1.2f;
+        }
+    }
+
+    // A player's vehicle in this car's way: a toot after it's stood behind it a few seconds
+    // (and again now and then), and a long blast with a flash of the lights when the player
+    // cuts in so close it has to brake hard.
+    private void Complain(int i, Car car, float gap, float leaderSpeed, bool byPlayer, float dt)
+    {
+        hornCooldown[i] -= dt;
+        bool standing = byPlayer && car.speed < 1f && gap < 15f;
+        blockedFor[i] = standing ? blockedFor[i] + dt : 0f;
+        if (hornCooldown[i] > 0f)
+            return;
+        if (standing && blockedFor[i] > 4f)
+        {
+            hornFor[i] = 0.45f;
+            hornCooldown[i] = Random.Range(8f, 14f);
+            return;
+        }
+        if (byPlayer && car.speed > 8f && car.speed - leaderSpeed > 3f)
+        {
+            float needed = (car.speed * car.speed - leaderSpeed * leaderSpeed) / (2f * Mathf.Max(0.5f, gap - 3f));
+            if (needed > 5f)
+            {
+                hornFor[i] = 0.9f;
+                flashFor[i] = 1.2f;
+                hornCooldown[i] = 8f;
+            }
+        }
+    }
+
+    private void GatherObstacles()
+    {
+        obstacles.Clear();
+        foreach (Vehicle vehicle in Vehicle.All)
+        {
+            if (vehicle == null || !vehicle.isActiveAndEnabled)
+                continue;
+            vehicle.HullBox(out Vector3 center, out Vector3 forward, out Vector3 right, out float halfLength, out float halfWidth);
+            obstacles.Add(new Obstacle
+            {
+                vehicle = vehicle,
+                center = center,
+                forward = forward,
+                right = right,
+                velocity = forward * vehicle.ForwardSpeed,
+                halfLength = halfLength,
+                halfWidth = halfWidth,
+                reach = Mathf.Sqrt(halfLength * halfLength + halfWidth * halfWidth),
+            });
+        }
+    }
+
+    // How far this car can go along its lane before its front runs into one of the players'
+    // vehicles where it really stands (any stretch of route, any direction, any angle), looking
+    // 'lookAhead' meters on in 1.5 m steps - too coarse a step and a bus standing across the
+    // lane slips between two; MaxValue when nothing's there. 'speed' is how fast that one is
+    // moving the car's way (0 standing or crossing).
+    private float ObstacleAhead(RoadGenerator road, Car car, float halfLength, float halfWidth, float lookAhead, out float speed)
+    {
+        speed = 0f;
+        if (obstacles.Count == 0 || !road.SampleRoute(car.distance, out Vector3 here, out Vector3 hereDirection))
+            return float.MaxValue;
+        Vector3 at = here + Vector3.Cross(Vector3.up, hereDirection) * car.lateral;
+        nearObstacles.Clear();
+        for (int k = 0; k < obstacles.Count; k++)
+        {
+            Vector3 offset = obstacles[k].center - at;
+            offset.y = 0f;
+            float within = lookAhead + halfLength + obstacles[k].reach + 5f;
+            if (offset.sqrMagnitude < within * within)
+                nearObstacles.Add(k);
+        }
+        if (nearObstacles.Count == 0)
+            return float.MaxValue;
+
+        const float step = 1.5f;
+        for (float along = 0f; along <= lookAhead; along += step)
+        {
             if (!road.SampleRoute(car.distance + (halfLength + along) * car.direction, out Vector3 center, out Vector3 direction))
                 break;
-            Vector3 point = center + Vector3.Cross(Vector3.up, direction) * car.lateral - busCenter;
-            if (Mathf.Abs(Vector3.Dot(point, busForward)) < busHalfLength + 1f
-                && Mathf.Abs(Vector3.Dot(point, busRight)) < busHalfWidth + 1.2f
-                && Mathf.Abs(point.y) < 4f)
-                return Mathf.Max(0f, along - 2f);
+            Vector3 side = Vector3.Cross(Vector3.up, direction);
+            Vector3 front = center + side * car.lateral;
+            foreach (int k in nearObstacles)
+            {
+                Obstacle o = obstacles[k];
+                Vector3 d = front - o.center;
+                if (Mathf.Abs(d.y) > 4f)
+                    continue;
+                // The car's front edge (its width across the lane) against the box, with a
+                // little room to spare.
+                float spareAlong = halfWidth * Mathf.Abs(Vector3.Dot(side, o.forward)) + 0.6f;
+                float spareAcross = halfWidth * Mathf.Abs(Vector3.Dot(side, o.right)) + 0.6f;
+                if (Mathf.Abs(Vector3.Dot(d, o.forward)) < o.halfLength + spareAlong
+                    && Mathf.Abs(Vector3.Dot(d, o.right)) < o.halfWidth + spareAcross)
+                {
+                    speed = Mathf.Max(0f, Vector3.Dot(o.velocity, direction * car.direction));
+                    return Mathf.Max(0f, along - step);
+                }
+            }
         }
         return float.MaxValue;
     }
@@ -666,7 +937,7 @@ public class TrafficManager : NetworkBehaviour
     {
         Car there = car;
         there.lateral = lane;
-        if (BusInTheWay(road, there, Sizes[car.model].x * 0.5f) < ahead)
+        if (ObstacleAhead(road, there, Sizes[car.model].x * 0.5f, Sizes[car.model].y * 0.5f, ahead, out _) < ahead)
             return false;
         if (IncidentAhead(car, lane, Sizes[car.model].x * 0.5f) < ahead)
             return false;
@@ -734,6 +1005,9 @@ public class TrafficManager : NetworkBehaviour
         siren[index] = onCall;
         heldUpByBus[index] = 0f;
         warnedBus[index] = false;
+        yieldFor[index] = keepRightFor[index] = courtesyFor[index] = flashFor[index] = hornFor[index] = blockedFor[index] = 0f;
+        hornCooldown[index] = 0f;
+        flashedAtBeam[index] = false;
         drift[index] = Random.Range(0f, 100f);
         signalFor[index] = 0f;
         pendingLane[index] = lane;
@@ -771,8 +1045,20 @@ public class TrafficManager : NetworkBehaviour
             if (view.root == null || !view.root.activeSelf)
                 continue;
             byte flags = cars[i].flags;
+            // A flash of the headlights: twice, quickly, from when the flag first shows here
+            // (the flag stays up longer than the pattern, so a late update can't cut it short).
+            bool flashing = (flags & FlagFlash) != 0;
+            if (flashing && Time.time - view.flashStart > 1.6f)
+                view.flashStart = Time.time;
+            float sinceFlash = Time.time - view.flashStart;
+            bool flashLit = sinceFlash < 0.28f || (sinceFlash > 0.5f && sinceFlash < 0.78f);
+            bool honking = (flags & FlagHorn) != 0;
+            if (honking && !view.honking)
+                Honk(view);
+            view.honking = honking;
             byte wantLit = (byte)((flags & FlagBrake) | (blink ? flags & (FlagSignalLeft | FlagSignalRight) : 0)
-                                  | (flags & FlagSiren) | (sirenRed ? LitSirenRed : 0) | (beaconOn ? LitBeacon : 0));
+                                  | (flags & FlagSiren) | (sirenRed ? LitSirenRed : 0) | (beaconOn ? LitBeacon : 0)
+                                  | (flashLit ? LitFlash : 0));
             if (wantLit != view.litFlags)
             {
                 view.litFlags = wantLit;
@@ -901,6 +1187,56 @@ public class TrafficManager : NetworkBehaviour
         return ProceduralAudio.ToClip("TrafficSiren", samples, 0.7f);
     }
 
+    // A toot of a traffic car's horn where it is: a car's two bright tones, a truck's low pair.
+    private static AudioClip carHorn, truckHorn;
+
+    private void Honk(Shown view)
+    {
+        if (closing || view.root == null || !view.root.activeInHierarchy)
+            return;
+        Camera camera = Camera.main;
+        if (camera != null && (camera.transform.position - view.root.transform.position).sqrMagnitude > 250f * 250f)
+            return;
+        bool truck = IsHeavy(view.model);
+        AudioClip clip = truck ? (truckHorn ??= BuildCarHorn("TrafficTruckHorn", new[] { 233f, 294f })) : (carHorn ??= BuildCarHorn("TrafficCarHorn", new[] { 415f, 523f }));
+        GameObject hornObject = new GameObject("TrafficHorn");
+        hornObject.transform.SetParent(view.root.transform, false);
+        hornObject.transform.localPosition = new Vector3(0f, 0.7f, 0f);
+        AudioSource source = hornObject.AddComponent<AudioSource>();
+        source.clip = clip;
+        source.playOnAwake = false;
+        source.spatialBlend = 1f;
+        source.dopplerLevel = 0f;
+        source.rolloffMode = AudioRolloffMode.Logarithmic;
+        source.minDistance = 7f;
+        source.maxDistance = 250f;
+        source.volume = 0.9f;
+        source.Play();
+        Destroy(hornObject, clip.length + 0.1f);
+    }
+
+    // Half a second of the horn: its tones with their overtones (a little rough, like a car's
+    // disc horn), a quick start and a short fade.
+    private static AudioClip BuildCarHorn(string name, float[] tones)
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(rate * 0.55f);
+        float[] samples = new float[length];
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float value = 0f;
+            foreach (float tone in tones)
+            {
+                for (int h = 1; h <= 6; h++)
+                    value += Mathf.Sin(2f * Mathf.PI * tone * h * t) / (h * Mathf.Sqrt(h));
+            }
+            float envelope = Mathf.Clamp01(t / 0.015f) * Mathf.Clamp01((0.55f - t) / 0.06f);
+            samples[i] = Mathf.Clamp(value * 0.8f, -1.2f, 1.2f) * envelope;
+        }
+        return ProceduralAudio.ToClip(name, samples, 0.8f);
+    }
+
     private void UpdateVoices()
     {
         if (closing)
@@ -997,7 +1333,7 @@ public class TrafficManager : NetworkBehaviour
             lamp.renderer.GetPropertyBlock(block, lamp.slot);
             Color glow = lamp.kind switch
             {
-                Lamp.Head => new Color(1f, 0.97f, 0.88f) * (on ? 4f : 0.4f),
+                Lamp.Head => new Color(1f, 0.97f, 0.88f) * ((lit & LitFlash) != 0 ? 16f : on ? 4f : 0.4f),
                 Lamp.Tail => new Color(1f, 0.05f, 0.03f) * (brake ? 6f : on ? 2.5f : 0.5f),
                 Lamp.IndicatorLeft => new Color(1f, 0.5f, 0.05f) * ((lit & FlagSignalLeft) != 0 ? 6f : 0.3f),
                 Lamp.IndicatorRight => new Color(1f, 0.5f, 0.05f) * ((lit & FlagSignalRight) != 0 ? 6f : 0.3f),

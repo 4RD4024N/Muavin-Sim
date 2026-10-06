@@ -55,6 +55,13 @@ MonoBehaviour:
     liquidBottom: 0
     liquidTop: 0
     liquidDiameter: 0
+  - drink: 10
+    model: {fileID: -7188101661342411327, guid: b1bba8a329d565f48bc62c0f56a46985, type: 3}
+    material: {fileID: 0}
+    height: 0.085
+    liquidBottom: 0.02
+    liquidTop: 0.07
+    liquidDiameter: 0.055
   - drink: 7
     model: {fileID: 2182428488297011125, guid: 0213eeaaf32844546a1285c5a63168b6, type: 3}
     material: {fileID: 0}

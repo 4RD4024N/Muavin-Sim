@@ -16,12 +16,35 @@ public enum DrinkType : byte
     Supplies = 7,
     // A crate from the bus's refreshment depot, carried to the galley to top the counter up.
     CounterRefill = 8,
+    // A serving tray loaded at the depot (DepotPicker), its items set out on the galley counter
+    // one by one (what's on it: PlayerController's tray list).
+    Tray = 9,
+    // Made at the galley's coffee machine from a capsule (the counter's stock of it).
+    Coffee = 10,
 }
 
 public static class DrinkTypes
 {
     public static readonly DrinkType[] Requestable =
-        { DrinkType.Tea, DrinkType.Water, DrinkType.Cologne, DrinkType.Cake, DrinkType.Juice, DrinkType.Soda };
+        { DrinkType.Tea, DrinkType.Water, DrinkType.Cologne, DrinkType.Cake, DrinkType.Juice, DrinkType.Soda, DrinkType.Coffee };
+
+    // An empty left behind (a drunk glass, a bottle, a wrapper) is its item's code with this
+    // bit set - on a passenger's armrest and on a tray collecting them (Passenger, TrayVisual).
+    public const byte EmptyFlag = 0x80;
+    public static bool IsEmpty(byte code) => (code & EmptyFlag) != 0;
+    public static DrinkType Of(byte code) => (DrinkType)(code & ~EmptyFlag & 0xFF);
+
+    // What's left once it's had: cologne is poured on the hands and handed straight back.
+    public static bool LeavesEmpty(DrinkType drink) => IsServable(drink) && drink != DrinkType.Cologne;
+
+    public static string EmptyName(DrinkType drink) => drink switch
+    {
+        DrinkType.Tea => "boş çay bardağı",
+        DrinkType.Coffee => "boş kahve fincanı",
+        DrinkType.Cake => "kek ambalajı",
+        DrinkType.Juice => "boş meyve suyu kutusu",
+        _ => "boş şişe",
+    };
 
     public static string DisplayName(DrinkType drink) => drink switch
     {
@@ -33,6 +56,8 @@ public static class DrinkTypes
         DrinkType.Soda => "Soda",
         DrinkType.Supplies => "İkram kolisi",
         DrinkType.CounterRefill => "İkram kasası",
+        DrinkType.Tray => "Tepsi",
+        DrinkType.Coffee => "Kahve",
         _ => "",
     };
 
@@ -46,14 +71,16 @@ public static class DrinkTypes
         DrinkType.Soda => new Color(0.2f, 0.6f, 0.3f),
         DrinkType.Supplies => new Color(0.72f, 0.55f, 0.35f),
         DrinkType.CounterRefill => new Color(0.2f, 0.35f, 0.65f),
+        DrinkType.Tray => new Color(0.75f, 0.77f, 0.8f),
+        DrinkType.Coffee => new Color(0.24f, 0.13f, 0.06f),
         _ => Color.white,
     };
 
     // Only tea sloshes out of its open glass; water comes in a sealed bottle, and the rest
     // are bottled or packaged too.
-    public static bool CanSpill(DrinkType drink) => drink == DrinkType.Tea;
+    public static bool CanSpill(DrinkType drink) => drink == DrinkType.Tea || drink == DrinkType.Coffee;
 
     // Something a passenger can be handed (not the supply box or depot crate, not empty hands).
     public static bool IsServable(DrinkType drink) =>
-        drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill;
+        drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill && drink != DrinkType.Tray;
 }

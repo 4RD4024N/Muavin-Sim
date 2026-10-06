@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using Unity.Netcode.Components;
 using UnityEngine;
@@ -216,6 +217,36 @@ public class PlayerController : NetworkBehaviour
     private GameObject cupVisual;
     private Transform cupLiquid;
 
+    // The serving tray's load while the hands hold the tray (heldDrink == Tray), in the order
+    // the items went on - filled at the depot (DepotPicker), emptied onto the galley counter.
+    // Server-written, so everyone sees what's on it.
+    public const int TrayCapacity = TrayVisual.Columns * TrayVisual.Rows;
+    private NetworkList<byte> trayItems;
+    private GameObject heldTray;
+    private bool handVisualHidden;
+    private readonly List<DrinkType> trayScratch = new List<DrinkType>();
+    public event System.Action TrayChanged;
+    public int TrayCount => trayItems != null ? trayItems.Count : 0;
+    public DrinkType TrayItem(int index) => (DrinkType)trayItems[index];
+
+    public int TrayCountOf(DrinkType drink)
+    {
+        int count = 0;
+        for (int i = 0; i < TrayCount; i++)
+        {
+            if (trayItems[i] == (byte)drink)
+                count++;
+        }
+        return count;
+    }
+
+    public bool IsDriving => drivingVehicle != null;
+
+    // Server: how good what's in hand is (1; stale tea less) - set just before the hand takes
+    // it (nextQuality), carried to the passenger it's served to.
+    private float heldQuality = 1f, nextQuality = 1f;
+    public Camera ViewCamera => cameraTransform != null ? cameraTransform.GetComponent<Camera>() : null;
+
     // How full the cup still is (owner only; sent along when serving). The bus lurching,
     // sudden starts/stops, sprinting and jumping slosh it out.
     [Header("Carrying drinks")]
@@ -245,6 +276,7 @@ public class PlayerController : NetworkBehaviour
 
     private void Awake()
     {
+        trayItems = new NetworkList<byte>();
         controller = GetComponent<CharacterController>();
         CharacterContacts.Register(controller); // never shoves the bus it stands in
         networkTransform = GetComponent<NetworkTransform>();
@@ -286,6 +318,7 @@ public class PlayerController : NetworkBehaviour
         netIsCrouching.OnValueChanged += HandleCrouchChanged;
         HandleCrouchChanged(netIsCrouching.Value, netIsCrouching.Value);
         heldDrink.OnValueChanged += HandleHeldDrinkChanged;
+        trayItems.OnListChanged += HandleTrayChanged;
         HandleHeldDrinkChanged(heldDrink.Value, heldDrink.Value);
 
         if (!IsOwner)
@@ -339,6 +372,11 @@ public class PlayerController : NetworkBehaviour
         }
         netIsCrouching.OnValueChanged -= HandleCrouchChanged;
         heldDrink.OnValueChanged -= HandleHeldDrinkChanged;
+        trayItems.OnListChanged -= HandleTrayChanged;
+        if (IsServer && trayItems.Count > 0)
+            ServerDumpTray(clear: false); // a player gone with a loaded tray: back into the depot
+        if (IsOwner && DepotPicker.Visible)
+            DepotPicker.Close();
 
         if (!IsOwner)
             return;
@@ -502,6 +540,13 @@ public class PlayerController : NetworkBehaviour
             return;
         }
 
+        // A passenger's empty glass / bottle / wrapper: collected onto the tray.
+        if (currentInteractable is PassengerTicketHolder withEmpty && CollectsEmptyFrom(withEmpty.GetComponent<Passenger>()))
+        {
+            CollectEmptyServerRpc(new NetworkObjectReference(withEmpty.NetworkObject));
+            return;
+        }
+
         // Pushing the trolley, empty-handed, at a seated passenger who asked for something: it
         // comes off the trolley's tray - or, nothing asked and their ticket seen to, the first
         // thing on the tray is offered.
@@ -577,7 +622,15 @@ public class PlayerController : NetworkBehaviour
             return;
         }
 
-        if (HeldDrink == DrinkType.CounterRefill)
+        if (HeldDrink == DrinkType.Tray)
+        {
+            string refusal = TrayPlaceRefusal(drink);
+            if (refusal != null)
+                TripHud.Toast(refusal);
+            else
+                TrayPlaceServerRpc((byte)drink);
+        }
+        else if (HeldDrink == DrinkType.CounterRefill)
             RefillCounterServerRpc();
         else if (HeldDrink == DrinkType.Supplies)
             TripHud.Toast("Market kolisi orta kapıdaki ikram deposuna boşaltılır.");
@@ -589,8 +642,131 @@ public class PlayerController : NetworkBehaviour
             else
                 PutBackDrinkServerRpc();
         }
+        else if (drink == DrinkType.Coffee)
+            UseCoffeeServerRpc();
         else
             TakeDrinkServerRpc((byte)drink);
+    }
+
+    // The coffee machine with empty hands: a cup made from a capsule, or the one ready taken.
+    [Rpc(SendTo.Server)]
+    private void UseCoffeeServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != 0)
+            return;
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null)
+            return;
+        string message = stock.ServerUseCoffee(out bool took);
+        if (took)
+        {
+            nextQuality = 1f;
+            heldDrink.Value = (byte)DrinkType.Coffee;
+        }
+        else if (message != null)
+            ToastOwnerRpc(message);
+    }
+
+    // Called by TeaKettle: water on, the tea brewed, a stale pot thrown out.
+    public void RequestUseKettle()
+    {
+        if (IsOwner)
+            UseKettleServerRpc();
+    }
+
+    [Rpc(SendTo.Server)]
+    private void UseKettleServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId)
+            return;
+        string message = RefreshmentStock.Instance?.ServerUseKettle();
+        if (message != null)
+            ToastOwnerRpc(message);
+    }
+
+    // Called by GalleyBin: the empties collected on the tray dropped in.
+    public void RequestUseBin()
+    {
+        if (!IsOwner)
+            return;
+        if (HeldDrink != DrinkType.Tray || EmptiesOnTray == 0)
+        {
+            TripHud.Toast(DrinkTypes.IsServable(HeldDrink) ? "Elindekini G ile dökebilirsin - çöp, toplanan boşlar için."
+                : "Çöp kapağı - yolculardan topladığın boşları tepsiyle buraya at.");
+            return;
+        }
+        BinServerRpc();
+    }
+
+    public int EmptiesOnTray
+    {
+        get
+        {
+            int count = 0;
+            for (int i = 0; i < TrayCount; i++)
+            {
+                if (DrinkTypes.IsEmpty(trayItems[i]))
+                    count++;
+            }
+            return count;
+        }
+    }
+
+    [Rpc(SendTo.Server)]
+    private void BinServerRpc(RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.Tray)
+            return;
+        int dropped = 0;
+        for (int i = trayItems.Count - 1; i >= 0; i--)
+        {
+            if (DrinkTypes.IsEmpty(trayItems[i]))
+            {
+                trayItems.RemoveAt(i);
+                dropped++;
+            }
+        }
+        if (dropped == 0)
+            return;
+        if (trayItems.Count == 0)
+            heldDrink.Value = 0;
+        ToastOwnerRpc($"{dropped} boş çöpe atıldı.");
+    }
+
+    // A passenger's empty onto the tray (the hands take a tray up if they're empty).
+    [Rpc(SendTo.Server)]
+    private void CollectEmptyServerRpc(NetworkObjectReference passengerReference, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId)
+            return;
+        if (heldDrink.Value != 0 && heldDrink.Value != (byte)DrinkType.Tray)
+            return;
+        if (!passengerReference.TryGet(out NetworkObject passengerObject) || !passengerObject.TryGetComponent(out Passenger passenger)
+            || Vector3.Distance(passengerObject.transform.position, transform.position) > interactRange + 2f)
+            return;
+        if (trayItems.Count >= TrayCapacity)
+        {
+            ToastOwnerRpc("Tepsi dolu - boşları tezgâhtaki çöp kapağına at.");
+            return;
+        }
+        byte code = passenger.ServerTakeEmpty();
+        if (code == 0)
+            return;
+        trayItems.Add(code);
+        if (heldDrink.Value != (byte)DrinkType.Tray)
+            heldDrink.Value = (byte)DrinkType.Tray;
+    }
+
+    // Whether E at 'passenger' collects their empty now: one is waiting, the hands are free
+    // (or hold the tray, with room on it), and nothing else they'd want comes first.
+    private bool CollectsEmptyFrom(Passenger passenger)
+    {
+        if (passenger == null || !passenger.HasEmpty || heldPickup != null || HoldsDroppedItem)
+            return false;
+        if (HeldDrink == DrinkType.Tray)
+            return TrayCount < TrayCapacity;
+        return HeldDrink == DrinkType.None
+               && !(PushedTrolley != null && passenger.WantedDrink != DrinkType.None);
     }
 
     // Why the item in hand can't go back at the stand for 'at' now (null: it can).
@@ -599,6 +775,8 @@ public class PlayerController : NetworkBehaviour
         DrinkType held = HeldDrink;
         string name = DrinkTypes.DisplayName(held).ToLowerInvariant();
         RefreshmentStock stock = RefreshmentStock.Instance;
+        if (held == DrinkType.Coffee)
+            return "Kahve geri konmaz - yolcuya ver ya da G ile dök.";
         if (at != held)
             return $"Elinde {name} var - önce yerine geri koy (sarı çizgili yer) ya da G ile bırak.";
         if (stock == null || !stock.Tracks(held))
@@ -632,11 +810,22 @@ public class PlayerController : NetworkBehaviour
             return;
 
         RefreshmentStock stock = RefreshmentStock.Instance;
-        if (stock != null && !stock.ServerTake((DrinkType)drink))
+        float quality = 1f;
+        // Tea is poured from the kettle into one of the glasses on the counter.
+        if (stock != null && drink == (byte)DrinkType.Tea && stock.CounterCount(DrinkType.Tea) > 0
+            && !stock.ServerPourTea(out quality, out string noTea))
         {
-            ToastOwnerRpc($"Tezgâhta {DrinkTypes.DisplayName((DrinkType)drink).ToLowerInvariant()} kalmadı - orta kapıdaki ikram deposundan kasa getir.");
+            ToastOwnerRpc(noTea);
             return;
         }
+        if (stock != null && !stock.ServerTake((DrinkType)drink))
+        {
+            ToastOwnerRpc($"Tezgâhta {DrinkTypes.DisplayName((DrinkType)drink).ToLowerInvariant()} kalmadı - orta kapıdaki ikram deposundan tepsiyle getir.");
+            return;
+        }
+        if (quality < 0.9f)
+            ToastOwnerRpc("Çay bayat - yolcular memnun kalmaz. Çaydanlıkta E: dök, yeniden demle.");
+        nextQuality = quality;
         heldDrink.Value = drink;
     }
 
@@ -665,30 +854,13 @@ public class PlayerController : NetworkBehaviour
             RestockServerRpc();
             return;
         }
-        if (heldPickup != null || HeldDrink != DrinkType.None)
+        if (heldPickup != null || HoldsDroppedItem || (HeldDrink != DrinkType.None && HeldDrink != DrinkType.Tray))
         {
             TripHud.Toast("Elin dolu - önce elindekini bırak (G).");
             return;
         }
-        TakeCounterRefillServerRpc();
-    }
-
-    [Rpc(SendTo.Server)]
-    private void TakeCounterRefillServerRpc(RpcParams rpcParams = default)
-    {
-        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != 0)
-            return;
-        RefreshmentStock stock = RefreshmentStock.Instance;
-        if (stock == null)
-            return;
-        if (stock.CounterRefillUnits == 0)
-        {
-            ToastOwnerRpc(stock.CounterFull ? "Tezgâh dolu - kasaya gerek yok."
-                : "Depoda tezgâhta eksik olan ikramlardan kalmadı - mola tesisindeki marketten ikram kolisi al.");
-            return;
-        }
-        heldDrink.Value = (byte)DrinkType.CounterRefill;
-        ToastOwnerRpc("İkram kasası alındı - yukarıdaki ikram tezgâhına götür (E).");
+        // The depot's boxes on this player's screen: items picked onto the tray one by one.
+        DepotPicker.Open(this, currentInteractable != null ? currentInteractable.transform : transform);
     }
 
     // Called by VendorStall (a seller at a stop): a glass of tea to carry, a simit, a drink at
@@ -792,7 +964,7 @@ public class PlayerController : NetworkBehaviour
         if (passenger == null || Vector3.Distance(passengerObject.transform.position, transform.position) > interactRange + 2f)
             return;
 
-        if (passenger.TryServe((DrinkType)heldDrink.Value, Mathf.Clamp01(cupFill)))
+        if (passenger.TryServe((DrinkType)heldDrink.Value, Mathf.Clamp01(cupFill), heldQuality))
             heldDrink.Value = 0;
     }
 
@@ -901,14 +1073,41 @@ public class PlayerController : NetworkBehaviour
     // other peers, so they see it at the player's side instead).
     private void HandleHeldDrinkChanged(byte previous, byte current)
     {
+        // The tray put down some other way (knocked over, reset) with things still on it: they
+        // go back into the depot, not into thin air.
+        if (IsServer && previous == (byte)DrinkType.Tray && current != (byte)DrinkType.Tray && trayItems.Count > 0)
+            ServerDumpTray(clear: true);
+        if (IsServer && previous != current)
+        {
+            heldQuality = nextQuality;
+            nextQuality = 1f;
+        }
+
         if (cupVisual != null)
             Destroy(cupVisual);
         cupVisual = null;
         cupLiquid = null;
+        heldTray = null;
 
         DrinkType drink = (DrinkType)current;
         if (drink == DrinkType.None)
             return;
+
+        if (drink == DrinkType.Tray)
+        {
+            // Held level in both hands, low in front of the owner's view; at waist height in
+            // front of the figure for everyone else.
+            bool ownView = IsOwner && holdPoint != null;
+            GameObject trayAnchor = new GameObject("HeldTray");
+            trayAnchor.transform.SetParent(ownView ? holdPoint : transform, false);
+            trayAnchor.transform.localPosition = ownView ? new Vector3(0f, -0.19f, -0.52f) : new Vector3(0f, 1.02f, 0.38f); // 48 cm ahead, 34 cm down
+            heldTray = TrayVisual.Build(trayAnchor.transform);
+            TrayVisual.Fill(heldTray, TrayList());
+            cupVisual = trayAnchor;
+            if (handVisualHidden && IsOwner)
+                cupVisual.SetActive(false);
+            return;
+        }
 
         if (previous != current)
         {
@@ -922,7 +1121,149 @@ public class PlayerController : NetworkBehaviour
         anchor.transform.localPosition = inFrontOfCamera ? new Vector3(0.22f, -0.16f, -0.35f) : new Vector3(0.3f, 1.0f, 0.35f);
         DrinkVisual.Create(drink, anchor.transform, out cupLiquid);
         cupVisual = anchor;
+        if (handVisualHidden && IsOwner)
+            cupVisual.SetActive(false);
         UpdateCupVisual();
+    }
+
+    private List<DrinkType> TrayList()
+    {
+        trayScratch.Clear();
+        for (int i = 0; i < TrayCount; i++)
+            trayScratch.Add((DrinkType)trayItems[i]);
+        return trayScratch;
+    }
+
+    private void HandleTrayChanged(NetworkListEvent<byte> change)
+    {
+        if (heldTray != null)
+            TrayVisual.Fill(heldTray, TrayList());
+        TrayChanged?.Invoke();
+    }
+
+    // The depot's view is up over the world (DepotPicker): what's in hand isn't drawn in front
+    // of the camera meanwhile (the view shows the tray itself).
+    public void SetHandVisualHidden(bool hidden)
+    {
+        handVisualHidden = hidden;
+        if (cupVisual != null && IsOwner)
+            cupVisual.SetActive(!hidden);
+    }
+
+    public void RequestTrayPick(DrinkType drink)
+    {
+        if (IsOwner)
+            TrayPickServerRpc((byte)drink);
+    }
+
+    public void RequestTrayReturn(DrinkType drink)
+    {
+        if (IsOwner)
+            TrayReturnServerRpc((byte)drink);
+    }
+
+    // One out of its box in the depot onto the tray (the hands take the tray up if empty).
+    [Rpc(SendTo.Server)]
+    private void TrayPickServerRpc(byte drink, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || !DrinkTypes.IsServable((DrinkType)drink))
+            return;
+        if (heldDrink.Value != 0 && heldDrink.Value != (byte)DrinkType.Tray)
+            return;
+        if (trayItems.Count >= TrayCapacity)
+        {
+            ToastOwnerRpc("Tepsi dolu - önce tezgâha götür.");
+            return;
+        }
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (stock == null || !stock.ServerTakeFromDepot((DrinkType)drink))
+        {
+            ToastOwnerRpc($"Depoda {DrinkTypes.DisplayName((DrinkType)drink).ToLowerInvariant()} kalmadı - mola tesisi marketinden ikram kolisi al.");
+            return;
+        }
+        trayItems.Add(drink);
+        if (heldDrink.Value != (byte)DrinkType.Tray)
+            heldDrink.Value = (byte)DrinkType.Tray;
+    }
+
+    // One off the tray back into its box in the depot (the tray put away once it's empty).
+    [Rpc(SendTo.Server)]
+    private void TrayReturnServerRpc(byte drink, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.Tray)
+            return;
+        int index = LastOnTray(drink);
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (index < 0 || stock == null)
+            return;
+        if (!stock.ServerReturnToDepot((DrinkType)drink))
+        {
+            ToastOwnerRpc($"{DrinkTypes.DisplayName((DrinkType)drink)} kutusu dolu.");
+            return;
+        }
+        trayItems.RemoveAt(index);
+        if (trayItems.Count == 0)
+            heldDrink.Value = 0;
+    }
+
+    // One off the tray onto its place on the galley counter.
+    [Rpc(SendTo.Server)]
+    private void TrayPlaceServerRpc(byte drink, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.Tray)
+            return;
+        int index = LastOnTray(drink);
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        if (index < 0 || stock == null)
+            return;
+        if (!stock.ServerPutBack((DrinkType)drink))
+        {
+            ToastOwnerRpc($"Tezgâhta {DrinkTypes.DisplayName((DrinkType)drink).ToLowerInvariant()} yeri dolu.");
+            return;
+        }
+        trayItems.RemoveAt(index);
+        if (trayItems.Count == 0)
+        {
+            heldDrink.Value = 0;
+            ToastOwnerRpc("Tepsi boşaldı - hepsi tezgâhta.");
+        }
+    }
+
+    private int LastOnTray(byte drink)
+    {
+        for (int i = trayItems.Count - 1; i >= 0; i--)
+        {
+            if (trayItems[i] == drink)
+                return i;
+        }
+        return -1;
+    }
+
+    // Server: everything on the tray back into its box in the depot.
+    private void ServerDumpTray(bool clear)
+    {
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        for (int i = 0; i < trayItems.Count; i++)
+        {
+            if (!DrinkTypes.IsEmpty(trayItems[i])) // the empties are just gone
+                stock?.ServerReturnToDepot((DrinkType)trayItems[i]);
+        }
+        if (clear)
+            trayItems.Clear();
+    }
+
+    // Why the tray's 'drink' can't go onto the galley counter's stand for it now (null: it can).
+    private string TrayPlaceRefusal(DrinkType at)
+    {
+        RefreshmentStock stock = RefreshmentStock.Instance;
+        string name = DrinkTypes.DisplayName(at).ToLowerInvariant();
+        if (stock == null || !stock.Tracks(at))
+            return "Buraya tepsiden bir şey konmaz.";
+        if (TrayCountOf(at) == 0)
+            return $"Tepside {name} yok.";
+        if (!stock.CounterHasRoom(at))
+            return $"Tezgâhta {name} yeri dolu ({stock.CounterCount(at)}/{stock.CounterCapacity(at)}).";
+        return null;
     }
 
     // Owner only: slosh the drink based on how the bus and the player move.
@@ -1266,6 +1607,11 @@ public class PlayerController : NetworkBehaviour
     {
         if (UiFocus.GameInputBlocked)
             return; // a menu or a text field has the keys and mouse
+        if (heldPickup == null && HeldDrink == DrinkType.Tray)
+        {
+            TripHud.Toast("Tepsi bırakılmaz - ürünleri tezgâha diz ya da depoyu açıp kutularına geri koy.");
+            return;
+        }
         if (heldPickup == null && HeldDrink != DrinkType.None)
         {
             DiscardDrinkServerRpc();
@@ -2198,7 +2544,17 @@ public class PlayerController : NetworkBehaviour
         // Looking at the galley with something from it in hand: where it goes back is drawn.
         if (currentInteractable is RefreshmentDispenser && DrinkTypes.IsServable(HeldDrink))
             CounterShelf.Nearest(HeldDrink, transform.position)?.ShowReturnSlot();
-        bool showPrompt = currentInteractable != null || aimedStowedBag != null || stowing || (bayClosedHint && heldBaggage != null);
+        // With the tray: where each kind on it goes on the counter.
+        if (currentInteractable is RefreshmentDispenser && HeldDrink == DrinkType.Tray)
+        {
+            foreach (DrinkType kind in DrinkTypes.Requestable)
+            {
+                if (TrayCountOf(kind) > 0)
+                    CounterShelf.Nearest(kind, transform.position)?.ShowReturnSlot();
+            }
+        }
+        bool showPrompt = !DepotPicker.Visible // the depot's view is up: it says what to do itself
+            && (currentInteractable != null || aimedStowedBag != null || stowing || (bayClosedHint && heldBaggage != null));
         if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != showPrompt)
             interactionPromptRoot.SetActive(showPrompt);
 
@@ -2339,6 +2695,10 @@ public class PlayerController : NetworkBehaviour
                     return $"{holder.PassengerName}: ambulans bekliyor - emniyet şeridinde dur, dörtlüleri yak";
                 if (HoldsDroppedItem)
                     return $"E - {TripManager.Instance.DroppedItemAccusative} sor ({holder.PassengerName}) - üstünde \"{TripManager.Instance.DroppedItemClue}\" yazıyor";
+                if (CollectsEmptyFrom(passenger))
+                    return $"E - {DrinkTypes.EmptyName(passenger.EmptyOf)} topla (tepsiye)";
+                if (passenger != null && passenger.HasEmpty && HeldDrink == DrinkType.Tray)
+                    return "Tepsi dolu - boşları tezgâhtaki çöp kapağına at";
                 if (passenger != null && passenger.IsSeated && HeldDrink == DrinkType.None && PushedTrolley is ServiceTrolley pushedTrolley)
                 {
                     if (passenger.WantedDrink != DrinkType.None)
@@ -2366,6 +2726,13 @@ public class PlayerController : NetworkBehaviour
                 return $"E - Bileti gör ({holder.PassengerName})";
             case RefreshmentDispenser dispenser:
             {
+                if (HeldDrink == DrinkType.Tray)
+                {
+                    RefreshmentStock trayStock = RefreshmentStock.Instance;
+                    string kind = DrinkTypes.DisplayName(dispenser.Drink);
+                    return TrayPlaceRefusal(dispenser.Drink)
+                        ?? $"E - Tepsiden {kind.ToLowerInvariant()} koy (tepside {TrayCountOf(dispenser.Drink)}, tezgâhta {trayStock.CounterCount(dispenser.Drink)}/{trayStock.CounterCapacity(dispenser.Drink)})";
+                }
                 if (HeldDrink == DrinkType.CounterRefill)
                     return "E - Kasadaki ikramları tezgâha diz";
                 if (HeldDrink == DrinkType.Supplies)
@@ -2375,28 +2742,62 @@ public class PlayerController : NetworkBehaviour
                 RefreshmentStock stock = RefreshmentStock.Instance;
                 if (stock == null || !stock.Tracks(dispenser.Drink))
                     return target.Prompt;
+                if (dispenser.Drink == DrinkType.Coffee && heldPickup == null)
+                {
+                    if (DrinkTypes.IsServable(HeldDrink))
+                        return HeldDrink == DrinkType.Coffee ? "Kahve elinde - yolcuya ver" : "Elin dolu";
+                    int capsules = stock.CounterCount(DrinkType.Coffee);
+                    return stock.Coffee switch
+                    {
+                        RefreshmentStock.CoffeePhase.Ready => "E - Kahveyi al",
+                        RefreshmentStock.CoffeePhase.Brewing => $"Kahve hazırlanıyor - {stock.CoffeeSecondsLeft:0} sn",
+                        _ => capsules > 0 ? $"E - Kahve yap (makinede {capsules} kapsül)" : "Kapsül yok - depodan tepsiyle kahve kapsülü getir",
+                    };
+                }
+                if (dispenser.Drink == DrinkType.Tea && HeldDrink == DrinkType.None && heldPickup == null && stock.CounterCount(DrinkType.Tea) > 0
+                    && (stock.Kettle != RefreshmentStock.KettlePhase.Ready || stock.TeaGlassesLeft == 0))
+                    return "Çay yok - yandaki çaydanlıkta su kaynat, demle";
                 string name = DrinkTypes.DisplayName(dispenser.Drink);
                 int onCounter = stock.CounterCount(dispenser.Drink);
                 int inDepot = stock.DepotCount(dispenser.Drink);
                 return onCounter > 0
                     ? $"E - {name} al (tezgâhta {onCounter}, depoda {inDepot})"
-                    : inDepot > 0 ? $"Tezgâhta {name.ToLowerInvariant()} yok - orta kapıdaki depodan kasa getir"
+                    : inDepot > 0 ? $"Tezgâhta {name.ToLowerInvariant()} yok - orta kapıdaki depodan tepsiyle getir"
                     : $"{name} tükendi - mola tesisi marketinden al";
+            }
+            case TeaKettle:
+            {
+                RefreshmentStock kettleStock = RefreshmentStock.Instance;
+                if (kettleStock == null)
+                    return target.Prompt;
+                return kettleStock.Kettle switch
+                {
+                    RefreshmentStock.KettlePhase.Empty => "E - Çaydanlığa su koy, kaynat",
+                    RefreshmentStock.KettlePhase.Boiling => $"Su kaynıyor - {kettleStock.KettleSecondsLeft:0} sn",
+                    RefreshmentStock.KettlePhase.HotWater => "E - Çayı demle",
+                    RefreshmentStock.KettlePhase.Brewing => $"Çay demleniyor - {kettleStock.KettleSecondsLeft:0} sn",
+                    _ => kettleStock.TeaFresh
+                        ? $"Çay taze - {kettleStock.TeaGlassesLeft} bardaklık, {kettleStock.TeaFreshSecondsLeft / 60f:0} dk daha taze"
+                        : "E - Bayat çayı dök, taze su koy",
+                };
+            }
+            case GalleyBin:
+            {
+                int empties = HeldDrink == DrinkType.Tray ? EmptiesOnTray : 0;
+                return empties > 0 ? $"E - {empties} boşu çöpe at" : "Çöp kapağı - toplanan boşlar buraya";
             }
             case RefreshmentDepot:
             {
                 RefreshmentStock stock = RefreshmentStock.Instance;
                 if (HeldDrink == DrinkType.Supplies)
                     return "E - Market kolisini depoya boşalt";
-                if (heldPickup != null || HeldDrink != DrinkType.None)
+                if (heldPickup != null || HoldsDroppedItem || (HeldDrink != DrinkType.None && HeldDrink != DrinkType.Tray))
                     return "İkram deposu - elin dolu";
                 if (stock == null)
                     return "İkram deposu";
-                int units = stock.CounterRefillUnits;
                 string level = $"depo %{stock.FillShare * 100f:0}";
-                return units > 0 ? $"E - İkram kasası al ({units} ürün tezgâha, {level})"
-                    : stock.CounterFull ? $"İkram deposu - tezgâh dolu ({level})"
-                    : $"İkram deposu - eksikler depoda da yok, marketten al ({level})";
+                return HeldDrink == DrinkType.Tray ? $"E - İkram deposunu aç (tepside {TrayCount}, {level})"
+                    : $"E - İkram deposunu aç, tepsiye ürün al ({level})";
             }
             case BusHatch hatch:
             {

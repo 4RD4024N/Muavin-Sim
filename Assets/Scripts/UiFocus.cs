@@ -24,7 +24,8 @@ public class UiFocus : MonoBehaviour
     // A menu that takes the mouse is up (the title screen and lobby, ESC/developer panels, the
     // garage, the skill tree, a passenger's ticket, the trip report).
     public static bool MenuOpen => MainMenu.Visible || LoadingScreen.Visible || SettingsMenu.AnyOpen || GarageMenu.Visible
-                                   || SkillTreeMenu.Visible || TicketMenu.Visible || TripHud.ReportOpen || LiveryEditor.Visible;
+                                   || SkillTreeMenu.Visible || TicketMenu.Visible || TripHud.ReportOpen || LiveryEditor.Visible
+                                   || DepotPicker.Visible;
 
     // The game doesn't listen to keys, clicks or the mouse.
     public static bool GameInputBlocked => Typing || MenuOpen;

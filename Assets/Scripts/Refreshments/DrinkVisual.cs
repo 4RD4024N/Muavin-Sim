@@ -65,6 +65,53 @@ public static class DrinkVisual
         return cup;
     }
 
+    // As it's kept in the depot and on the counter: a clean empty tea glass (filled when poured
+    // from the kettle), a coffee capsule (the machine makes the cup); the rest as they're handed out.
+    public static GameObject CreateStock(DrinkType drink, Transform parent)
+    {
+        if (drink == DrinkType.Coffee)
+        {
+            GameObject pod = Resources.Load<GameObject>("DepotPicker/CoffeePod");
+            if (pod != null)
+                return ModelFit.Instantiate(pod, parent, 0.032f, null, "CoffeePod");
+            GameObject capsule = new GameObject("CoffeePod");
+            capsule.transform.SetParent(parent, false);
+            Part(PrimitiveType.Cylinder, capsule.transform, new Vector3(0f, 0.014f, 0f), new Vector3(0.036f, 0.014f, 0.036f), new Color(0.35f, 0.2f, 0.1f));
+            Part(PrimitiveType.Cylinder, capsule.transform, new Vector3(0f, 0.029f, 0f), new Vector3(0.04f, 0.0015f, 0.04f), new Color(0.85f, 0.7f, 0.3f));
+            return capsule;
+        }
+        GameObject item = Create(drink, parent, out Transform liquid);
+        if (drink == DrinkType.Tea)
+            SetFill(liquid, 0f);
+        return item;
+    }
+
+    // What's left of it once had: the glass or cup drained, a bottle or box gone light and a
+    // little crumpled, the cake's wrapper scrunched up.
+    public static GameObject CreateEmpty(DrinkType drink, Transform parent)
+    {
+        GameObject item = Create(drink, parent, out Transform liquid);
+        if (liquid != null)
+        {
+            SetFill(liquid, 0f);
+            return item;
+        }
+        if (drink == DrinkType.Cake)
+            item.transform.localScale = Vector3.Scale(item.transform.localScale, new Vector3(0.6f, 0.45f, 0.75f));
+        else
+            item.transform.localRotation = Quaternion.Euler(0f, 0f, 8f) * item.transform.localRotation;
+        foreach (Renderer renderer in item.GetComponentsInChildren<Renderer>(true))
+        {
+            var block = new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(block);
+            block.SetColor("_BaseColor", new Color(0.72f, 0.72f, 0.72f));
+            block.SetColor("_Color", new Color(0.72f, 0.72f, 0.72f));
+            block.SetColor("baseColorFactor", new Color(0.72f, 0.72f, 0.72f)); // glTFast's own shaders
+            renderer.SetPropertyBlock(block);
+        }
+        return item;
+    }
+
     public static void SetFill(Transform liquid, float fill)
     {
         if (liquid != null && liquid.TryGetComponent(out LiquidLevel level))

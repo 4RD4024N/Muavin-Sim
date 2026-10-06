@@ -17,6 +17,9 @@ public class ControlsHelp : MonoBehaviour
         "G - elindekini bırak (basılı tut: fırlat), içeceği dök\n" +
         "N (basılı tut) - mikrofonla anons (mikrofon yoksa hazır anons)\n" +
         "E - kaybolan yolcuyu otobüse çağır, ara duraktan binene bilet kes\n" +
+        "E - orta kapıdaki ikram deposu: kutudaki ürüne tıkla, tepsiye koy; E ile kapat, tepsiyle tezgâha git, E ile tek tek diz\n" +
+        "E - çaydanlık: su koy / demle / bayatı dök (çay 12 dk taze)   E - kahve makinesi: kapsülle kahve yap, hazır olunca al\n" +
+        "E - yolcunun yanındaki boşu tepsiye topla, tezgâhtaki çöp kapağına at (bekleyen boş yolcuyu rahatsız eder)\n" +
         "Otogarda OTOBÜS GALERİSİ (E) ve rapordaki Garaj: otobüs al, seç, sat";
 
     private const string Loop =
@@ -31,7 +34,7 @@ public class ControlsHelp : MonoBehaviour
         "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
         "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   K - korna\n" +
-        "U - uzun / kısa far   Y - selektör (basılı tut)\n" +
+        "U - uzun / kısa far   Y - selektör (basılı tut); sol şeritteki öndeki araca K / Y: sağa geçip yol verir\n" +
         "Fare tekerleği - retarder kademesi (aşağı: artır)   J - retarder kapat\n" +
         "V - kokpit / dış kamera   E - direksiyondan kalk\n" +
         "Sağ tık (basılı tut) - yakınlaştır; basılıyken tekerlek yakınlaştırmayı artırır / azaltır\n" +

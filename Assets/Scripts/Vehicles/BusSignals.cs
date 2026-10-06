@@ -107,8 +107,6 @@ public class BusSignals : MonoBehaviour
             horn.Play();
         else if (!hornOn && horn.isPlaying)
             horn.Stop();
-        if (hornOn && !lastHorn && vehicle.IsServer)
-            TrafficManager.Instance?.ServerHonk();
         lastHorn = hornOn;
     }
 

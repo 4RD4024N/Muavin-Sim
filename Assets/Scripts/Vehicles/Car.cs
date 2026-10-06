@@ -73,6 +73,71 @@ public class Car : NetworkBehaviour
     private void OnEnable() => WorldOrigin.Shifted += OnWorldShifted;
     private void OnDisable() => WorldOrigin.Shifted -= OnWorldShifted;
 
+    // Off the route's ground (there's no floor under the far scenery) it falls through the
+    // world: once it's dropped for a while with nothing at all beneath it, the machine that
+    // moves it puts it back on the road - the nearest stretch of the route, our right lane.
+    private const float FallRecoverAfter = 1.5f;
+    private float fallingFor;
+
+    private void Update()
+    {
+        if (IsSpawned && !IsOwner)
+            return;
+        CheckFallen(Time.deltaTime);
+    }
+
+    private void CheckFallen(float dt)
+    {
+        if (!TryGetComponent(out Rigidbody body) || body.isKinematic || body.linearVelocity.y > -6f)
+        {
+            fallingFor = 0f;
+            return;
+        }
+        fallingFor += dt;
+        if (fallingFor < FallRecoverAfter)
+            return;
+        // Anything under it (the ray starts below its own body): only falling, it lands.
+        if (Physics.Raycast(transform.position + Vector3.down * 3f, Vector3.down, 400f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            fallingFor = 0f;
+            return;
+        }
+        fallingFor = 0f;
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road == null || !road.IsFixedRoute)
+            return;
+        float progress = road.ProgressAlong(transform.position, out _);
+        if (!road.SampleRoute(progress, out Vector3 center, out Vector3 direction))
+            return;
+        Vector3 spot = center + Vector3.Cross(Vector3.up, direction) * 3f;
+        float best = float.MaxValue;
+        Vector3 ground = spot;
+        foreach (RaycastHit hit in Physics.RaycastAll(spot + Vector3.up * 20f, Vector3.down, 60f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.distance >= best || hit.collider.GetComponentInParent<Vehicle>() != null || hit.collider.GetComponentInParent<PlayerController>() != null)
+                continue;
+            best = hit.distance;
+            ground = hit.point;
+        }
+        Vector3 position = ground + Vector3.up * 0.4f;
+        Quaternion rotation = Quaternion.LookRotation(direction, Vector3.up) * Quaternion.Euler(0f, 90f, 0f); // its front (-X) along the road
+        Place(body, position, rotation);
+        if (TryGetComponent(out Vehicle vehicle) && vehicle.IsOccupied)
+            TripHud.Toast("Araba yoldan çıkıp düştü - yola geri alındı.", WorldIcons.Kind.Info);
+    }
+
+    private void Place(Rigidbody body, Vector3 position, Quaternion rotation)
+    {
+        body.linearVelocity = Vector3.zero;
+        body.angularVelocity = Vector3.zero;
+        body.position = position;
+        body.rotation = rotation;
+        transform.SetPositionAndRotation(position, rotation);
+        Physics.SyncTransforms();
+        if (IsSpawned && TryGetComponent(out NetworkTransform networkTransform))
+            networkTransform.Teleport(position, rotation, transform.localScale);
+    }
+
     private void FixedUpdate()
     {
         if (parked || (IsSpawned && !IsServer) || !TryGetComponent(out Rigidbody body))
@@ -93,14 +158,7 @@ public class Car : NetworkBehaviour
             return;
         Rigidbody body = GetComponent<Rigidbody>();
         body.isKinematic = false;
-        body.linearVelocity = Vector3.zero;
-        body.angularVelocity = Vector3.zero;
-        body.position = position;
-        body.rotation = rotation;
-        transform.SetPositionAndRotation(position, rotation);
-        Physics.SyncTransforms();
-        if (IsSpawned && TryGetComponent(out NetworkTransform networkTransform))
-            networkTransform.Teleport(position, rotation, transform.localScale);
+        Place(body, position, rotation);
         parked = true;
     }
 

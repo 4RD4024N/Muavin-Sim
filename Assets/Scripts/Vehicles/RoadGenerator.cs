@@ -531,7 +531,11 @@ public class RoadGenerator : NetworkBehaviour
 
     // How far along the road the point is (projected onto its nearest stretch), and how far
     // off to the side.
-    public float ProgressAlong(Vector3 point, out float sideways)
+    public float ProgressAlong(Vector3 point, out float sideways) => ProgressAlong(point, ref routeHint, out sideways);
+
+    // The same with the caller's own 'hint' (the nearest node its last answer found), for
+    // following something other than the bus without throwing the bus's search off.
+    public float ProgressAlong(Vector3 point, ref int hint, out float sideways, bool widen = true)
     {
         if (!IsFixedRoute)
             return Nearest(point, 0, NodeCount - 1, false, out sideways, out _);
@@ -540,10 +544,10 @@ public class RoadGenerator : NetworkBehaviour
         // of it only when that misses (the first time, or after a jump).
         Vector3 inRoute = WorldOrigin.ToRoute(point);
         const int window = 150;
-        float progress = Nearest(inRoute, routeHint - window, routeHint + window, true, out sideways, out int index);
-        if (sideways > rebuildIfOffRoad * 0.5f)
+        float progress = Nearest(inRoute, hint - window, hint + window, true, out sideways, out int index);
+        if (widen && sideways > rebuildIfOffRoad * 0.5f) // the whole route only when allowed (it's long)
             progress = Nearest(inRoute, 0, NodeCount - 1, true, out sideways, out index);
-        routeHint = index;
+        hint = index;
         return progress;
     }
 

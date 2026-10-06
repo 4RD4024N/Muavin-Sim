@@ -48,7 +48,7 @@ public class Passenger : NetworkBehaviour
     [SerializeField] private Vector2 speedingComplaintDelay = new Vector2(20f, 45f);
 
     [Header("Requests (seconds)")]
-    [SerializeField] private Vector2 firstRequestDelay = new Vector2(50f, 110f);
+    [SerializeField] private Vector2 firstRequestDelay = new Vector2(50f, 200f);
     [SerializeField] private Vector2 nextRequestDelay = new Vector2(140f, 280f);
     // How long they wait for what they asked for before giving up (and sulking).
     [SerializeField] private float requestPatience = 60f;
@@ -93,6 +93,21 @@ public class Passenger : NetworkBehaviour
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
     private GameObject baby, phoneAtEar, cigarette;
     private Transform headBone, handBone;
+
+    // What they were served, in hand while they have it, then its empty (DrinkTypes.EmptyFlag)
+    // left by their side until the conductor collects it (onto a tray, PlayerController).
+    // Left too long, it bothers them. Server-written; every peer shows it.
+    private readonly NetworkVariable<byte> consumable = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private const float EmptyBothersAfter = 150f;   // seconds before an uncollected empty is minded
+    private const float EmptyDrain = 0.04f;         // satisfaction per second after that
+    private float finishedAt;                       // server: when the one in hand is finished
+    private float emptySince;                       // server: since when the empty has waited
+    private float nextEmptyComplaint;
+    private GameObject consumableShown;
+    private byte consumableShownCode;
+    public bool HasEmpty => inTrip.Value && IsSeated && DrinkTypes.IsEmpty(consumable.Value);
+    public DrinkType EmptyOf => DrinkTypes.Of(consumable.Value);
     private AudioSource cry;          // every peer, while the baby cries
     private static AudioClip cryClip;
 
@@ -311,12 +326,12 @@ public class Passenger : NetworkBehaviour
 
     // Server only. True when the item was what they wanted (the player's cup/bottle is used
     // up). A wrong item, or a cup that has mostly spilled, is refused.
-    public bool TryServe(DrinkType drink, float cupFill)
+    public bool TryServe(DrinkType drink, float cupFill, float quality = 1f)
     {
         if (!IsServer || !IsSeated || drink == DrinkType.None)
             return false;
         if (wantedDrink.Value == 0)
-            return TryOffer(drink, cupFill);
+            return TryOffer(drink, cupFill, quality);
 
         if ((DrinkType)wantedDrink.Value != drink)
         {
@@ -335,11 +350,14 @@ public class Passenger : NetworkBehaviour
         }
 
         float fill = DrinkTypes.CanSpill(drink) ? Mathf.Clamp01(cupFill) : 1f;
+        bool stale = quality < 0.9f;
+        fill *= Mathf.Clamp01(quality);
         serverSatisfaction += servedBonus * fill;
         wantedDrink.Value = 0;
         nextRequestTime = Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y);
         PushSatisfaction(force: true);
-        SayClientRpc(fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
+        SayClientRpc(stale ? "Bu çay bayatlamış ama... neyse, sağ ol." : fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
+        StartHaving(drink);
         // A small tip for the service (less for a half-spilled cup), paid with the trip.
         int tip = Mathf.RoundToInt(drinkTip * fill * TipFactor / 5f) * 5;
         if (tip > 0 && TripManager.Instance != null)
@@ -358,7 +376,7 @@ public class Passenger : NetworkBehaviour
     private float lastOfferTaken = -1000f;
     private int offersTaken;
 
-    private bool TryOffer(DrinkType drink, float cupFill)
+    private bool TryOffer(DrinkType drink, float cupFill, float quality)
     {
         if (Time.time - lastOfferTaken < offerCooldown)
         {
@@ -377,10 +395,11 @@ public class Passenger : NetworkBehaviour
             SayClientRpc($"Teşekkürler, {DrinkTypes.DisplayName(drink).ToLowerInvariant()} sevmem.");
             return false;
         }
-        float fill = DrinkTypes.CanSpill(drink) ? Mathf.Clamp01(cupFill) : 1f;
+        float fill = (DrinkTypes.CanSpill(drink) ? Mathf.Clamp01(cupFill) : 1f) * Mathf.Clamp01(quality);
         serverSatisfaction += offeredBonus * fill * Mathf.Pow(0.6f, offersTaken);
         offersTaken++;
         lastOfferTaken = Time.time;
+        StartHaving(drink);
         nextRequestTime = Mathf.Max(nextRequestTime, Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y) * 0.5f);
         PushSatisfaction(force: true);
         string[] thanks = { "Aa, ne ince düşünce, sağ olun!", "Tam da canım çekiyordu, teşekkürler.", "Eksik olmayın!", "Çok naziksiniz." };
@@ -447,8 +466,12 @@ public class Passenger : NetworkBehaviour
         {
             UpdateSatisfaction(Time.deltaTime);
             UpdateTrouble(Time.deltaTime);
+            UpdateConsumable(Time.deltaTime);
         }
+        else if (IsServer && IsSpawned && consumable.Value != 0)
+            consumable.Value = 0; // off the bus: whatever they had goes with them
         ShowTrouble();
+        ShowConsumable();
     }
 
     // --- Trouble on the road ---
@@ -844,7 +867,12 @@ public class Passenger : NetworkBehaviour
             else if (wantedDrink.Value == 0 && overSpeed <= 0f && discomfort <= 0f)
                 serverSatisfaction += (calmRecovery + MoodPerSecond) * dt; // a fine bus lifts the mood
 
-            if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)
+            if (wantedDrink.Value == 0 && Time.time >= nextRequestTime && OpenRequests() >= RequestCap())
+            {
+                // The crew has its hands full: they hold off a while before asking.
+                nextRequestTime = Time.time + Random.Range(15f, 40f);
+            }
+            else if (wantedDrink.Value == 0 && Time.time >= nextRequestTime)
             {
                 DrinkType request = DrinkTypes.Requestable[Random.Range(0, DrinkTypes.Requestable.Length)];
                 wantedDrink.Value = (byte)request;
@@ -866,6 +894,100 @@ public class Passenger : NetworkBehaviour
         }
 
         PushSatisfaction(force: false);
+    }
+
+    // How many on this bus are waiting for something right now.
+    private int OpenRequests()
+    {
+        int open = 0;
+        foreach (Passenger passenger in All)
+        {
+            if (passenger != null && passenger.interior == interior && passenger.wantedDrink.Value != 0)
+                open++;
+        }
+        return open;
+    }
+
+    // As many asking at once as the crew can get round: five for one player, two more for each
+    // one after (a full bus boarding together no longer asks all in the same minute).
+    private static int RequestCap()
+    {
+        NetworkManager manager = NetworkManager.Singleton;
+        int players = manager != null && manager.IsServer ? Mathf.Max(1, manager.ConnectedClientsIds.Count) : 1;
+        return 3 + 2 * players;
+    }
+
+    // Server: just handed 'drink' - in hand a minute or two, then its empty put down beside them.
+    private void StartHaving(DrinkType drink)
+    {
+        if (!DrinkTypes.LeavesEmpty(drink) || consumable.Value != 0)
+            return; // cologne leaves nothing; an empty already waiting stays the one shown
+        consumable.Value = (byte)drink;
+        finishedAt = Time.time + Random.Range(45f, 100f);
+    }
+
+    private void UpdateConsumable(float dt)
+    {
+        byte code = consumable.Value;
+        if (code == 0)
+            return;
+        if (!DrinkTypes.IsEmpty(code))
+        {
+            if (Time.time >= finishedAt)
+            {
+                consumable.Value = (byte)(code | DrinkTypes.EmptyFlag);
+                emptySince = Time.time;
+                nextEmptyComplaint = Time.time + EmptyBothersAfter + Random.Range(10f, 60f);
+            }
+            return;
+        }
+        if (Time.time - emptySince < EmptyBothersAfter)
+            return;
+        serverSatisfaction -= EmptyDrain / Comfort * dt;
+        if (Time.time >= nextEmptyComplaint)
+        {
+            nextEmptyComplaint = Time.time + Random.Range(70f, 140f);
+            if (Random.value < 0.6f)
+                SayClientRpc($"Şu {DrinkTypes.EmptyName(EmptyOf)} alır mısınız?");
+        }
+    }
+
+    // Server: the empty taken away by the conductor (its code, 0 for none) - a little thanks,
+    // more when it hadn't waited long.
+    public byte ServerTakeEmpty()
+    {
+        byte code = consumable.Value;
+        if (!IsServer || !DrinkTypes.IsEmpty(code))
+            return 0;
+        consumable.Value = 0;
+        bool quick = Time.time - emptySince < EmptyBothersAfter;
+        serverSatisfaction += quick ? 1.5f : 0.5f;
+        PushSatisfaction(force: true);
+        if (Random.value < 0.5f)
+            SayClientRpc(quick ? "Sağ olun." : "Nihayet, sağ olun.");
+        return code;
+    }
+
+    // Every peer: the drink in hand while they have it, then its empty set down on their right.
+    private void ShowConsumable()
+    {
+        byte code = inTrip.Value && IsSeated ? consumable.Value : (byte)0;
+        if (code != consumableShownCode)
+        {
+            consumableShownCode = code;
+            if (consumableShown != null)
+                Destroy(consumableShown);
+            consumableShown = null;
+            if (code != 0)
+            {
+                GameObject anchor = new GameObject(DrinkTypes.IsEmpty(code) ? "Empty" : "Having");
+                anchor.transform.SetParent(transform, false);
+                // In the right hand at chest height while having it; on the armrest after.
+                anchor.transform.localPosition = DrinkTypes.IsEmpty(code) ? new Vector3(0.27f, 0.98f, 0.18f) : new Vector3(0.14f, 1.12f, 0.3f);
+                TrayVisual.CreateItem((DrinkType)code, anchor.transform, 0.11f, 0.075f, asStock: false);
+                consumableShown = anchor;
+            }
+        }
     }
 
     private void PushSatisfaction(bool force)
