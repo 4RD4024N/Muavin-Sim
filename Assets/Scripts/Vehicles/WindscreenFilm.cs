@@ -5,9 +5,11 @@ using UnityEngine;
 //   damp (rain, snow, wet roads, morning mist, a full bus) and nothing moves the air over it -
 //   recirculating, the fan off or the engine off. The demister clears it in seconds; fresh air
 //   from the fan, slowly; an open window helps.
-// - dirt on the outside: bugs on a warm dry day at speed, spray and slush off a wet road. The
-//   wipers alone only smear it; the washer (its button on the dash, the wipers coming on with it)
-//   cleans it off, and rain slowly does too.
+// - dirt on the outside: road dust at speed, bugs on a warm dry day, spray and slush off a wet
+//   road - cell by cell over the glass, kept by the server (Vehicle.GlassDirt...). The washer
+//   (its button on the dash, the wipers coming on with it) and rain only get the wipers' swept
+//   area cleaner, never spotless; the top, the corners and what's dried on come off with the
+//   rest stops' brush and bucket.
 // Laid over the glass on the plane WindscreenRain measured; the washer's spray from below it.
 [RequireComponent(typeof(Vehicle))]
 public class WindscreenFilm : MonoBehaviour
@@ -17,6 +19,8 @@ public class WindscreenFilm : MonoBehaviour
     [SerializeField] private float bugRate = 0.0012f;    // per second at highway speed on a warm dry day
     [SerializeField] private float mudRate = 0.0015f;    // per second at speed on a soaked road
     [SerializeField] private float washRate = 0.25f;     // per second, squirting with the wipers going
+    [SerializeField] private float dustRate = 0.00035f;  // per second at highway speed, any weather
+    private const float WashFloor = 0.15f;               // the haze the washer leaves on the swept area
 
     private Vehicle vehicle;
     private WindscreenRain glass;
@@ -32,7 +36,13 @@ public class WindscreenFilm : MonoBehaviour
     private float nextCount;
 
     public float Fog { get; private set; }
-    public float Dirt { get; private set; }
+    // Overall (the cells' average while the bus is networked, this peer's own estimate before).
+    public float Dirt => vehicle != null && vehicle.HasGlassCells ? cachedAverage : localDirt;
+    private float localDirt, cachedAverage;
+    private Texture2D grimeMask;
+    private Color32[] dirtPattern;
+    private bool grimeStale = true;
+    private float grimeRebuildAt;
 
     private void Awake()
     {
@@ -54,7 +64,8 @@ public class WindscreenFilm : MonoBehaviour
         mistMaterial = FilmMaterial("WindscreenMist", MistTexture(), new Color(0.86f, 0.88f, 0.9f, 0f));
         grimeMaterial = FilmMaterial("WindscreenDirt", DirtTexture(), new Color(0.42f, 0.36f, 0.27f, 0f));
         mist = Sheet("Mist", -0.016f / scale, mistMaterial);
-        grime = Sheet("Dirt", 0.003f / scale, grimeMaterial);
+        grime = Sheet("Dirt", 0.003f / scale, grimeMaterial, wholeGlass: true);
+        vehicle.GlassDirtList.OnListChanged += _ => grimeStale = true;
         BuildWasher(scale);
     }
 
@@ -98,13 +109,83 @@ public class WindscreenFilm : MonoBehaviour
         bool dryWarmDay = world != null && rain < 0.05f && snow < 0.05f && world.Darkness < 0.4f && outsideAir > 12f;
         float bugs = dryWarmDay ? bugRate * Mathf.InverseLerp(12f, 25f, speed) : 0f;
         float mud = world != null ? mudRate * Mathf.Max(world.Wetness, snow) * Mathf.InverseLerp(5f, 20f, speed) : 0f;
+        float dust = dustRate * Mathf.InverseLerp(8f, 25f, speed);
         bool wiping = wipers != null && wipers.Running;
         float cleaning = (settings.Washing && wiping ? washRate : 0f) + (wiping ? 0.01f * rain : 0f);
-        Dirt = Mathf.Clamp01(Dirt + (bugs + mud - cleaning) * dt);
+        localDirt = Mathf.Clamp01(localDirt + (bugs + mud + dust - cleaning) * dt);
+        if (vehicle.IsServer && vehicle.IsSpawned)
+        {
+            vehicle.ServerSoilGlass((bugs + mud + dust) * dt);
+            vehicle.ServerWashGlass(cleaning * dt, WashFloor);
+        }
 
         Show(mist, mistMaterial, Fog * 0.8f);
-        Show(grime, grimeMaterial, Dirt * 0.75f);
+        UpdateGrime();
         UpdateWasher(settings.Washing);
+    }
+
+    // The grime drawn from the cells: a mask over the dirt pattern, rebuilt when they change (a
+    // few times a second at most).
+    private void UpdateGrime()
+    {
+        if (grime == null)
+            return;
+        if (!vehicle.HasGlassCells)
+        {
+            Show(grime, grimeMaterial, localDirt * 0.75f);
+            return;
+        }
+        if (!grimeStale || Time.time < grimeRebuildAt)
+            return;
+        grimeStale = false;
+        grimeRebuildAt = Time.time + 0.15f;
+        cachedAverage = vehicle.GlassDirtAverage;
+        BuildGrimeMask();
+        Show(grime, grimeMaterial, cachedAverage > 0.01f ? 0.85f : 0f);
+    }
+
+    // The dirt pattern (tiled across the glass at its own scale) times each cell's dirt, eased
+    // between cells.
+    private void BuildGrimeMask()
+    {
+        const int width = 192, height = 112;
+        if (grimeMask == null)
+        {
+            grimeMask = new Texture2D(width, height, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "WindscreenGrime" };
+            grimeMaterial.SetTexture("_BaseMap", grimeMask);
+            Texture2D pattern = DirtTexture();
+            dirtPattern = pattern.GetPixels32();
+            Destroy(pattern);
+        }
+        var pixels = new Color32[width * height];
+        float tilesX = glass.GlassHalfSize.x / Mathf.Max(0.01f, glass.GlassHalfSize.y) * 1.6f, tilesY = 1.6f;
+        for (int y = 0; y < height; y++)
+        {
+            float v = (y + 0.5f) / height;
+            float cellY = v * Vehicle.GlassRows - 0.5f;
+            int r0 = Mathf.Clamp(Mathf.FloorToInt(cellY), 0, Vehicle.GlassRows - 1), r1 = Mathf.Min(r0 + 1, Vehicle.GlassRows - 1);
+            float ty = Mathf.Clamp01(cellY - r0);
+            for (int x = 0; x < width; x++)
+            {
+                float u = (x + 0.5f) / width;
+                float cellX = u * Vehicle.GlassColumns - 0.5f;
+                int c0 = Mathf.Clamp(Mathf.FloorToInt(cellX), 0, Vehicle.GlassColumns - 1), c1 = Mathf.Min(c0 + 1, Vehicle.GlassColumns - 1);
+                float tx = Mathf.Clamp01(cellX - c0);
+                float dirt = Mathf.Lerp(Mathf.Lerp(vehicle.GlassDirtCell(c0, r0), vehicle.GlassDirtCell(c1, r0), tx),
+                    Mathf.Lerp(vehicle.GlassDirtCell(c0, r1), vehicle.GlassDirtCell(c1, r1), tx), ty);
+                int px = (int)(u * tilesX * 256f) & 255, py = (int)(v * tilesY * 256f) & 255;
+                Color32 p = dirtPattern[py * 256 + px];
+                pixels[y * width + x] = new Color32(p.r, p.g, p.b, (byte)Mathf.Clamp(p.a * dirt * 0.9f, 0f, 255f));
+            }
+        }
+        grimeMask.SetPixels32(pixels);
+        grimeMask.Apply(false);
+    }
+
+    private void OnDestroy()
+    {
+        if (grimeMask != null)
+            Destroy(grimeMask);
     }
 
     private static void Show(Renderer sheet, Material material, float alpha)
@@ -194,7 +275,8 @@ public class WindscreenFilm : MonoBehaviour
 
     // A grid over the glass's plane, following its curve, 'offset' (bus space) out along its
     // normal from its outer face; cells off the glass left out.
-    private Renderer Sheet(string name, float offset, Material material)
+    // 'wholeGlass': its texture spans the glass once (0-1), not tiled at the glass's aspect.
+    private Renderer Sheet(string name, float offset, Material material, bool wholeGlass = false)
     {
         const int columns = 24, rows = 16;
         Vector2 half = glass.GlassHalfSize;
@@ -211,7 +293,8 @@ public class WindscreenFilm : MonoBehaviour
                 onGlass[i] = !float.IsNaN(depth);
                 vertices[i] = glass.GlassCenter + glass.GlassRight * at.x + glass.GlassUp * at.y
                     + glass.GlassNormal * ((float.IsNaN(depth) ? 0f : depth) + offset);
-                uvs[i] = new Vector2((float)x / columns * (half.x / Mathf.Max(0.01f, half.y)), (float)y / rows);
+                uvs[i] = wholeGlass ? new Vector2((float)x / columns, (float)y / rows)
+                    : new Vector2((float)x / columns * (half.x / Mathf.Max(0.01f, half.y)), (float)y / rows);
             }
         }
         var triangles = new System.Collections.Generic.List<int>();

@@ -107,6 +107,26 @@ public class Passenger : NetworkBehaviour
     private GameObject consumableShown;
     private byte consumableShownCode;
     public bool HasEmpty => inTrip.Value && IsSeated && DrinkTypes.IsEmpty(consumable.Value);
+
+    // Rubbish dropped at their feet now and then on the way (a tissue, a newspaper, a crisp
+    // packet, sunflower-seed shells) - the conductor collects it into a bin bag. Left lying,
+    // it bothers them like an empty does.
+    private readonly NetworkVariable<byte> floorTrash = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private float nextTrashRoll, floorTrashSince, nextTrashComplaint;
+    private GameObject floorTrashShown;
+    private byte floorTrashShownKind;
+    public bool HasFloorTrash => inTrip.Value && IsSeated && floorTrash.Value != 0;
+    public string FloorTrashName => TrashName(floorTrash.Value);
+
+    public static string TrashName(byte kind) => kind switch
+    {
+        1 => "peçete",
+        2 => "gazete",
+        3 => "cips paketi",
+        4 => "çekirdek kabukları",
+        _ => "çöp",
+    };
     public DrinkType EmptyOf => DrinkTypes.Of(consumable.Value);
     private AudioSource cry;          // every peer, while the baby cries
     private static AudioClip cryClip;
@@ -356,7 +376,8 @@ public class Passenger : NetworkBehaviour
         wantedDrink.Value = 0;
         nextRequestTime = Time.time + Random.Range(nextRequestDelay.x, nextRequestDelay.y);
         PushSatisfaction(force: true);
-        SayClientRpc(stale ? "Bu çay bayatlamış ama... neyse, sağ ol." : fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
+        SayClientRpc(drink == DrinkType.Cologne ? CologneThanks(quality)
+            : stale ? "Bu çay bayatlamış ama... neyse, sağ ol." : fill > 0.85f ? "Teşekkürler!" : "Sağ ol... biraz dökülmüş ama.");
         StartHaving(drink);
         // A small tip for the service (less for a half-spilled cup), paid with the trip.
         int tip = Mathf.RoundToInt(drinkTip * fill * TipFactor / 5f) * 5;
@@ -468,10 +489,15 @@ public class Passenger : NetworkBehaviour
             UpdateTrouble(Time.deltaTime);
             UpdateConsumable(Time.deltaTime);
         }
-        else if (IsServer && IsSpawned && consumable.Value != 0)
+        else if (IsServer && IsSpawned && (consumable.Value != 0 || floorTrash.Value != 0))
+        {
             consumable.Value = 0; // off the bus: whatever they had goes with them
+            floorTrash.Value = 0;
+            nextTrashRoll = 0f;
+        }
         ShowTrouble();
         ShowConsumable();
+        ShowFloorTrash();
     }
 
     // --- Trouble on the road ---
@@ -917,6 +943,12 @@ public class Passenger : NetworkBehaviour
         return 3 + 2 * players;
     }
 
+    // What they say to cologne poured into their hands, by how well it went (ColognePour).
+    private static string CologneThanks(float quality) =>
+        quality >= 0.85f ? "Oh, mis gibi! Eline sağlık."
+        : quality >= 0.55f ? "Sağ ol... biraz döküldü ama."
+        : "Her yere döktün, üstüm başım kolonya oldu!";
+
     // Server: just handed 'drink' - in hand a minute or two, then its empty put down beside them.
     private void StartHaving(DrinkType drink)
     {
@@ -928,6 +960,7 @@ public class Passenger : NetworkBehaviour
 
     private void UpdateConsumable(float dt)
     {
+        UpdateFloorTrash(dt);
         byte code = consumable.Value;
         if (code == 0)
             return;
@@ -950,6 +983,125 @@ public class Passenger : NetworkBehaviour
             if (Random.value < 0.6f)
                 SayClientRpc($"Şu {DrinkTypes.EmptyName(EmptyOf)} alır mısınız?");
         }
+    }
+
+    // Server: now and then something dropped at their feet; left lying long, it's minded.
+    private void UpdateFloorTrash(float dt)
+    {
+        if (floorTrash.Value == 0)
+        {
+            if (nextTrashRoll <= 0f)
+                nextTrashRoll = Time.time + Random.Range(150f, 420f);
+            else if (Time.time >= nextTrashRoll)
+            {
+                nextTrashRoll = Time.time + Random.Range(240f, 600f);
+                if (Random.value < 0.4f)
+                {
+                    floorTrash.Value = (byte)Random.Range(1, 5);
+                    floorTrashSince = Time.time;
+                    nextTrashComplaint = Time.time + EmptyBothersAfter + Random.Range(20f, 60f);
+                }
+            }
+            return;
+        }
+        if (Time.time - floorTrashSince < EmptyBothersAfter)
+            return;
+        serverSatisfaction -= EmptyDrain * 0.75f / Comfort * dt;
+        if (Time.time >= nextTrashComplaint)
+        {
+            nextTrashComplaint = Time.time + Random.Range(80f, 160f);
+            if (Random.value < 0.5f)
+                SayClientRpc("Yerler çöp içinde, bir poşet getirir misiniz?");
+        }
+    }
+
+    // Server: the rubbish at their feet picked up (its kind, 0 for none).
+    public byte ServerTakeFloorTrash()
+    {
+        byte kind = floorTrash.Value;
+        if (!IsServer || kind == 0)
+            return 0;
+        floorTrash.Value = 0;
+        nextTrashRoll = Time.time + Random.Range(240f, 600f);
+        serverSatisfaction += Time.time - floorTrashSince < EmptyBothersAfter ? 1f : 0.4f;
+        PushSatisfaction(force: true);
+        return kind;
+    }
+
+    // Every peer: the rubbish lying on the floor in front of their seat (placed again if they
+    // shift in it, settling into the seat after boarding).
+    private Vector3 floorTrashPlacedFor;
+
+    private void ShowFloorTrash()
+    {
+        byte kind = inTrip.Value && IsSeated ? floorTrash.Value : (byte)0;
+        if (kind == floorTrashShownKind)
+        {
+            if (floorTrashShown != null && (transform.position - floorTrashPlacedFor).sqrMagnitude > 0.04f)
+                PlaceFloorTrash();
+            return;
+        }
+        floorTrashShownKind = kind;
+        if (floorTrashShown != null)
+            Destroy(floorTrashShown);
+        floorTrashShown = null;
+        if (kind == 0)
+            return;
+        floorTrashShown = TrashVisual.Build(kind, transform, kind * 37 + (int)NetworkObjectId);
+        PlaceFloorTrash();
+    }
+
+    // On the cabin floor just ahead of the seat: the bus's floor slab under that spot (the
+    // lowest of the bus's surfaces there above its underside, if no slab is found).
+    private void PlaceFloorTrash()
+    {
+        floorTrashPlacedFor = transform.position;
+        // In the aisle beside their seat (where the conductor walks and sees it; ahead of the
+        // seat is under the one in front): the bus's centre line is its local z = 0.
+        Vehicle bus = GetComponentInParent<Vehicle>() ?? Vehicle.ServiceBus;
+        Vector3 ground = transform.position + transform.forward * 0.3f;
+        if (bus != null)
+        {
+            Vector3 local = bus.transform.InverseTransformPoint(transform.position);
+            local.z = Mathf.Sign(local.z) * Mathf.Min(Mathf.Abs(local.z), 0.22f);
+            ground = bus.transform.TransformPoint(local);
+        }
+        Vector3 from = ground + Vector3.up * 1.4f;
+        Vector3 at = ground;
+        float bestFloor = float.MaxValue, bestAny = float.MaxValue;
+        Vector3 anyAt = at;
+        bool onFloor = false;
+        foreach (RaycastHit hit in Physics.RaycastAll(from, Vector3.down, 3f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.collider.GetComponentInParent<Vehicle>() == null || hit.collider.GetComponentInParent<Passenger>() != null)
+                continue; // only the bus itself: not people, not what someone's carrying
+            if (hit.collider.name.StartsWith("Floor") && hit.distance < bestFloor)
+            {
+                bestFloor = hit.distance;
+                at = hit.point;
+                onFloor = true;
+            }
+            else if (hit.point.y >= transform.position.y - 0.1f && hit.point.y < bestAny)
+            {
+                bestAny = hit.point.y;
+                anyAt = hit.point;
+            }
+        }
+        Vector3 spot = onFloor ? at : bestAny < float.MaxValue ? anyAt : at;
+        // A carpet laid over the floor slab (drawn a few cm above it): on top of that.
+        if (bus != null)
+        {
+            foreach (Renderer renderer in bus.GetComponentsInChildren<Renderer>())
+            {
+                if (!renderer.name.Contains("Carpet"))
+                    continue;
+                Bounds b = renderer.bounds;
+                if (spot.x >= b.min.x && spot.x <= b.max.x && spot.z >= b.min.z && spot.z <= b.max.z && b.max.y > spot.y && b.max.y - spot.y < 0.12f)
+                    spot.y = b.max.y;
+            }
+        }
+        floorTrashShown.transform.position = spot;
+        floorTrashShown.transform.rotation = Quaternion.Euler(0f, transform.eulerAngles.y + floorTrashShownKind * 41f, 0f);
     }
 
     // Server: the empty taken away by the conductor (its code, 0 for none) - a little thanks,

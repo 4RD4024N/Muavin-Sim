@@ -21,6 +21,11 @@ public enum DrinkType : byte
     Tray = 9,
     // Made at the galley's coffee machine from a capsule (the counter's stock of it).
     Coffee = 10,
+    // The rest stop wash kit's long-handled brush (WashKit), for the windscreen - not served.
+    Brush = 11,
+    // A bin bag the conductor collects the passengers' rubbish into (empties, litter at their
+    // feet), emptied into the galley's bin.
+    TrashBag = 12,
 }
 
 public static class DrinkTypes
@@ -58,6 +63,8 @@ public static class DrinkTypes
         DrinkType.CounterRefill => "İkram kasası",
         DrinkType.Tray => "Tepsi",
         DrinkType.Coffee => "Kahve",
+        DrinkType.Brush => "Fırça",
+        DrinkType.TrashBag => "Çöp poşeti",
         _ => "",
     };
 
@@ -82,5 +89,6 @@ public static class DrinkTypes
 
     // Something a passenger can be handed (not the supply box or depot crate, not empty hands).
     public static bool IsServable(DrinkType drink) =>
-        drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill && drink != DrinkType.Tray;
+        drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill && drink != DrinkType.Tray
+        && drink != DrinkType.Brush && drink != DrinkType.TrashBag;
 }

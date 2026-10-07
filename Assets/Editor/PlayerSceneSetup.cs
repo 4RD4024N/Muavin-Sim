@@ -890,14 +890,17 @@ public static class PlayerSceneSetup
         public string root, title;
         public string[] sections;
         public float townUntil;
-        public float frameLength; // 0: one frame (the world's origin never moves on it)
+        // 0: one frame (the world's origin never moves on it). 6 km keeps the bus within ~4 km of
+        // its frame's origin (half a frame, plus the origin's rounding to 1024 m): float steps of
+        // 0.24 mm - at 30 km frames (14 km out, ~1 mm steps) the cabin shook against the camera.
+        public float frameLength;
     }
 
     private static readonly RouteDef[] Routes =
     {
         new RouteDef
         {
-            root = RouteRootName, title = "Ankara - Kırıkkale", sections = new[] { RouteModelPath }, townUntil = 16000f, frameLength = 0f,
+            root = RouteRootName, title = "Ankara - Kırıkkale", sections = new[] { RouteModelPath }, townUntil = 16000f, frameLength = 6000f,
         },
         new RouteDef
         {
@@ -911,7 +914,7 @@ public static class PlayerSceneSetup
                 "Assets/Models/environment/AnkaraEskisehir/AnkaraEskisehir_P4B_Road.glb",
             },
             townUntil = 13500f, // Sincan: P1 ends at 13.64 km since the km 7 loop went (2026-10-06 models)
-            frameLength = 30000f,
+            frameLength = 6000f,
         },
     };
 
@@ -1097,7 +1100,8 @@ public static class PlayerSceneSetup
         }
 
         // Distances along it (flat, as RoadGenerator counts them), and the frames: the first at
-        // zero (where the trips start); the others centered on their stretch, in whole 1024 m
+        // zero (where the trips start) and half as long, so it reaches no farther from its origin
+        // than the others do from theirs; the others centered on their stretch, in whole 1024 m
         // steps (the ground texture's tiling).
         var distances = new float[centerLine.Length];
         for (int i = 1; i < centerLine.Length; i++)
@@ -1110,11 +1114,11 @@ public static class PlayerSceneSetup
         var origins = new List<Vector3> { Vector3.zero };
         if (def.frameLength > 0f)
         {
-            int frames = Mathf.Max(1, Mathf.RoundToInt(length / def.frameLength));
+            int frames = Mathf.Max(1, Mathf.CeilToInt(length / def.frameLength));
             float step = length / frames;
-            for (int f = 1; f < frames; f++)
+            for (int f = 1; f <= frames; f++)
             {
-                float start = f * step, end = (f + 1) * step;
+                float start = (f - 0.5f) * step, end = Mathf.Min(length, start + step);
                 Bounds box = new Bounds();
                 bool any = false;
                 for (int i = 0; i < centerLine.Length; i++)

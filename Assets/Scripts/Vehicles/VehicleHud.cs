@@ -106,7 +106,7 @@ public class VehicleHud : MonoBehaviour
         if (film != null && film.Fog > 0.45f)
             text += "<color=#BFD8FF>CAM BUĞULU (BUĞU)</color>   ";
         if (film != null && film.Dirt > 0.45f)
-            text += "<color=#D8C39A>CAM KİRLİ (FISKİYE)</color>   ";
+            text += "<color=#D8C39A>CAM KİRLİ (FISKİYE / MOLADA FIRÇA)</color>   ";
         return text;
     }
 

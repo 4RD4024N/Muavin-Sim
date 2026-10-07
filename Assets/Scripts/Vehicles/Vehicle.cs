@@ -14,7 +14,7 @@ using UnityEngine.InputSystem;
 // to everyone else.
 [RequireComponent(typeof(Rigidbody))]
 [RequireComponent(typeof(NetworkTransform))]
-public class Vehicle : Interactable
+public partial class Vehicle : Interactable
 {
     public const ulong UnoccupiedSentinel = ulong.MaxValue;
 

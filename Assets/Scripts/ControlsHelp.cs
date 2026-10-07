@@ -19,7 +19,9 @@ public class ControlsHelp : MonoBehaviour
         "E - kaybolan yolcuyu otobüse çağır, ara duraktan binene bilet kes\n" +
         "E - orta kapıdaki ikram deposu: kutudaki ürüne tıkla, tepsiye koy; E ile kapat, tepsiyle tezgâha git, E ile tek tek diz\n" +
         "E - çaydanlık: su koy / demle / bayatı dök (çay 12 dk taze)   E - kahve makinesi: kapsülle kahve yap, hazır olunca al\n" +
-        "E - yolcunun yanındaki boşu tepsiye topla, tezgâhtaki çöp kapağına at (bekleyen boş yolcuyu rahatsız eder)\n" +
+        "E - yolcunun boşunu ya da koridordaki çöpünü çöp poşetine topla (boş elle poşet çıkar), tezgâhtaki çöp kapağına boşalt\n" +
+        "Molada ön cam: E kova (su doldur), E şampuan (köpürt), E fırça (al), E kova (daldır); camın önünde sol tık basılı - sil\n" +
+        "Kolonya isteyene E: fareyle şişeyi avucun üstüne getir, sol tık basılı dök; virajda şişeyi kaydır ve alçak tut, E bitir\n" +
         "Otogarda OTOBÜS GALERİSİ (E) ve rapordaki Garaj: otobüs al, seç, sat";
 
     private const string Loop =

@@ -248,6 +248,20 @@ public class TripManager : NetworkBehaviour
         = new List<(Transform, Quaternion, float, Renderer[], Renderer[], int)>();
     [SerializeField] private GameObject restStopExtrasModel;
     private GameObject stopExtras;
+
+    // The rest stop's windscreen wash kit (WashKit, with the stop's extras): the bucket's water
+    // and foam (0-100) and who has the brush (NoBrushHolder: it's lying there).
+    private const ulong NoBrushHolder = ulong.MaxValue;
+    private readonly NetworkVariable<byte> washWater = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<byte> washFoam = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private readonly NetworkVariable<ulong> washBrushHolder = new NetworkVariable<ulong>(
+        NoBrushHolder, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Server);
+    private WashKit washKit;
+    private int washRouteHint;
+    public int WashWater => washWater.Value;
+    public int WashFoam => washFoam.Value;
     [SerializeField] private GameObject teaGlassModel; // on the rest stop's tables (RestStopCrowd)
     // Every catalog bus as a network prefab (BusCatalog index; null: no model yet - it borrows
     // the body in service). The scene starts with Bus_Big; the host's bus is swapped in.
@@ -325,6 +339,7 @@ public class TripManager : NetworkBehaviour
     private BusInterior bus;
     private Vector3 departurePoint;   // where "leaving" is measured from
     private Vector3 lastBusPosition;
+    private float devSkipMeters;      // a dev skip's way along the road, counted when the bus lands
     private float drivenSinceLastStop;
     private float legLength;
     private float roadsideAt = -1f;  // meters into the leg, -1: none on this one
@@ -1119,21 +1134,33 @@ public class TripManager : NetworkBehaviour
         Vector3 step = busPosition - lastBusPosition;
         step.y = 0f;
         lastBusPosition = busPosition;
+        // A dev skip ("10 km ileri") counts the road it skipped, not the straight line across
+        // its bends - else the trip falls short and the destination is never put up.
+        float stepLength = step.magnitude;
+        if (devSkipMeters > 0f && stepLength > 100f)
+        {
+            stepLength = devSkipMeters;
+            devSkipMeters = 0f;
+        }
 
         switch (CurrentPhase)
         {
             case Phase.Boarding:
                 WatchPullOut(busPosition);
                 if (Flat(busPosition - departurePoint).magnitude > DepartDistance)
+                {
                     Depart(fromTerminal: true);
+                    if (stepLength > 100f) // skipped away from the terminal: that way's on the trip too
+                        drivenSinceLastStop = stepLength;
+                }
                 break;
 
             case Phase.ToRestStop:
             case Phase.ToDestination:
-                drivenSinceLastStop += step.magnitude;
-                drivenSinceRadar += step.magnitude;
-                drivenSinceOffence += step.magnitude;
-                drivenSincePolice += step.magnitude;
+                drivenSinceLastStop += stepLength;
+                drivenSinceRadar += stepLength;
+                drivenSinceOffence += stepLength;
+                drivenSincePolice += stepLength;
                 UpdateDrivingLeg(busPosition);
                 UpdateRadar(busPosition);
                 UpdatePolice(busPosition);
@@ -2915,6 +2942,7 @@ public class TripManager : NetworkBehaviour
         if (to <= now + 50f || to > road.RouteLength - 100f)
             return "yapılamadı (önde durak var ya da rota bitiyor)";
         road.ServerPutBusAt(to, road.RoadWidth * 0.25f);
+        devSkipMeters = to - now;
         return $"Otobüs rotada {(to - now) / 1000f:0.0} km ileri alındı (km {(to - road.StartDistance) / 1000f:0.0})";
     }
 
@@ -3599,6 +3627,7 @@ public class TripManager : NetworkBehaviour
         PlaceExtra(kit, "RestStop_Fountain", new Vector3(-19.2f, 0.18f, 16.5f), 90f, VendorStall.Goods.Fountain, "E - Çeşmeden su iç", 104,
             interactAt: "Point_Tap", personAt: "Point_Drinker", personChance: 0.35f);
         DestroyKit(kit);
+        BuildWashKit();
 
         // A marker among the stop's own (RestStopCrowd reads its direct children).
         void Marker(string name, Vector3 position, Quaternion rotation)
@@ -3607,6 +3636,116 @@ public class TripManager : NetworkBehaviour
             marker.SetParent(stopVisual.transform, false);
             marker.SetPositionAndRotation(position, rotation);
         }
+    }
+
+    // The wash kit on the platform just ahead of where the bus's nose stops (the route's way on
+    // from the front door's mark, and in from the road's edge).
+    private void BuildWashKit()
+    {
+        Vector3 door = StopDoorPoint;
+        Vector3 away = StopRotation * Vector3.forward;
+        away.y = 0f;
+        away = away.sqrMagnitude > 0.01f ? away.normalized : Vector3.forward;
+        Vector3 ahead = Vector3.Cross(away, Vector3.up);
+        RoadGenerator road = RoadGenerator.Instance;
+        if (road != null && road.IsFixedRoute)
+        {
+            float progress = road.ProgressAlong(door, ref washRouteHint, out _);
+            if (road.SampleRoute(progress, out _, out Vector3 direction))
+            {
+                direction.y = 0f;
+                if (direction.sqrMagnitude > 0.01f)
+                    ahead = direction.normalized;
+            }
+        }
+        Vector3 spot = door + ahead * 2.8f + away * 1.5f;
+        // The platform under it (a short ray: the stop's canopy is overhead).
+        float best = float.MaxValue;
+        foreach (RaycastHit hit in Physics.RaycastAll(spot + Vector3.up * 1.2f, Vector3.down, 3f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.distance >= best || hit.collider.GetComponentInParent<Vehicle>() != null || hit.collider.GetComponentInParent<NetworkObject>() != null)
+                continue;
+            best = hit.distance;
+            spot.y = hit.point.y;
+        }
+        GameObject kitObject = new GameObject("WashKit");
+        kitObject.transform.SetParent(stopExtras != null ? stopExtras.transform : transform, true);
+        kitObject.transform.SetPositionAndRotation(spot, Quaternion.LookRotation(-away, Vector3.up));
+        washKit = kitObject.AddComponent<WashKit>();
+        washKit.Build();
+        if (IsServer)
+        {
+            washWater.Value = 0;
+            washFoam.Value = 0;
+            ServerWashKitGone(); // a brush from an earlier stop's kit, if one's still held
+        }
+    }
+
+    // Server: E at a piece of the wash kit by 'player' - what happened, for them.
+    public string ServerUseWash(WashKit.Part part, PlayerController player)
+    {
+        if (!IsServer || player == null || washKit == null)
+            return null;
+        bool hasBrush = washBrushHolder.Value == player.OwnerClientId && player.HeldDrink == DrinkType.Brush;
+        switch (part)
+        {
+            case WashKit.Part.Bucket:
+                if (hasBrush)
+                {
+                    if (washWater.Value == 0)
+                    {
+                        washWater.Value = 100;
+                        return "Kova musluktan dolduruldu - şampuan kat, sonra fırçayı daldır.";
+                    }
+                    bool soapy = washFoam.Value > 0;
+                    player.ServerWetBrush(soapy);
+                    washWater.Value = (byte)Mathf.Max(0, washWater.Value - 8);
+                    washFoam.Value = (byte)Mathf.Max(0, washFoam.Value - 14);
+                    return soapy ? "Fırça köpürdü - camın önünde sol tık basılı tut." : "Fırça ıslandı (şampuansız, az temizler) - kovaya şampuan kat.";
+                }
+                if (washWater.Value >= 90)
+                    return washFoam.Value > 0 ? "Kova köpüklü - fırçayı al, kovaya daldır." : "Kova dolu - şampuanı kat (E şişe).";
+                washWater.Value = 100;
+                return "Kova musluktan dolduruldu.";
+            case WashKit.Part.Shampoo:
+                if (washWater.Value == 0)
+                    return "Önce kovaya su doldur.";
+                if (washFoam.Value >= 90)
+                    return "Kova zaten köpüklü.";
+                washFoam.Value = 100;
+                return "Şampuan kovaya döküldü - köpürdü.";
+            default:
+                if (hasBrush)
+                {
+                    player.ServerDropBrush();
+                    return "Fırça yerine kondu.";
+                }
+                if (washBrushHolder.Value != NoBrushHolder)
+                    return "Fırça başkasında.";
+                if (player.HeldDrink != DrinkType.None || player.IsHoldingPickup)
+                    return "Elin dolu - önce elindekini bırak.";
+                washBrushHolder.Value = player.OwnerClientId;
+                player.ServerTakeBrush();
+                return "Fırça alındı - kovaya daldır (E kova).";
+        }
+    }
+
+    // Server: the brush back in the kit (put down, dropped, its holder gone).
+    public void ServerBrushReturned(ulong clientId)
+    {
+        if (IsServer && washBrushHolder.Value == clientId)
+            washBrushHolder.Value = NoBrushHolder;
+    }
+
+    // Server: the kit's gone (the bus left the stop) - a brush still in someone's hands goes too.
+    public void ServerWashKitGone()
+    {
+        if (!IsServer || !IsSpawned)
+            return;
+        ulong holder = washBrushHolder.Value;
+        washBrushHolder.Value = NoBrushHolder;
+        if (holder != NoBrushHolder)
+            PlayerController.OfClient(holder)?.ServerDropBrush();
     }
 
     private void BeginStopExtras()
@@ -4391,6 +4530,8 @@ public class TripManager : NetworkBehaviour
         if (vehicle == null || !vehicle.isActiveAndEnabled) // gone, or the parked scene bus after a swap
             vehicle = Vehicle.ServiceBus;
         UpdateRadarFlash();
+        if (washKit != null)
+            washKit.Refresh(washWater.Value, washFoam.Value, washBrushHolder.Value != NoBrushHolder);
         TickRetired();
         TickDismantle();
         BlinkHazards();

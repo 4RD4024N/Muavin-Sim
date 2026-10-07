@@ -141,9 +141,19 @@ public class RouteSet : MonoBehaviour
             Debug.LogError($"[Routes] Resources/{routes[index].resource} yok - rota yüklenemedi.");
             return;
         }
-        GameObject root = Instantiate(prefab, -WorldOrigin.Offset, Quaternion.identity);
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        // In under a switched-off holder: its big mesh colliders are cut into cells
+        // (RouteColliderCells) before any of them is enabled - so they're never cooked - and only
+        // then does it come on.
+        var holder = new GameObject("RouteLoading");
+        holder.SetActive(false);
+        GameObject root = Instantiate(prefab, -WorldOrigin.Offset, Quaternion.identity, holder.transform);
         root.name = prefab.name;
+        RouteColliderCells.Build(root);
+        root.transform.SetParent(null, true); // active now: its scripts wake, the cells' shapes made from the baked data
+        Destroy(holder);
         routes[index].root = root;
+        Debug.Log($"[Routes] {prefab.name} loaded in {watch.Elapsed.TotalMilliseconds:0} ms (collider cells {(RouteColliderCells.Enabled ? "on" : "off")}).");
         RouteSurfaces.Apply(root); // the project's ground and foliage materials (at startup it does its own scan)
     }
 
