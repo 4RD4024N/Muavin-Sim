@@ -25,9 +25,6 @@ public class RouteColliderCells : MonoBehaviour
         MeshColliderCookingOptions.CookForFasterSimulation | MeshColliderCookingOptions.EnableMeshCleaning |
         MeshColliderCookingOptions.WeldColocatedVertices | MeshColliderCookingOptions.UseFastMidphase; // = 30, as the prefab's
 
-    // Off: the route keeps its big colliders, as before (to compare load time and the ride).
-    public static bool Enabled = true;
-
     private readonly List<Mesh> meshes = new List<Mesh>();
 
     private struct Key : System.IEquatable<Key>
@@ -58,8 +55,6 @@ public class RouteColliderCells : MonoBehaviour
     // under a switched-off holder) so none of its mesh colliders has been cooked yet.
     public static void Build(GameObject root)
     {
-        if (!Enabled)
-            return;
         var watch = System.Diagnostics.Stopwatch.StartNew();
         var sources = new List<MeshCollider>();
         foreach (MeshCollider collider in root.GetComponentsInChildren<MeshCollider>(true))
@@ -214,23 +209,9 @@ public class RouteColliderCells : MonoBehaviour
     }
 
 #if UNITY_EDITOR
-    // Test switches (editor only): the cells on or off from the next Play, and a probe of the
-    // ground under the bus - rays straight down every millimeter along its heading, the hit
-    // heights' scatter around a fitted line is the collider's rounding (a few mm with the big
-    // meshes far out, a fraction of a mm with the cells).
-    private const string OffKey = "RouteColliderCellsOff";
-
-    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-    private static void ReadSwitch() => Enabled = UnityEditor.EditorPrefs.GetInt(OffKey, 0) == 0;
-
-    [UnityEditor.MenuItem("Tools/Route Colliders/Toggle Cells (next Play)")]
-    private static void Toggle()
-    {
-        bool off = UnityEditor.EditorPrefs.GetInt(OffKey, 0) == 0;
-        UnityEditor.EditorPrefs.SetInt(OffKey, off ? 1 : 0);
-        Debug.Log($"[RouteColliders] cells {(off ? "OFF" : "ON")} from the next Play.");
-    }
-
+    // A probe of the ground under the bus (editor only): rays straight down every millimeter
+    // along its heading, the hit heights' scatter around a fitted line is the collider's
+    // rounding (0.15 mm at 33 km with the old whole-route meshes, ~0.03 mm with the cells).
     [UnityEditor.MenuItem("Tools/Route Colliders/Probe Ground Under Bus")]
     private static void Probe()
     {
@@ -279,7 +260,7 @@ public class RouteColliderCells : MonoBehaviour
             worst = System.Math.Max(worst, System.Math.Abs(heights[i] - (offset + slope * i)));
         float route = WorldOrigin.ToRoute(bus.transform.position).magnitude;
         Debug.Log($"[RouteColliders] probe at {route / 1000f:0.0} km from the route's zero, {hits} rays on '{what}' " +
-                  $"({local:0} m from its pivot): scatter up to {worst * 1000.0:0.000} mm (cells {(Enabled ? "on" : "off")}).");
+                  $"({local:0} m from its pivot): scatter up to {worst * 1000.0:0.000} mm.");
     }
 #endif
 

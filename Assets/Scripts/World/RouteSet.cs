@@ -153,7 +153,7 @@ public class RouteSet : MonoBehaviour
         root.transform.SetParent(null, true); // active now: its scripts wake, the cells' shapes made from the baked data
         Destroy(holder);
         routes[index].root = root;
-        Debug.Log($"[Routes] {prefab.name} loaded in {watch.Elapsed.TotalMilliseconds:0} ms (collider cells {(RouteColliderCells.Enabled ? "on" : "off")}).");
+        Debug.Log($"[Routes] {prefab.name} loaded in {watch.Elapsed.TotalMilliseconds:0} ms.");
         RouteSurfaces.Apply(root); // the project's ground and foliage materials (at startup it does its own scan)
     }
 
