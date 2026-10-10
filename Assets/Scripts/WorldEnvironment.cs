@@ -374,6 +374,10 @@ public class WorldEnvironment : NetworkBehaviour
             {
                 bloomBase = bloom.intensity.value;
                 bloomTintBase = bloom.tint.overrideState ? bloom.tint.value : Color.white;
+                // A far headlight or lamp is a pixel or two of very bright light: unclamped, the
+                // bloom flared up whenever one crossed a pixel (a flash out in the dark at night).
+                bloom.clamp.Override(12f);
+                bloom.highQualityFiltering.Override(true);
             }
             if (!profile.TryGet(out lensFlare))
                 lensFlare = profile.Add<ScreenSpaceLensFlare>(true);
@@ -642,6 +646,9 @@ public class WorldEnvironment : NetworkBehaviour
     // inside a bus near the camera now go.
     private ParticleSystem.Particle[] fallBuffer;
     private readonly List<BusInterior> nearBuses = new List<BusInterior>();
+    // The players' cars near by: their hull box (no cabin volume of their own) - flakes blown
+    // in sideways through the windows were seen inside.
+    private readonly List<(Transform car, Bounds box)> nearCars = new List<(Transform, Bounds)>();
 
     private void KeepOutOfBuses(ParticleSystem fall, float amount)
     {
@@ -658,7 +665,17 @@ public class WorldEnvironment : NetworkBehaviour
             if (offset.sqrMagnitude < 45f * 45f)
                 nearBuses.Add(bus);
         }
-        if (nearBuses.Count == 0)
+        nearCars.Clear();
+        foreach (Vehicle vehicle in Vehicle.All)
+        {
+            if (vehicle == null || !vehicle.IsCar || !vehicle.isActiveAndEnabled || !vehicle.TryGetComponent(out BoxCollider hull))
+                continue;
+            Vector3 offset = vehicle.transform.position - around;
+            offset.y = 0f;
+            if (offset.sqrMagnitude < 45f * 45f)
+                nearCars.Add((vehicle.transform, new Bounds(hull.center, hull.size)));
+        }
+        if (nearBuses.Count == 0 && nearCars.Count == 0)
             return;
         if (fallBuffer == null || fallBuffer.Length < fall.main.maxParticles)
             fallBuffer = new ParticleSystem.Particle[fall.main.maxParticles];
@@ -667,14 +684,30 @@ public class WorldEnvironment : NetworkBehaviour
         for (int i = 0; i < count; i++)
         {
             Vector3 position = fallBuffer[i].position;
+            bool inside = false;
             foreach (BusInterior bus in nearBuses)
             {
                 if (bus.Contains(position))
                 {
-                    fallBuffer[i].remainingLifetime = 0f;
-                    changed = true;
+                    inside = true;
                     break;
                 }
+            }
+            if (!inside)
+            {
+                foreach ((Transform car, Bounds box) in nearCars)
+                {
+                    if (box.Contains(car.InverseTransformPoint(position)))
+                    {
+                        inside = true;
+                        break;
+                    }
+                }
+            }
+            if (inside)
+            {
+                fallBuffer[i].remainingLifetime = 0f;
+                changed = true;
             }
         }
         if (changed)

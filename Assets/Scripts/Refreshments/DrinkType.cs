@@ -26,6 +26,11 @@ public enum DrinkType : byte
     // A bin bag the conductor collects the passengers' rubbish into (empties, litter at their
     // feet), emptied into the galley's bin.
     TrashBag = 12,
+    // The rest stop wash kit's bucket (carried to the fountain to be filled, back to the kit),
+    // its car shampoo (poured into the bucket) and its hose (sprays the bus) - not served.
+    Bucket = 13,
+    Shampoo = 14,
+    Hose = 15,
 }
 
 public static class DrinkTypes
@@ -65,6 +70,9 @@ public static class DrinkTypes
         DrinkType.Coffee => "Kahve",
         DrinkType.Brush => "Fırça",
         DrinkType.TrashBag => "Çöp poşeti",
+        DrinkType.Bucket => "Kova",
+        DrinkType.Shampoo => "Şampuan",
+        DrinkType.Hose => "Hortum",
         _ => "",
     };
 
@@ -90,5 +98,8 @@ public static class DrinkTypes
     // Something a passenger can be handed (not the supply box or depot crate, not empty hands).
     public static bool IsServable(DrinkType drink) =>
         drink != DrinkType.None && drink != DrinkType.Supplies && drink != DrinkType.CounterRefill && drink != DrinkType.Tray
-        && drink != DrinkType.Brush && drink != DrinkType.TrashBag;
+        && drink != DrinkType.Brush && drink != DrinkType.TrashBag && !IsWashGear(drink);
+
+    // The wash kit's pieces carried about (the brush has its own handling as well).
+    public static bool IsWashGear(DrinkType drink) => drink == DrinkType.Bucket || drink == DrinkType.Shampoo || drink == DrinkType.Hose;
 }

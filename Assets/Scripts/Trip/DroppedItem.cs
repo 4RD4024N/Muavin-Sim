@@ -32,17 +32,14 @@ public class DroppedItem : Interactable
             transform.SetPositionAndRotation(bus.TransformPoint(trip.DroppedItemSpot), bus.rotation * Quaternion.Euler(0f, 35f, 0f));
             return;
         }
-        foreach (PlayerController player in FindObjectsByType<PlayerController>())
-        {
-            if (player.OwnerClientId != holder)
-                continue;
-            if (player.IsOwner && player.HoldPoint != null)
-                transform.SetPositionAndRotation(player.HoldPoint.TransformPoint(new Vector3(0.18f, -0.14f, -0.32f)),
-                    player.HoldPoint.rotation * Quaternion.Euler(-60f, 0f, 0f));
-            else
-                transform.SetPositionAndRotation(player.transform.position + Vector3.up * 1.0f + player.transform.forward * 0.3f + player.transform.right * 0.2f,
-                    player.transform.rotation);
+        PlayerController player = PlayerController.OfClient(holder);
+        if (player == null)
             return;
-        }
+        if (player.IsOwner && player.HoldPoint != null)
+            transform.SetPositionAndRotation(player.HoldPoint.TransformPoint(new Vector3(0.18f, -0.14f, -0.32f)),
+                player.HoldPoint.rotation * Quaternion.Euler(-60f, 0f, 0f));
+        else
+            transform.SetPositionAndRotation(player.transform.position + Vector3.up * 1.0f + player.transform.forward * 0.3f + player.transform.right * 0.2f,
+                player.transform.rotation);
     }
 }

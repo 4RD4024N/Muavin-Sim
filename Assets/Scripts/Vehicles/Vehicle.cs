@@ -46,6 +46,10 @@ public partial class Vehicle : Interactable
     [SerializeField] private float steerSpeed = 60f;
     // The lock left at the reference speed (maxSpeed): a coach keeps most of it, a fast car very little.
     [SerializeField, Range(0.05f, 1f)] private float highSpeedSteerShare = 0.7f;
+    // Speed-sensitive steering: the lock a held key reaches is cut so the turn it makes stays
+    // under this sideways acceleration (m/s²) - full lock manoeuvring at a walk, a few degrees
+    // at motorway speed, where a full turn of the old lock threw the bus (or a car) about.
+    [SerializeField] private float steerLateralAccel = 3f;
 
     [Header("Cruise control (C)")]
     [SerializeField] private float cruiseMinSpeed = 5f; // m/s, ~18 km/h
@@ -305,6 +309,28 @@ public partial class Vehicle : Interactable
         }
     }
 
+    // A part of the bus in service (its fuel, engine, tires, cabin, radio...), or null - never
+    // a parked bus's (a bus swapped out of service still stands there with all of its parts).
+    public static T OnServiceBus<T>() where T : Component
+    {
+        Vehicle bus = ServiceBus;
+        if (bus == null)
+            return null;
+        // Looked up once per bus (HUD and prompts ask every frame), again when the bus changes.
+        if (PartCache<T>.bus != bus || PartCache<T>.part == null)
+        {
+            PartCache<T>.bus = bus;
+            PartCache<T>.part = bus.GetComponentInChildren<T>();
+        }
+        return PartCache<T>.part;
+    }
+
+    private static class PartCache<T> where T : Component
+    {
+        public static Vehicle bus;
+        public static T part;
+    }
+
     // A car's weight-bearing numbers in place of the bus's (Car.Profiles).
     private void ApplyCarTuning()
     {
@@ -317,6 +343,7 @@ public partial class Vehicle : Interactable
         massPerBag = 0f;
         maxSpeed = 45f; // the steering's reference: at 160 km/h a fifth of the lock is left
         highSpeedSteerShare = 0.2f;
+        steerLateralAccel = 6f; // a car corners harder than a bus, but a held key at 120 km/h only bends it
         reverseMaxSpeed = 10f;
         dragArea = spec.DragArea;
         rollingResistance = 0.012f;
@@ -1143,7 +1170,7 @@ public partial class Vehicle : Interactable
 
     private void ToggleCruise()
     {
-        if (cruiseSpeed > 0f || ForwardSpeed < cruiseMinSpeed || drivetrain.Gear == -1)
+        if (cruiseSpeed > 0f || ForwardSpeed < cruiseMinSpeed || drivetrain.Gear <= 0)
         {
             CancelCruise();
             return;
@@ -1471,27 +1498,36 @@ public partial class Vehicle : Interactable
         bool settling = Mathf.Abs(wantedRate) < Mathf.Abs(steerTurnRate) || wantedRate * steerTurnRate < 0f;
         steerTurnRate = Mathf.MoveTowards(steerTurnRate, wantedRate, steerRateRise * (settling ? 3f : 1f) * dt);
         steerSmoothed = Mathf.Clamp(steerSmoothed + steerTurnRate * dt, -1f, 1f);
-        float targetSteer = steerSmoothed * maxSteerAngle * Mathf.Lerp(1f, highSpeedSteerShare, speedFactor);
+        float lockAngle = maxSteerAngle * Mathf.Lerp(1f, highSpeedSteerShare, speedFactor);
+        float speedSquared = forwardSpeed * forwardSpeed;
+        if (speedSquared > 1f)
+            lockAngle = Mathf.Min(lockAngle, Mathf.Atan(wheelbase * steerLateralAccel / speedSquared) * Mathf.Rad2Deg);
+        float targetSteer = steerSmoothed * lockAngle;
         float steerRate = steerSpeed * Mathf.Lerp(1f, 0.45f, speedFactor);
         currentSteerAngle = Mathf.SmoothDamp(currentSteerAngle, targetSteer, ref steerVelocity, steerLag, steerRate, dt);
 
-        // W/S: pedal toward the direction of travel accelerates; against it brakes, and once
-        // stopped the gearbox goes into reverse (or back to drive).
+        // W is the gas pedal (the way the selector says: D forward, R back, N nothing), S only the
+        // brake - it never picks reverse (that's the selector's, Ctrl standing: D -> N -> R).
+        // Gas against the way it's rolling (R picked while still rolling forward) brakes.
         float brake = 0f;
         accelerator = 0f;
-        bool wantReverse = drivetrain.Gear == -1;
-        if (Mathf.Abs(throttle) > 0.05f)
+        int gear = drivetrain.Gear;
+        if (throttle < -0.05f)
         {
-            bool opposingMotion = forwardSpeed * throttle < 0f && Mathf.Abs(forwardSpeed) > 0.5f;
+            brake = brakeForce * -throttle;
+        }
+        else if (throttle > 0.05f)
+        {
+            float direction = gear == -1 ? -1f : 1f;
+            bool opposingMotion = gear != 0 && forwardSpeed * direction < -0.5f;
             if (opposingMotion)
             {
-                brake = brakeForce * Mathf.Abs(throttle);
+                brake = brakeForce * throttle;
             }
             else
             {
-                wantReverse = throttle < 0f;
-                float limit = throttle > 0f ? TopSpeed : reverseMaxSpeed;
-                accelerator = Mathf.Abs(forwardSpeed) < limit ? Mathf.Abs(throttle) : 0f; // speed limiter
+                float limit = gear == -1 ? reverseMaxSpeed : TopSpeed;
+                accelerator = Mathf.Abs(forwardSpeed) < limit || gear == 0 ? throttle : 0f; // speed limiter
             }
         }
         else if (driving && cruiseSpeed > 0f)
@@ -1502,7 +1538,6 @@ public partial class Vehicle : Interactable
             float error = cruiseSpeed - forwardSpeed;
             cruiseThrottle = Mathf.Clamp01(cruiseThrottle + error * cruiseIntegralGain * dt);
             accelerator = forwardSpeed < TopSpeed ? Mathf.Clamp01(cruiseThrottle + error * cruiseGain) : 0f;
-            wantReverse = false;
         }
         else if (driving && Mathf.Abs(forwardSpeed) < 0.3f)
         {
@@ -1526,7 +1561,7 @@ public partial class Vehicle : Interactable
 
         // Braking (S), the handbrake or opening the doors switch cruise control off; W on top
         // of it just accelerates, and letting go returns to the set speed.
-        if (cruiseSpeed > 0f && (!driving || throttle < -0.05f || handbrake || DoorsOpen || drivetrain.Gear == -1))
+        if (cruiseSpeed > 0f && (!driving || throttle < -0.05f || handbrake || DoorsOpen || drivetrain.Gear <= 0))
             CancelCruise();
 
         if (handbrake && driving)
@@ -1540,8 +1575,8 @@ public partial class Vehicle : Interactable
 
         // The wheel-speed model: the engine turns with the driven wheels (a spinning wheel revs it).
         float engineSideSpeed = spinModelOn ? DrivenTreadSpeed(forwardSpeed) : forwardSpeed;
-        float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), wantReverse, driving && EngineRunning,
-            engineSideSpeed, DriveWheelRadius, dt);
+        float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), driving && EngineRunning,
+            engineSideSpeed, forwardSpeed, DriveWheelRadius, dt);
         float engineFactor = car != null ? 1f : Spec.PowerFactor * Mods.PowerFactor;
         float crank = drivetrain.Torque * engineFactor;
         if (crank > 1f && (netExtraHp.Value != 0 || netExtraTorque.Value != 0))
@@ -1788,7 +1823,10 @@ public partial class Vehicle : Interactable
     {
         float r = Mathf.Max(0.1f, wheel.Radius);
         float mass = wheelInertia / (r * r);
-        if (driven && drivenSet.Count > 0)
+        // Off the gas the engine's inertia isn't carried (its drag and the driveline's slack let
+        // the wheel go): a wheel spun up by too much power comes back to the road's speed at once
+        // instead of spinning on for seconds.
+        if (driven && drivenSet.Count > 0 && accelerator > 0.05f)
         {
             float ratio = drivetrain.CoupledRatio;
             mass += engineInertia * ratio * ratio / (r * r) / drivenSet.Count;

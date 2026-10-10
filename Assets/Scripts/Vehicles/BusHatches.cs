@@ -7,7 +7,8 @@ using UnityEngine;
 // whose door is open; the engine is only reached with its cover up.
 public class BusHatches : NetworkBehaviour
 {
-    public static BusHatches Instance { get; private set; }
+    // The bus in service's hatches (not the last bus made's: a parked one keeps its own).
+    public static BusHatches Instance => Vehicle.OnServiceBus<BusHatches>();
 
     [SerializeField] private Transform[] hatches = new Transform[0];
     [SerializeField] private string[] labels = new string[0];    // "Bagaj", "Motor"
@@ -48,7 +49,6 @@ public class BusHatches : NetworkBehaviour
 
     private void Awake()
     {
-        Instance = this;
         int count = hatches.Length;
         closedLocal = new Vector3[count];
         outLocal = new Vector3[count];
@@ -103,13 +103,6 @@ public class BusHatches : NetworkBehaviour
         for (int i = 0; i < hatches.Length; i++)
             amount[i] = IsOpen(i) ? 1f : 0f; // as joined: no animation
         PoseAll();
-    }
-
-    public override void OnDestroy()
-    {
-        if (Instance == this)
-            Instance = null;
-        base.OnDestroy();
     }
 
     // Anyone standing by it may open or close it - outside the bus, within reach.

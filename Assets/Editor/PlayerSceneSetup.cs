@@ -5150,7 +5150,82 @@ public static class PlayerSceneSetup
             }
         }
 
+        // The windows: a thin box on each flat pane of glass (the walls above stand at the hull's
+        // widest - mirrors and all - and left gaps by the panes people jumped out through). The
+        // curved windscreen is left to the front wall: a box around it would fill the dash.
+        foreach (Bounds pane in GlassPanes(bus, doorLeaves))
+        {
+            float thinnest = Mathf.Min(pane.size.x, Mathf.Min(pane.size.y, pane.size.z));
+            if (thinnest > MaxPaneDepth || pane.size.y < 0.2f)
+                continue;
+            Vector3 pad = Vector3.Max(Vector3.zero, Vector3.one * 0.05f - pane.size) * 0.5f;
+            AddWorldBox(parent, "Glass", pane.min - pad, pane.max + pad);
+        }
+
         return driverSeatCollider;
+    }
+
+    private const float MaxPaneDepth = 0.12f; // thicker than this (a curved screen's box): no collider
+
+    // Every separate pane drawn with a glass material (Bus_Glass*), as world bounds - whether
+    // the glass is a mesh of its own or a material slot of a bigger one. Not the doors' (their
+    // leaves have their own colliders and slide away: a fixed box there would shut the doorway).
+    private static List<Bounds> GlassPanes(Transform bus, List<Transform> doorLeaves)
+    {
+        var panes = new List<Bounds>();
+        foreach (MeshRenderer renderer in bus.GetComponentsInChildren<MeshRenderer>())
+        {
+            if (renderer.name.StartsWith("Door_") || doorLeaves.Exists(leaf => leaf != null && renderer.transform.IsChildOf(leaf)))
+                continue;
+            MeshFilter filter = renderer.GetComponent<MeshFilter>();
+            Mesh mesh = filter != null ? filter.sharedMesh : null;
+            if (mesh == null || !mesh.isReadable)
+                continue;
+            Material[] materials = renderer.sharedMaterials;
+            Vector3[] vertices = null;
+            Matrix4x4 toWorld = filter.transform.localToWorldMatrix;
+            for (int sub = 0; sub < mesh.subMeshCount && sub < materials.Length; sub++)
+            {
+                if (materials[sub] == null || !materials[sub].name.StartsWith("Bus_Glass"))
+                    continue;
+                vertices ??= mesh.vertices;
+                int[] triangles = mesh.GetTriangles(sub);
+                var root = new int[vertices.Length];
+                for (int i = 0; i < root.Length; i++)
+                    root[i] = i;
+                var byPosition = new Dictionary<Vector3Int, int>();
+                foreach (int index in triangles)
+                {
+                    Vector3Int key = Vector3Int.RoundToInt(vertices[index] * 1000f);
+                    if (byPosition.TryGetValue(key, out int same))
+                        Union(root, index, same);
+                    else
+                        byPosition[key] = index;
+                }
+                for (int t = 0; t + 2 < triangles.Length; t += 3)
+                {
+                    Union(root, triangles[t], triangles[t + 1]);
+                    Union(root, triangles[t], triangles[t + 2]);
+                }
+                var byPiece = new Dictionary<int, Bounds>();
+                foreach (int index in triangles)
+                {
+                    Vector3 world = toWorld.MultiplyPoint3x4(vertices[index]);
+                    int piece = FindRoot(root, index);
+                    if (byPiece.TryGetValue(piece, out Bounds bounds))
+                    {
+                        bounds.Encapsulate(world);
+                        byPiece[piece] = bounds;
+                    }
+                    else
+                    {
+                        byPiece[piece] = new Bounds(world, Vector3.zero);
+                    }
+                }
+                panes.AddRange(byPiece.Values);
+            }
+        }
+        return panes;
     }
 
     // A collider over a door's opening, on the leaf so it moves with it (axis-aligned with the

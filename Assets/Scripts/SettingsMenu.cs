@@ -85,7 +85,7 @@ public class SettingsMenu : MonoBehaviour
         float savedVolume = PlayerPrefs.GetFloat(VolumePrefKey, 1f);
         AudioListener.volume = savedVolume;
 
-        Setup(sensitivitySlider, 0.5f, 10f, savedSensitivity, OnSensitivityChanged);
+        Setup(sensitivitySlider, 0.1f, 10f, savedSensitivity, OnSensitivityChanged);
         Setup(volumeSlider, 0f, 1f, savedVolume, OnVolumeChanged);
         Setup(musicSlider, 0f, 1f, GameAudio.MusicVolume, value => { GameAudio.MusicVolume = value; UpdateLabels(); });
         Setup(effectsSlider, 0f, 1f, GameAudio.EffectsVolume, value => { GameAudio.EffectsVolume = value; UpdateLabels(); });

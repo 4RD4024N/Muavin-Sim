@@ -118,6 +118,12 @@ public class PlayerController : NetworkBehaviour
         default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<bool> netRiding = new NetworkVariable<bool>(
         false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    // Where the player looks against their body (yaw + right, pitch + down, degrees): their
+    // figure's head turns to it on every peer (PlayerHeadLook).
+    private readonly NetworkVariable<Vector2> netHeadLook = new NetworkVariable<Vector2>(
+        Vector2.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    public Vector2 HeadLook => netHeadLook.Value;
+
     private readonly NetworkVariable<Vector3> netRideLocal = new NetworkVariable<Vector3>(
         Vector3.zero, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<float> netRideYaw = new NetworkVariable<float>(
@@ -158,6 +164,19 @@ public class PlayerController : NetworkBehaviour
     private Vector2 lookInput;
     private bool sprintHeld;
     private bool jumpQueued;
+
+    // Bunny hopping: a jump taken right as the feet touch down (the key held, or pressed a
+    // moment before landing) keeps the speed and adds a little each time, up to a cap; in the
+    // air the keys and the mouse turn the momentum without slowing it. Stay on the ground a
+    // moment and it's walking pace again.
+    private const float JumpBuffer = 0.15f;   // s: a press this early still jumps on landing
+    private const float HopWindow = 0.12f;    // s on the ground that still counts as a hop
+    private const float HopBoost = 1.08f;     // speed kept and added per hop
+    private const float HopCap = 1.6f;        // times the sprint speed at most
+    private const float AirTurnRate = 4f;     // rad/s the momentum turns toward the keys in the air
+    private float jumpPressedAt = -10f;
+    private float landedAt = -10f;
+    private bool wasGrounded;
     private bool isCrouching;
     private float standingHeight;
     private Vector3 standingCenter;
@@ -262,6 +281,17 @@ public class PlayerController : NetworkBehaviour
     private static AudioClip swishClip;
     public int BrushSoap => brushSoap.Value;
 
+    // The wash kit's hose in hand (heldDrink == Hose): spraying while the left button is held -
+    // owner-written, so every peer draws the water; the hose itself runs from its reel to the
+    // nozzle in the hand (a line, every peer).
+    private readonly NetworkVariable<bool> netSpraying = new NetworkVariable<bool>(
+        false, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+    private const float HoseReach = 7f;      // meters from the eye to the glass the spray still reaches
+    private float nextRinse;
+    private ParticleSystem hoseSpray;
+    private AudioSource hoseAudio;
+    private LineRenderer hoseLine;
+
     // The bin bag in hand (heldDrink == TrashBag): how much rubbish is in it - server-written.
     public const int BagCapacity = 12;
     private readonly NetworkVariable<byte> bagCount = new NetworkVariable<byte>(
@@ -303,6 +333,11 @@ public class PlayerController : NetworkBehaviour
         controller = GetComponent<CharacterController>();
         CharacterContacts.Register(controller); // never shoves the bus it stands in
         networkTransform = GetComponent<NetworkTransform>();
+        // Riding in a bus (parented to it), the place goes out relative to the bus: in world
+        // space it reached the others late, so a bus dropping or jumping left this player
+        // drawn where the bus had been - up on its roof.
+        if (networkTransform != null && !networkTransform.UseUnreliableDeltas)
+            networkTransform.SwitchTransformSpaceWhenParented = true;
         inputActions = new InputSystem_Actions();
 
         standingHeight = controller.height;
@@ -317,6 +352,8 @@ public class PlayerController : NetworkBehaviour
             visualBodyRenderers = visualBody.GetComponentsInChildren<Renderer>(true);
             humanAnimator = visualBody.GetComponentInChildren<HumanAnimator>(true);
             limbAnimator = visualBody.GetComponentInChildren<HumanoidLimbAnimator>(true);
+            if (humanAnimator != null && !humanAnimator.TryGetComponent(out PlayerHeadLook _))
+                humanAnimator.gameObject.AddComponent<PlayerHeadLook>().Init(this, humanAnimator);
             if (humanAnimator != null)
                 if (!humanAnimator.TryGetComponent(out ragdoll))
                     ragdoll = humanAnimator.gameObject.AddComponent<Ragdoll>();
@@ -330,8 +367,21 @@ public class PlayerController : NetworkBehaviour
         yaw = transform.eulerAngles.y;
     }
 
+    // Server: how far from a player a request of theirs is taken (a ticket checked, a bag picked
+    // up or handed over) - the interaction's reach, and some for lag; not from anywhere a client says.
+    public const float ServerReach = 5f;
+
+    // Every spawned player on this peer (theirs and the others'): looked up here rather than
+    // searched for in the scene every frame.
+    public static readonly List<PlayerController> All = new List<PlayerController>();
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetAll() => All.Clear();
+
     public override void OnNetworkSpawn()
     {
+        if (!All.Contains(this))
+            All.Add(this);
         WorldOrigin.Shifted += OnWorldShifted;
         // Conductors wear the uniform; face and hair follow the player, the same on every peer.
         HumanAppearance appearance = GetComponentInChildren<HumanAppearance>(true);
@@ -371,7 +421,12 @@ public class PlayerController : NetworkBehaviour
         inputActions.Player.Look.canceled += OnLook;
         inputActions.Player.Sprint.performed += ctx => sprintHeld = true;
         inputActions.Player.Sprint.canceled += ctx => sprintHeld = false;
-        inputActions.Player.Jump.performed += ctx => jumpQueued = !UiFocus.GameInputBlocked;
+        inputActions.Player.Jump.performed += ctx =>
+        {
+            jumpQueued = !UiFocus.GameInputBlocked;
+            if (jumpQueued)
+                jumpPressedAt = Time.time;
+        };
         inputActions.Player.Crouch.performed += OnCrouch;
         inputActions.Player.Interact.performed += OnInteract;
         inputActions.Player.ChangeCameraView.performed += OnChangeCameraView;
@@ -388,6 +443,7 @@ public class PlayerController : NetworkBehaviour
 
     public override void OnNetworkDespawn()
     {
+        All.Remove(this);
         WorldOrigin.Shifted -= OnWorldShifted;
         if (seatedOn != null)
         {
@@ -764,6 +820,192 @@ public class PlayerController : NetworkBehaviour
             heldDrink.Value = 0;
     }
 
+    // Server (the wash kit): its bucket, shampoo or hose into the hands / out of them ('gear'
+    // None: whichever of them is held).
+    public void ServerTakeWashGear(DrinkType gear)
+    {
+        if (IsServer && heldDrink.Value == 0 && DrinkTypes.IsWashGear(gear))
+            heldDrink.Value = (byte)gear;
+    }
+
+    public void ServerDropWashGear(DrinkType gear)
+    {
+        if (!IsServer || !DrinkTypes.IsWashGear((DrinkType)heldDrink.Value))
+            return;
+        if (gear == DrinkType.None || heldDrink.Value == (byte)gear)
+            heldDrink.Value = 0;
+    }
+
+    // Server -> owner: the shampoo's pour (its cap, then into the bucket at 'bucketInRoute').
+    [Rpc(SendTo.Owner)]
+    public void OpenShampooPourOwnerRpc(Vector3 bucketInRoute) => ColognePour.OpenShampoo(this, WorldOrigin.ToWorld(bucketInRoute));
+
+    // Owner (ColognePour's shampoo mode): poured, this well.
+    public void RequestShampooPoured(float quality)
+    {
+        if (IsOwner)
+            ShampooPouredServerRpc(Mathf.Clamp01(quality));
+    }
+
+    [Rpc(SendTo.Server)]
+    private void ShampooPouredServerRpc(float quality, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId)
+            return;
+        string message = TripManager.Instance?.ServerShampooPoured(this, quality);
+        if (message != null)
+            ToastOwnerRpc(message);
+    }
+
+    // Owner, each frame: the hose held, the left button sprays; on a bus's windscreen in reach,
+    // the server rinses it a little. Walked further from the reel than the hose reaches, it
+    // goes back on its reel.
+    private void UpdateHose()
+    {
+        bool hose = HeldDrink == DrinkType.Hose;
+        bool spraying = hose && !UiFocus.GameInputBlocked && Mouse.current != null && Mouse.current.leftButton.isPressed && drivingVehicle == null;
+        if (netSpraying.Value != spraying)
+            netSpraying.Value = spraying;
+        if (!hose)
+            return;
+        TripManager trip = TripManager.Instance;
+        if (trip == null || !trip.HasWashKit || (transform.position - trip.WashHoseReel).sqrMagnitude > TripManager.HoseLength * TripManager.HoseLength)
+        {
+            DiscardDrinkServerRpc();
+            TripHud.Toast("Hortum o kadar uzanmıyor - makarasına geri sarıldı.");
+            return;
+        }
+        if (!spraying || Time.time < nextRinse || !AimedGlass(out Vehicle bus, out Vector2 at, out _, HoseReach))
+            return;
+        nextRinse = Time.time + 0.15f;
+        HoseServerRpc(new NetworkObjectReference(bus.NetworkObject), at);
+    }
+
+    [Rpc(SendTo.Server)]
+    private void HoseServerRpc(NetworkObjectReference busReference, Vector2 at, RpcParams rpcParams = default)
+    {
+        if (rpcParams.Receive.SenderClientId != OwnerClientId || heldDrink.Value != (byte)DrinkType.Hose)
+            return;
+        if (busReference.TryGet(out NetworkObject busObject) && busObject.TryGetComponent(out Vehicle bus))
+            TripManager.Instance?.ServerHoseRinse(this, bus, at);
+    }
+
+    // Every peer: the spray from the held nozzle while its holder sprays, and the hose from the
+    // kit's reel to it.
+    private bool shownBucketWater, shownBucketFoam;
+
+    private void ShowHose()
+    {
+        // The carried bucket drawn again when its water or foam changes (filled at the fountain).
+        if (HeldDrink == DrinkType.Bucket && cupVisual != null && TripManager.Instance != null)
+        {
+            bool watered = TripManager.Instance.WashWater > 0, foamy = TripManager.Instance.WashFoam > 0;
+            if (watered != shownBucketWater || foamy != shownBucketFoam)
+                HandleHeldDrinkChanged(heldDrink.Value, heldDrink.Value);
+        }
+
+        bool hose = HeldDrink == DrinkType.Hose && cupVisual != null;
+        Transform nozzle = hose ? WashKit.FindDeep(cupVisual.transform, "Point_Nozzle") : null;
+        TripManager trip = TripManager.Instance;
+        if (hose && nozzle != null && trip != null && trip.HasWashKit)
+        {
+            if (hoseLine == null)
+            {
+                GameObject lineObject = new GameObject("HoseLine");
+                hoseLine = lineObject.AddComponent<LineRenderer>();
+                hoseLine.positionCount = 12;
+                hoseLine.widthMultiplier = 0.03f;
+                hoseLine.numCapVertices = 2;
+                hoseLine.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                Material green = RuntimeMaterials.Lit != null ? new Material(RuntimeMaterials.Lit) : new Material(Shader.Find("Universal Render Pipeline/Lit"));
+                green.SetColor("_BaseColor", new Color(0.2f, 0.55f, 0.25f));
+                hoseLine.sharedMaterial = green;
+            }
+            hoseLine.enabled = true;
+            Vector3 from = trip.WashHoseReel, to = nozzle.position - nozzle.forward * 0.1f;
+            float sag = Mathf.Min(1.2f, Vector3.Distance(from, to) * 0.12f);
+            for (int i = 0; i < hoseLine.positionCount; i++)
+            {
+                float t = i / (hoseLine.positionCount - 1f);
+                Vector3 point = Vector3.Lerp(from, to, t);
+                point.y -= Mathf.Sin(t * Mathf.PI) * sag;
+                // Lying on the ground between: not below it.
+                point.y = Mathf.Max(point.y, Mathf.Min(from.y, to.y) - 0.3f);
+                hoseLine.SetPosition(i, point);
+            }
+        }
+        else if (hoseLine != null && hoseLine.enabled)
+            hoseLine.enabled = false;
+
+        bool spraying = hose && nozzle != null && netSpraying.Value;
+        if (spraying && hoseSpray == null)
+            BuildHoseSpray();
+        if (hoseSpray != null)
+        {
+            if (spraying)
+            {
+                hoseSpray.transform.SetPositionAndRotation(nozzle.position, nozzle.rotation);
+                if (!hoseSpray.isEmitting)
+                    hoseSpray.Play();
+                if (!hoseAudio.isPlaying)
+                    hoseAudio.Play();
+            }
+            else
+            {
+                if (hoseSpray.isEmitting)
+                    hoseSpray.Stop(true, ParticleSystemStopBehavior.StopEmitting);
+                if (hoseAudio.isPlaying)
+                    hoseAudio.Stop();
+            }
+        }
+    }
+
+    // A jet of water out along the nozzle, falling in an arc and splashing where it lands.
+    private void BuildHoseSpray()
+    {
+        GameObject host = new GameObject("HoseSpray");
+        hoseSpray = host.AddComponent<ParticleSystem>();
+        hoseSpray.Stop(true, ParticleSystemStopBehavior.StopEmittingAndClear);
+        var main = hoseSpray.main;
+        main.playOnAwake = false;
+        main.startLifetime = new ParticleSystem.MinMaxCurve(0.5f, 0.9f);
+        main.startSpeed = new ParticleSystem.MinMaxCurve(9f, 11f);
+        main.startSize = new ParticleSystem.MinMaxCurve(0.02f, 0.05f);
+        main.startColor = new Color(0.8f, 0.9f, 1f, 0.7f);
+        main.gravityModifier = 1f;
+        main.maxParticles = 600;
+        main.simulationSpace = ParticleSystemSimulationSpace.World;
+        var emission = hoseSpray.emission;
+        emission.rateOverTime = 420f;
+        var shape = hoseSpray.shape;
+        shape.shapeType = ParticleSystemShapeType.Cone;
+        shape.angle = 3f;
+        shape.radius = 0.005f;
+        var collision = hoseSpray.collision;
+        collision.enabled = true;
+        collision.type = ParticleSystemCollisionType.World;
+        collision.mode = ParticleSystemCollisionMode.Collision3D;
+        collision.quality = ParticleSystemCollisionQuality.Medium;
+        collision.dampen = 0.6f;
+        collision.bounce = 0.15f;
+        collision.lifetimeLoss = 0.6f;
+        ParticleSystemRenderer drawn = host.GetComponent<ParticleSystemRenderer>();
+        drawn.renderMode = ParticleSystemRenderMode.Stretch;
+        drawn.velocityScale = 0.03f;
+        drawn.lengthScale = 1f;
+        drawn.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        Material puff = BusSpray.BuildMaterial();
+        if (puff != null)
+            drawn.sharedMaterial = puff;
+        hoseAudio = host.AddComponent<AudioSource>();
+        hoseAudio.clip = ProceduralAudio.AirHiss("HoseSpray", 1.5f, 1f, 600f, 6000f, 2244);
+        hoseAudio.loop = true;
+        hoseAudio.spatialBlend = 1f;
+        hoseAudio.minDistance = 2f;
+        hoseAudio.maxDistance = 25f;
+        hoseAudio.volume = 0.5f;
+    }
+
     // Owner, each frame: with the brush, the left button held while the view is on a bus's
     // windscreen from outside, close enough - the glass is scrubbed there (the server takes the
     // grime off; a puff of foam and a swish here).
@@ -787,7 +1029,9 @@ public class PlayerController : NetworkBehaviour
 
     // The bus windscreen the view is on, from outside and within reach: where on its plane
     // (along right, along up) and in the world.
-    private bool AimedGlass(out Vehicle bus, out Vector2 at, out Vector3 world)
+    private bool AimedGlass(out Vehicle bus, out Vector2 at, out Vector3 world) => AimedGlass(out bus, out at, out world, ScrubReach);
+
+    private bool AimedGlass(out Vehicle bus, out Vector2 at, out Vector3 world, float reach)
     {
         bus = null;
         at = default;
@@ -801,14 +1045,14 @@ public class PlayerController : NetworkBehaviour
                 continue;
             Transform t = vehicle.transform;
             Vector3 center = t.TransformPoint(glass.GlassCenter);
-            if ((center - eye).sqrMagnitude > 8f * 8f)
+            if ((center - eye).sqrMagnitude > (reach + 4f) * (reach + 4f))
                 continue;
             Vector3 origin = t.InverseTransformPoint(eye), direction = t.InverseTransformDirection(look);
             float facing = Vector3.Dot(direction, glass.GlassNormal);
             if (facing > -0.15f)
                 continue; // not looking at its outer face
             float distance = Vector3.Dot(glass.GlassCenter - origin, glass.GlassNormal) / facing;
-            if (distance <= 0f || distance > ScrubReach)
+            if (distance <= 0f || distance > reach)
                 continue;
             Vector3 hit = origin + direction * distance - glass.GlassCenter;
             Vector2 onGlass = new Vector2(Vector3.Dot(hit, glass.GlassRight), Vector3.Dot(hit, glass.GlassUp));
@@ -846,6 +1090,10 @@ public class PlayerController : NetworkBehaviour
         }
         float before = bus.GlassDirtAverage;
         bus.ServerScrubGlass(at, glass.GlassHalfSize, ScrubRadius, brushFoamy.Value ? 0.2f : 0.07f);
+        // The others see the brush's foam and hear it too (the scrubber's machine makes its own).
+        float depth = glass.GlassDepth(at);
+        Vector3 local = glass.GlassCenter + glass.GlassRight * at.x + glass.GlassUp * at.y + glass.GlassNormal * ((float.IsNaN(depth) ? 0f : depth) + 0.01f);
+        ScrubFxRpc(busReference, WorldOrigin.ToRoute(busObject.transform.TransformPoint(local)));
         brushSoap.Value = (byte)Mathf.Max(0, brushSoap.Value - 3); // a dip lasts about four seconds of scrubbing
         if (brushSoap.Value == 0)
             ToastOwnerRpc("Fırça kurudu - kovaya daldır (E kova).");
@@ -853,8 +1101,15 @@ public class PlayerController : NetworkBehaviour
             ToastOwnerRpc("Ön cam pırıl pırıl!");
     }
 
-    // A puff of foam where the brush is, and its swish (this player only - the others see the
-    // grime go).
+    [Rpc(SendTo.NotOwner)]
+    private void ScrubFxRpc(NetworkObjectReference busReference, Vector3 inRoute)
+    {
+        if (busReference.TryGet(out NetworkObject busObject) && busObject.TryGetComponent(out Vehicle bus))
+            ScrubEffects(WorldOrigin.ToWorld(inRoute), bus);
+    }
+
+    // A puff of foam where the brush is, and its swish - here on the scrubber's machine as it
+    // scrubs, on the others' from the server (ScrubFxRpc).
     private void ScrubEffects(Vector3 world, Vehicle bus)
     {
         if (scrubFoam == null)
@@ -1144,6 +1399,13 @@ public class PlayerController : NetworkBehaviour
                 ToastOwnerRpc($"Sıcak simit aldın, afiyet olsun! ({SimitPrice} TL)");
                 break;
             default:
+                if (heldDrink.Value == (byte)DrinkType.Bucket)
+                {
+                    string filled = TripManager.Instance?.ServerFillBucket(this);
+                    if (filled != null)
+                        ToastOwnerRpc(filled);
+                    break;
+                }
                 ToastOwnerRpc("Çeşmeden buz gibi su içtin.");
                 break;
         }
@@ -1335,6 +1597,8 @@ public class PlayerController : NetworkBehaviour
             brushSoap.Value = 0;
             TripManager.Instance?.ServerBrushReturned(OwnerClientId);
         }
+        if (IsServer && previous != current && DrinkTypes.IsWashGear((DrinkType)previous))
+            TripManager.Instance?.ServerWashGearReturned((DrinkType)previous, OwnerClientId);
 
         if (cupVisual != null)
             Destroy(cupVisual);
@@ -1373,6 +1637,37 @@ public class PlayerController : NetworkBehaviour
             brushRest = brushAnchor.transform.localPosition;
             WashKit.BrushVisual(brushAnchor.transform);
             cupVisual = brushAnchor;
+            if (handVisualHidden && IsOwner)
+                cupVisual.SetActive(false);
+            return;
+        }
+
+        if (DrinkTypes.IsWashGear(drink))
+        {
+            // The bucket hanging at the side by its handle, the shampoo jug in hand, the hose's
+            // gun pointed ahead.
+            bool own = IsOwner && holdPoint != null;
+            GameObject gearAnchor = new GameObject("HeldWashGear");
+            gearAnchor.transform.SetParent(own ? holdPoint : transform, false);
+            if (drink == DrinkType.Bucket)
+            {
+                gearAnchor.transform.localPosition = own ? new Vector3(0.32f, -0.3f, -0.6f) : new Vector3(0.3f, 0.75f, 0.12f);
+                TripManager trip = TripManager.Instance;
+                shownBucketWater = trip != null && trip.WashWater > 0;
+                shownBucketFoam = trip != null && trip.WashFoam > 0;
+                WashKit.BucketVisual(gearAnchor.transform, shownBucketWater, shownBucketFoam);
+            }
+            else if (drink == DrinkType.Shampoo)
+            {
+                gearAnchor.transform.localPosition = own ? new Vector3(0.24f, -0.3f, -0.45f) : new Vector3(0.3f, 0.95f, 0.3f);
+                WashKit.ShampooVisual(gearAnchor.transform);
+            }
+            else
+            {
+                gearAnchor.transform.localPosition = own ? new Vector3(0.22f, -0.2f, -0.4f) : new Vector3(0.28f, 1.1f, 0.35f);
+                WashKit.HoseNozzleVisual(gearAnchor.transform);
+            }
+            cupVisual = gearAnchor;
             if (handVisualHidden && IsOwner)
                 cupVisual.SetActive(false);
             return;
@@ -1615,6 +1910,9 @@ public class PlayerController : NetworkBehaviour
             KeepCameraClear();
         if (IsOwner)
             UpdateScrubbing();
+        if (IsOwner)
+            UpdateHose();
+        ShowHose();
     }
 
     // The third-person cameras (walking, and the chase view at the wheel) never go into the
@@ -2060,12 +2358,27 @@ public class PlayerController : NetworkBehaviour
         return currentInterior != null ? currentInterior.GetComponent<Vehicle>() : null;
     }
 
+    // Owner: the look against the body - at the wheel the cockpit view's; on foot the camera's
+    // (the locked third-person view looks where the body faces).
+    private void SyncHeadLook()
+    {
+        Vector2 look = Vector2.zero;
+        if (drivingVehicle != null)
+            look = new Vector2(cockpitYaw, cockpitPitch);
+        else if (cameraMode != CameraMode.LockedTps || currentInterior != null)
+            look = new Vector2(Mathf.DeltaAngle(transform.eulerAngles.y, yaw + BusYaw), pitch);
+        look = new Vector2(Mathf.Clamp(look.x, -75f, 75f), Mathf.Clamp(look.y, -50f, 50f));
+        if ((netHeadLook.Value - look).sqrMagnitude > 4f)
+            netHeadLook.Value = look;
+    }
+
     private void SyncRide()
     {
         if (!IsSpawned)
             return;
         if (IsOwner)
         {
+            SyncHeadLook();
             Vehicle bus = RideVehicle();
             bool riding = bus != null && bus.IsSpawned;
             if (netRiding.Value != riding)
@@ -2213,7 +2526,7 @@ public class PlayerController : NetworkBehaviour
 
         // Beside the bus's front door (on the road it stands on), or the world's origin without one.
         Vector3 resetPosition = new Vector3(0f, 2f, 0f);
-        BusInterior interior = FindAnyObjectByType<BusInterior>();
+        BusInterior interior = Vehicle.OnServiceBus<BusInterior>();
         if (interior != null)
             resetPosition = interior.FrontDoorWorld + interior.DoorSideWorld * 1.5f + Vector3.up * 0.6f;
 
@@ -2453,12 +2766,46 @@ public class PlayerController : NetworkBehaviour
         ApplyCameraMode();
     }
 
+    // Where the hands hold things: in front of the eyes in first person; in third person at the
+    // body's chest - else a bag in hand hung in front of the camera, metres behind the man, on
+    // every peer (the held bag's place comes from its holder).
+    private static readonly Vector3 BodyHoldLocal = new Vector3(0f, 1.05f, 0.5f);
+    private Transform holdPointCameraParent;
+    private Vector3 holdPointCameraLocal;
+    private Quaternion holdPointCameraRotation;
+
+    private void PlaceHoldPoint(bool firstPerson)
+    {
+        if (holdPoint == null)
+            return;
+        if (holdPointCameraParent == null)
+        {
+            holdPointCameraParent = holdPoint.parent;
+            holdPointCameraLocal = holdPoint.localPosition;
+            holdPointCameraRotation = holdPoint.localRotation;
+        }
+        if (firstPerson)
+        {
+            if (holdPoint.parent != holdPointCameraParent)
+                holdPoint.SetParent(holdPointCameraParent, false);
+            holdPoint.SetLocalPositionAndRotation(holdPointCameraLocal, holdPointCameraRotation);
+        }
+        else
+        {
+            if (holdPoint.parent != transform)
+                holdPoint.SetParent(transform, false);
+            holdPoint.SetLocalPositionAndRotation(BodyHoldLocal, Quaternion.identity);
+        }
+    }
+
     private void ApplyCameraMode()
     {
         ApplyFieldOfView();
         // Always first person inside the bus: a third-person camera would sit outside the
         // hull, and its aim ray would hit the hull (the "drive" prompt) instead of passengers.
         CameraMode effectiveMode = currentInterior != null ? CameraMode.Fps : cameraMode;
+        if (IsOwner)
+            PlaceHoldPoint(effectiveMode == CameraMode.Fps || drivingVehicle != null);
 
         if (cameraTransform != null)
         {
@@ -2605,28 +2952,66 @@ public class PlayerController : NetworkBehaviour
         float currentSpeed = isCrouching ? crouchSpeed : (sprintHeld ? sprintSpeed : moveSpeed);
         if (Skills.Has(Skills.QuickFeet))
             currentSpeed *= 1.15f;
+        float now = Time.time;
+        if (isGrounded && !wasGrounded)
+            landedAt = now;
+        wasGrounded = isGrounded;
+        bool hopping = !isGrounded || now - landedAt < HopWindow;
+        float planarSpeed = planarVelocity.magnitude;
         Vector3 wanted = moveDirection * currentSpeed;
-        float rate = wanted.sqrMagnitude >= planarVelocity.sqrMagnitude && Vector3.Dot(wanted, planarVelocity) >= 0f
-            ? groundAcceleration : groundDeceleration;
-        if (!isGrounded)
-            rate *= airControl;
-        planarVelocity = Vector3.MoveTowards(planarVelocity, wanted, rate * Time.deltaTime);
+        if (hopping && planarSpeed > currentSpeed)
+        {
+            // Faster than running from hopping: in the air (and the instant of landing) the keys
+            // turn the momentum, they don't brake it.
+            if (!isGrounded && moveDirection.sqrMagnitude > 0.0001f)
+                planarVelocity = Vector3.RotateTowards(planarVelocity, moveDirection * planarSpeed, AirTurnRate * Time.deltaTime, 0f);
+        }
+        else
+        {
+            float rate = wanted.sqrMagnitude >= planarVelocity.sqrMagnitude && Vector3.Dot(wanted, planarVelocity) >= 0f
+                ? groundAcceleration : groundDeceleration;
+            if (!isGrounded)
+                rate *= airControl;
+            planarVelocity = Vector3.MoveTowards(planarVelocity, wanted, rate * Time.deltaTime);
+        }
         if (!controller.enabled)
             planarVelocity = Vector3.zero;
         if (controller.enabled) // off for a moment after leaving the seat
             controller.Move(planarVelocity * Time.deltaTime);
 
         bool jumped = false;
-        if (jumpQueued && isGrounded)
+        bool jumpHeld = !UiFocus.GameInputBlocked && inputActions != null && inputActions.Player.Jump.IsPressed();
+        bool wantsJump = jumpQueued || now - jumpPressedAt < JumpBuffer || (jumpHeld && now - landedAt < HopWindow);
+        if (wantsJump && isGrounded && !isCrouching)
         {
+            // A hop: off again right as it landed - the speed kept, and a little more.
+            if (now - landedAt < HopWindow && planarVelocity.sqrMagnitude > 1f)
+            {
+                float hopSpeed = Mathf.Min(planarVelocity.magnitude * HopBoost, sprintSpeed * HopCap);
+                planarVelocity = planarVelocity.normalized * Mathf.Max(planarVelocity.magnitude, hopSpeed);
+            }
             verticalVelocity.y = Mathf.Sqrt(jumpHeight * -2f * gravity);
             jumped = true;
+            jumpPressedAt = -10f;
         }
         jumpQueued = false;
 
         verticalVelocity.y += gravity * Time.deltaTime;
         if (controller.enabled)
+        {
+            Vector3 beforeFall = transform.position;
             controller.Move(verticalVelocity * Time.deltaTime);
+            // Standing still on a step's edge (the front stairs), the push down to the ground slid
+            // the round bottom of the capsule off the edge a little every frame - a forward judder.
+            // Not walking, that sideways slip is taken back; a real fall off a ledge isn't (big).
+            if (isGrounded && !jumped && moveDirection.sqrMagnitude < 0.0001f && planarVelocity.sqrMagnitude < 0.01f)
+            {
+                Vector3 slip = transform.position - beforeFall;
+                slip.y = 0f;
+                if (slip.sqrMagnitude > 0f && slip.sqrMagnitude < 0.0025f)
+                    controller.Move(-slip);
+            }
+        }
         UpdateDrinkSpill(Time.deltaTime, jumped);
         UpdateHeadBob(firstPerson, isGrounded && controller.enabled && planarVelocity.sqrMagnitude > 0.25f, planarVelocity.magnitude);
 
@@ -2857,7 +3242,7 @@ public class PlayerController : NetworkBehaviour
         }
         bool showPrompt = !DepotPicker.Visible && !ColognePour.Visible // their own views say what to do
             && (currentInteractable != null || aimedStowedBag != null || stowing || (bayClosedHint && heldBaggage != null)
-                || (HeldDrink == DrinkType.Brush && drivingVehicle == null));
+                || ((HeldDrink == DrinkType.Brush || DrinkTypes.IsWashGear(HeldDrink)) && drivingVehicle == null));
         if (interactionPromptRoot != null && interactionPromptRoot.activeSelf != showPrompt)
             interactionPromptRoot.SetActive(showPrompt);
 
@@ -2876,6 +3261,16 @@ public class PlayerController : NetworkBehaviour
             prompt = AimedGlass(out _, out _, out _)
                 ? brushSoap.Value > 0 ? $"Sol tık basılı - ön camı sil (fırça %{brushSoap.Value}{(brushFoamy.Value ? "" : ", şampuansız")})" : "Fırça kuru - kovaya daldır (E kova)"
                 : "Fırça elinde - ön camın önüne geç, sol tıkla sil   G: bırak";
+        else if (HeldDrink == DrinkType.Bucket)
+            prompt = TripManager.Instance != null && TripManager.Instance.WashWater >= 95
+                ? "Kova dolu - kitteki yerine koy (E)   G: bırak"
+                : "Kova elinde - çeşmeye götür, E ile doldur   G: bırak";
+        else if (HeldDrink == DrinkType.Shampoo)
+            prompt = "Şampuan elinde - yerindeki dolu kovaya E: kapağı aç, dök   G: bırak";
+        else if (HeldDrink == DrinkType.Hose)
+            prompt = AimedGlass(out _, out _, out _, HoseReach)
+                ? "Sol tık basılı - ön camı hortumla durula   G: makaraya sar"
+                : $"Hortum elinde (en fazla {TripManager.HoseLength:0} m) - sol tık basılı: su sık   G: makaraya sar";
         else if (stowing)
             prompt = aimedPlacementValid
                 ? "Sol tık - Bölmeye yerleştir   Tekerlek - döndür"
@@ -2977,13 +3372,15 @@ public class PlayerController : NetworkBehaviour
     // the same test the owner makes for parenting.
     public bool InsideBusByPosition => BusInterior.FindContaining(transform.position + Vector3.up * 0.1f) != null;
 
-    // Server: a connected client's player, or null.
+    // Any peer: a client's player (the one spawned for them), or null.
     public static PlayerController OfClient(ulong clientId)
     {
-        NetworkManager network = NetworkManager.Singleton;
-        if (network == null || !network.ConnectedClients.TryGetValue(clientId, out NetworkClient client) || client.PlayerObject == null)
-            return null;
-        return client.PlayerObject.GetComponent<PlayerController>();
+        foreach (PlayerController player in All)
+        {
+            if (player != null && player.OwnerClientId == clientId)
+                return player;
+        }
+        return null;
     }
 
     private string PromptFor(Interactable target)
@@ -3078,13 +3475,17 @@ public class PlayerController : NetworkBehaviour
                 TripManager trip = TripManager.Instance;
                 if (trip == null)
                     return target.Prompt;
-                bool brushInHand = HeldDrink == DrinkType.Brush;
+                DrinkType inHand = HeldDrink;
+                bool brushInHand = inHand == DrinkType.Brush;
                 return washPart.Part switch
                 {
-                    WashKit.Part.Bucket => brushInHand
-                        ? trip.WashWater > 0 ? (trip.WashFoam > 0 ? "E - Fırçayı köpüklü suya daldır" : "E - Fırçayı suya daldır (şampuansız)") : "E - Kovayı musluktan doldur"
-                        : trip.WashWater >= 90 ? (trip.WashFoam > 0 ? "Kova köpüklü - fırçayı al, daldır" : "Kova dolu - şampuanı kat") : "E - Kovayı musluktan doldur",
-                    WashKit.Part.Shampoo => trip.WashWater == 0 ? "Şampuan - önce kovaya su doldur" : trip.WashFoam >= 90 ? "Kova zaten köpüklü" : "E - Şampuanı kovaya kat",
+                    WashKit.Part.Bucket => inHand == DrinkType.Bucket ? "E - Kovayı yerine koy"
+                        : !trip.WashBucketAtKit ? "Kova başkasında"
+                        : brushInHand ? trip.WashWater > 0 ? (trip.WashFoam > 0 ? "E - Fırçayı köpüklü suya daldır" : "E - Fırçayı suya daldır (şampuansız)") : "Kova boş - kovayı çeşmeye götürüp doldur"
+                        : inHand == DrinkType.Shampoo ? trip.WashWater == 0 ? "Kova boş - önce çeşmeden doldur" : trip.WashFoam >= 90 ? "Kova zaten köpüklü" : "E - Şampuanı kovaya dök (kapağı aç)"
+                        : trip.WashWater == 0 ? "E - Kovayı al (çeşmeden doldur)" : trip.WashFoam > 0 ? "E - Kovayı al (köpüklü)" : "E - Kovayı al (dolu - şampuan kat)",
+                    WashKit.Part.Shampoo => inHand == DrinkType.Shampoo ? "E - Şampuanı yerine koy" : "E - Şampuanı al",
+                    WashKit.Part.Hose => inHand == DrinkType.Hose ? "E - Hortumu makarasına sar" : "E - Hortumu al",
                     _ => brushInHand ? "E - Fırçayı yerine koy" : "E - Fırçayı al",
                 };
             }
@@ -3132,12 +3533,12 @@ public class PlayerController : NetworkBehaviour
             }
             case RadioUnit:
             {
-                BusRadio radio = FindAnyObjectByType<BusRadio>();
+                BusRadio radio = Vehicle.OnServiceBus<BusRadio>();
                 return radio != null ? $"E - Radyo ({radio.ChannelName}): kanal değiştir" : target.Prompt;
             }
             case FuelPump pump:
             {
-                BusFuel fuel = FindAnyObjectByType<BusFuel>();
+                BusFuel fuel = Vehicle.OnServiceBus<BusFuel>();
                 if (fuel == null)
                     return target.Prompt;
                 string station = pump.IsCharger ? "Şarj ünitesi" : "Pompa";
@@ -3159,7 +3560,7 @@ public class PlayerController : NetworkBehaviour
             }
             case FuelInlet:
             {
-                BusFuel fuel = FindAnyObjectByType<BusFuel>();
+                BusFuel fuel = Vehicle.OnServiceBus<BusFuel>();
                 if (fuel == null)
                     return target.Prompt;
                 if (fuel.Electric)
@@ -3182,7 +3583,7 @@ public class PlayerController : NetworkBehaviour
             }
             case EngineAccess:
             {
-                BusEngine engine = FindAnyObjectByType<BusEngine>();
+                BusEngine engine = Vehicle.OnServiceBus<BusEngine>();
                 if (engine == null)
                     return target.Prompt;
                 if (engine.Working)
@@ -3212,6 +3613,8 @@ public class PlayerController : NetworkBehaviour
             case VendorStall stall:
                 if (stall.Sells == VendorStall.Goods.Tea && (heldPickup != null || HeldDrink != DrinkType.None))
                     return "Çay ocağı - elin dolu";
+                if (stall.Sells == VendorStall.Goods.Fountain && HeldDrink == DrinkType.Bucket)
+                    return TripManager.Instance != null && TripManager.Instance.WashWater >= 95 ? "Kova dolu - kitteki yerine götür" : "E - Kovayı çeşmeden doldur";
                 return target.Prompt;
             default:
                 return target.Prompt;

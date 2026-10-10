@@ -273,13 +273,30 @@ public class TireSystem : NetworkBehaviour
     }
 
     // A terminal's tire shop: every worn (or burst) tire changed, cheaper than on the road.
+    // Where the shop is, the server sees for itself (a client's word for it isn't taken): the
+    // one asking stands at a shop (its counter is a few meters across), and the bus is by it.
+    private const float ShopCounterReach = 8f;
+
     [Rpc(SendTo.Server)]
-    public void ShopServiceServerRpc(Vector3 shopInRoute)
+    public void ShopServiceServerRpc(RpcParams rpcParams = default)
     {
-        Vector3 shopPosition = WorldOrigin.ToWorld(shopInRoute);
         if (wearExact == null)
             return;
-        if (Vector3.Distance(shopPosition, transform.position) > 45f)
+        PlayerController asker = PlayerController.OfClient(rpcParams.Receive.SenderClientId);
+        if (asker == null)
+            return;
+        TireShop at = null;
+        foreach (TireShop shop in FindObjectsByType<TireShop>())
+        {
+            if (Vector3.Distance(shop.transform.position, asker.transform.position) <= ShopCounterReach)
+            {
+                at = shop;
+                break;
+            }
+        }
+        if (at == null)
+            return;
+        if (Vector3.Distance(at.transform.position, transform.position) > 45f)
         {
             ToastClientRpc("Lastikçi: \"Otobüsü dükkânın önüne getir.\"");
             return;

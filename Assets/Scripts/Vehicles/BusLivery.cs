@@ -65,11 +65,44 @@ public class BusLivery : NetworkBehaviour
         ShowStyle(LiveryStyle.Current);
     }
 
-    // Server: the host's look on this bus, to everyone (the livery editor, or the bus spawning).
+    // Server: the last look anyone saved in a game (host or guest), kept for a bus swapped in
+    // later; none yet - the host's own.
+    private static LiveryStyle.Style? sharedStyle;
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetShared() => sharedStyle = null;
+
+    // Anyone in the game: this look on the bus, for everyone - whoever saves it in the livery
+    // editor changes it on every peer.
+    public void RequestStyle(LiveryStyle.Style style)
+    {
+        if (IsServer)
+            ServerSetStyle(style);
+        else
+            StyleServerRpc(style.customPaint, LiveryStyle.Pack(style.paint), (byte)style.shape, LiveryStyle.Pack(style.logoColor),
+                LiveryStyle.Pack(style.logoBack), new FixedString32Bytes(LiveryStyle.Clean(style.letters)));
+    }
+
+    [Rpc(SendTo.Server)]
+    private void StyleServerRpc(bool custom, uint paintColor, byte shape, uint logo, uint back, FixedString32Bytes text)
+    {
+        ServerSetStyle(new LiveryStyle.Style
+        {
+            customPaint = custom,
+            paint = LiveryStyle.Unpack(paintColor),
+            shape = (LiveryStyle.Shape)shape,
+            logoColor = LiveryStyle.Unpack(logo),
+            logoBack = LiveryStyle.Unpack(back),
+            letters = text.ToString(),
+        });
+    }
+
+    // Server: this look on this bus, to everyone (the livery editor, or the bus spawning).
     public void ServerSetStyle(LiveryStyle.Style style)
     {
         if (!IsServer)
             return;
+        sharedStyle = style;
         customPaint.Value = style.customPaint;
         paint.Value = LiveryStyle.Pack(style.paint);
         logoShape.Value = (byte)style.shape;
@@ -281,7 +314,7 @@ public class BusLivery : NetworkBehaviour
         Paint(company.Value.ToString());
 
         if (IsServer)
-            ServerSetStyle(LiveryStyle.Current);
+            ServerSetStyle(sharedStyle ?? LiveryStyle.Current);
         customPaint.OnValueChanged += (_, _) => ShowStyle(NetworkStyle());
         paint.OnValueChanged += (_, _) => ShowStyle(NetworkStyle());
         logoShape.OnValueChanged += (_, _) => ShowStyle(NetworkStyle());

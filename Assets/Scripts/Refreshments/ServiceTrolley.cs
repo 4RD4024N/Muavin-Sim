@@ -390,19 +390,9 @@ public class ServiceTrolley : Interactable
 
     private bool FindPusher(out Transform body)
     {
-        body = null;
-        NetworkManager manager = NetworkManager.Singleton;
-        if (manager == null)
-            return false;
-        foreach (PlayerController player in FindObjectsByType<PlayerController>())
-        {
-            if (player.OwnerClientId == pusher.Value)
-            {
-                body = player.transform;
-                return true;
-            }
-        }
-        return false;
+        PlayerController player = PlayerController.OfClient(pusher.Value);
+        body = player != null ? player.transform : null;
+        return body != null;
     }
 
     // Server: hand a passenger what they asked for off the tray - or, with nothing asked, offer

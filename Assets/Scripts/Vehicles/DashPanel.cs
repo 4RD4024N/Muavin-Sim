@@ -80,7 +80,7 @@ public class DashPanel : MonoBehaviour
     [SerializeField] private Vector3 rightPanelOffset = new Vector3(0.55f, -0.40f, 0.42f);
     // The climate-and-radio unit's origin is its climate section's middle; the radio stands 16 cm
     // above that.
-    [SerializeField] private Vector3 centerPanelOffset = new Vector3(0.52f, -0.655f, 0.40f);
+    [SerializeField] private Vector3 centerPanelOffset = new Vector3(0.52f, -0.655f, 0.52f); // 12 cm further right than it was: it wasn't fully in view from the seat
     [SerializeField] private Vector3 leftPanelOffset = new Vector3(0.20f, -0.42f, -0.40f);
     [SerializeField] private Vector3 drivePanelOffset = new Vector3(0.58f, -0.30f, -0.34f);
     [SerializeField] private float outlineWidth = 0.0022f;
@@ -125,7 +125,6 @@ public class DashPanel : MonoBehaviour
     {
         new Spec(Control.Handbrake, Kind.Lever, "Handbrake", "EL FRENİ", Red),
         new Spec(Control.WindowLeft, Kind.Rocker, "WindowLeft", "SOL CAM", Green),
-        new Spec(Control.WindowRight, Kind.Rocker, "WindowRight", "SAĞ CAM", Green),
         new Spec(Control.Asr, Kind.Rocker, "ASR", "ASR", Amber),
         new Spec(Control.Esp, Kind.Rocker, "ESP", "ESP", Amber),
     };

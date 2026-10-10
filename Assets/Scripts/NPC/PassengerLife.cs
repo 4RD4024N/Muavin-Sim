@@ -235,9 +235,9 @@ public class PassengerLife : MonoBehaviour
     // - from the bus's smoothed ride acceleration (BusInterior).
     private Vector2 RideLean(float dt)
     {
-        if (bus == null)
+        if (bus == null || !bus.isActiveAndEnabled) // gone, or the parked bus after a swap
         {
-            bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+            bus = Vehicle.OnServiceBus<BusInterior>();
             if (bus == null)
                 return Vector2.zero;
         }

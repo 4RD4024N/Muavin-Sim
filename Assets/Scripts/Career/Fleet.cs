@@ -88,9 +88,23 @@ public static class Fleet
             why = "Bu otobüs senin değil.";
         else if (index == Active)
             why = "Seferdeki otobüs satılamaz - önce başka birini seç.";
+        else if (OnTheRoad(index))
+            why = "Bu otobüs şu an yolda - seferi bitirmeden satılamaz.";
         else if (Owned.Count <= 1)
             why = "Son otobüsünü satamazsın.";
         return why == null;
+    }
+
+    // The host's bus driving a trip now: another one put into service mid-trip only takes
+    // over at the next trip, so this one is still out there until the trip's done (the host's
+    // fleet - a client's own buses aren't on the road).
+    private static bool OnTheRoad(int index)
+    {
+        Unity.Netcode.NetworkManager network = Unity.Netcode.NetworkManager.Singleton;
+        TripManager trip = TripManager.Instance;
+        Vehicle bus = Vehicle.ServiceBus;
+        return network != null && network.IsServer && trip != null && trip.CurrentPhase != TripManager.Phase.Finished
+               && bus != null && bus.Spec.id == BusCatalog.Get(index).id;
     }
 
     public static bool Sell(int index)

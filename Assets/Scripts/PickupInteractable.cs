@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Unity.Netcode;
 using Unity.Netcode.Components;
 using UnityEngine;
@@ -136,8 +137,31 @@ public class PickupInteractable : Interactable
             Body.collisionDetectionMode = CollisionDetectionMode.ContinuousSpeculative;
     }
 
+    // Every spawned pickup (the server asks whether someone's hands are already full).
+    private static readonly List<PickupInteractable> spawned = new List<PickupInteractable>();
+
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+    private static void ResetSpawned() => spawned.Clear();
+
+    // The hardest throw (PlayerController's max, and a knock-down's push) with room to spare.
+    private const float MaxImpulse = 25f;
+
+    // Server: whether this client already holds one (only one at a time - checked here, not
+    // just on their own machine).
+    public static bool HandsFull(ulong clientId)
+    {
+        foreach (PickupInteractable pickup in spawned)
+        {
+            if (pickup != null && pickup.holderClientId.Value == clientId)
+                return true;
+        }
+        return false;
+    }
+
     public override void OnNetworkSpawn()
     {
+        if (!spawned.Contains(this))
+            spawned.Add(this);
         WorldOrigin.Shifted += OnWorldShifted;
         holderClientId.OnValueChanged += HandleHolderChanged;
         isPlaced.OnValueChanged += HandlePlacedChanged;
@@ -155,6 +179,7 @@ public class PickupInteractable : Interactable
 
     public override void OnNetworkDespawn()
     {
+        spawned.Remove(this);
         WorldOrigin.Shifted -= OnWorldShifted;
         holderClientId.OnValueChanged -= HandleHolderChanged;
         isPlaced.OnValueChanged -= HandlePlacedChanged;
@@ -293,10 +318,18 @@ public class PickupInteractable : Interactable
     [Rpc(SendTo.Server)]
     private void RequestPickUpServerRpc(RpcParams rpcParams = default)
     {
-        if (IsHeld)
-            return;
-
+        if (IsHeld || IsPlaced)
+            return; // someone has it, or it's out of play (stowed in a bay)
         ulong requesterId = rpcParams.Receive.SenderClientId;
+        BaggagePickup bag = GetComponent<BaggagePickup>();
+        if (bag != null && !bag.InUse)
+            return; // parked in the pool between trips
+        // Within reach of the one asking, and their hands free - a client's word isn't enough.
+        PlayerController requester = PlayerController.OfClient(requesterId);
+        if (requester == null || Vector3.Distance(requester.transform.position, transform.position) > PlayerController.ServerReach)
+            return;
+        if (HandsFull(requesterId))
+            return;
         NetworkObject.ChangeOwnership(requesterId);
         holderClientId.Value = requesterId;
     }
@@ -318,7 +351,7 @@ public class PickupInteractable : Interactable
             Body.useGravity = true;
             Body.linearVelocity = Vector3.zero;
             Body.angularVelocity = Vector3.zero;
-            Body.AddForce(impulse, ForceMode.VelocityChange);
+            Body.AddForce(Vector3.ClampMagnitude(impulse, MaxImpulse), ForceMode.VelocityChange);
         }
     }
 
@@ -330,6 +363,9 @@ public class PickupInteractable : Interactable
 
         if (!targetNpc.TryGet(out NetworkObject npcObject))
             return;
+        PlayerController giver = PlayerController.OfClient(rpcParams.Receive.SenderClientId);
+        if (giver == null || Vector3.Distance(giver.transform.position, npcObject.transform.position) > PlayerController.ServerReach)
+            return; // handed over at arm's length, not from anywhere
 
         // Bags are handed back only at the destination - at the terminal they go into the bay.
         if (TripManager.Instance == null || TripManager.Instance.CurrentPhase != TripManager.Phase.Arrived)

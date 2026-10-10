@@ -103,7 +103,7 @@ public class NetworkGameManager : MonoBehaviour
             response.Rotation = spawn.rotation;
             // Joining with the bus out on the road (or the world's origin moved along a long
             // route - WorldOrigin): beside its front door instead of back at the start.
-            BusInterior bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+            BusInterior bus = Vehicle.OnServiceBus<BusInterior>(); // the bus in service, not a parked one
             if (bus != null && Vector3.Distance(bus.FrontDoorWorld, spawn.position) > 100f)
                 response.Position = bus.FrontDoorWorld + bus.DoorSideWorld * (1.5f + (connectedCount % 4) * 0.8f) + Vector3.up * 0.6f;
         }

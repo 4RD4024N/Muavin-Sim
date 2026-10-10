@@ -5,5 +5,5 @@ using UnityEngine;
 public class EngineAccess : Interactable
 {
     public override bool OnBusOutside => true;
-    public override void Interact(GameObject interactor) => FindAnyObjectByType<BusEngine>()?.WorkServerRpc();
+    public override void Interact(GameObject interactor) => Vehicle.OnServiceBus<BusEngine>()?.WorkServerRpc();
 }

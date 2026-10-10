@@ -14,11 +14,16 @@ using UnityEngine.UI;
 // full (or E stops it early) the cologne's handed over, as good as little was spilt
 // (PlayerController -> Passenger.TryServe's quality). Esc puts it away untouched.
 //
+// The rest stop's wash kit uses it too, for the car shampoo (OpenShampoo): the bucket below
+// instead of the hands, the shampoo bottle above - its cap unscrewed first (a click), then
+// poured into the water; what lands in it foams the bucket (TripManager), the bottle goes back.
+//
 // Built once, far below the world, seen through an overlay camera only while open (like the
-// depot's view). Models from Resources/ColognePour (CuppedHands, ColognePourBottle) when
-// there, primitives otherwise.
+// depot's view). Models from Resources/ColognePour (CuppedHands, ColognePourBottle) and
+// Resources/WashKit (WashBucket, ShampooBottle) when there, primitives otherwise.
 public class ColognePour : MonoBehaviour
 {
+    private enum Mode { Cologne, Shampoo }
     public static bool Visible => instance != null && instance.open;
     private static ColognePour instance;
 
@@ -41,9 +46,18 @@ public class ColognePour : MonoBehaviour
 
     private bool open;
     private int openedFrame;
+    private Mode mode;
     private PlayerController player;
     private Passenger passenger;
+    private Vector3 bucketAt; // Shampoo: where the kit's bucket stands (the player stays by it)
     private Camera playerCamera;
+
+    // Shampoo mode's own pieces: the bucket (its water surface the "bowl"), the bottle and its cap.
+    private const int FullBucket = 20;          // drops for a good foam
+    private const float BucketRadius = 0.085f;  // the bucket's mouth, as caught
+    private Transform bucketRig, bucketBowl, foamPool, shampooBottle, shampooSpout, cap;
+    private Vector3 shampooSpoutLocal, capRest;
+    private float capOff = -1f;                 // when the cap came off (-1: still on)
 
     private GameObject stage;
     private Camera stageCamera;
@@ -67,13 +81,29 @@ public class ColognePour : MonoBehaviour
     {
         if (who == null || !who.IsOwner || whom == null)
             return;
-        if (instance == null)
-        {
-            GameObject root = new GameObject("ColognePour");
-            DontDestroyOnLoad(root);
-            instance = root.AddComponent<ColognePour>();
-        }
+        Ensure();
+        instance.mode = Mode.Cologne;
         instance.Show(who, whom);
+    }
+
+    // The wash kit's shampoo into its bucket (standing at 'bucket').
+    public static void OpenShampoo(PlayerController who, Vector3 bucket)
+    {
+        if (who == null || !who.IsOwner)
+            return;
+        Ensure();
+        instance.mode = Mode.Shampoo;
+        instance.bucketAt = bucket;
+        instance.Show(who, null);
+    }
+
+    private static void Ensure()
+    {
+        if (instance != null)
+            return;
+        GameObject root = new GameObject("ColognePour");
+        DontDestroyOnLoad(root);
+        instance = root.AddComponent<ColognePour>();
     }
 
     public static void Close()
@@ -103,13 +133,39 @@ public class ColognePour : MonoBehaviour
         pourCarry = 0f;
         caught = spilt = 0;
         finishAt = -1f;
+        capOff = -1f;
         spoutSway = spoutSwayVelocity = handsSway = handsSwayVelocity = Vector3.zero;
         spoutAt = HandsAt + new Vector3(0f, 0.2f, 0f);
         foreach (Drop drop in drops)
             Retire(drop);
+        bool shampoo = mode == Mode.Shampoo;
+        hands.gameObject.SetActive(!shampoo);
+        bottle.gameObject.SetActive(!shampoo);
+        bucketRig.gameObject.SetActive(shampoo);
+        shampooBottle.gameObject.SetActive(shampoo);
+        if (cap != null)
+        {
+            cap.gameObject.SetActive(true);
+            cap.localPosition = capRest;
+            cap.localRotation = Quaternion.identity;
+        }
+        Color liquid = shampoo ? new Color(0.45f, 0.85f, 0.95f, 0.85f) : new Color(0.85f, 0.95f, 0.55f, 0.85f);
+        dropMaterial.SetColor("_BaseColor", liquid);
+        dropMaterial.color = liquid;
+        hint.text = shampoo
+            ? "Sol tık: kapağı aç   ·   Fare: şişeyi kovanın üstüne getir   ·   Sol tık basılı: dök   ·   E: bitir   ·   Esc: vazgeç"
+            : "Fare: şişeyi gezdir   ·   Sol tık basılı: dök   ·   E: bitir, ikram et   ·   Esc: vazgeç";
         UpdatePool();
         player.SetHandVisualHidden(true);
     }
+
+    // The bottle being poured, and its spout, for the mode.
+    private Transform PourBottle => mode == Mode.Shampoo ? shampooBottle : bottle;
+    private Transform PourSpout => mode == Mode.Shampoo ? shampooSpout : spout;
+    private Vector3 PourSpoutLocal => mode == Mode.Shampoo ? shampooSpoutLocal : bottleSpoutLocal;
+    private Transform Catch => mode == Mode.Shampoo ? bucketBowl : bowl;
+    private float CatchRadius => mode == Mode.Shampoo ? BucketRadius : BowlRadius;
+    private int Full => mode == Mode.Shampoo ? FullBucket : FullHands;
 
     // Shut, with the cologne handed over (as good as 'quality') or not ('quality' < 0).
     private void Hide(float quality = -1f)
@@ -128,8 +184,10 @@ public class ColognePour : MonoBehaviour
         if (player != null)
         {
             player.SetHandVisualHidden(false);
-            if (quality >= 0f && passenger != null)
+            if (quality >= 0f && mode == Mode.Cologne && passenger != null)
                 player.RequestPourCologne(passenger, quality);
+            if (quality >= 0f && mode == Mode.Shampoo)
+                player.RequestShampooPoured(quality);
         }
         player = null;
         passenger = null;
@@ -189,6 +247,8 @@ public class ColognePour : MonoBehaviour
 
         BuildHands();
         BuildBottle();
+        BuildBucket();
+        BuildShampooBottle();
 
         dropMesh = BuildDropMesh();
         dropMaterial = RuntimeMaterials.UnlitTransparent != null ? new Material(RuntimeMaterials.UnlitTransparent) : new Material(Shader.Find("Universal Render Pipeline/Unlit"));
@@ -301,6 +361,77 @@ public class ColognePour : MonoBehaviour
             Destroy(collider);
     }
 
+    // The wash kit's bucket under the bottle: its open mouth where the hands would be, water in it.
+    private void BuildBucket()
+    {
+        GameObject root = new GameObject("Bucket");
+        root.transform.SetParent(stage.transform, false);
+        root.transform.localPosition = HandsAt + new Vector3(0f, -0.2f, 0f);
+        bucketRig = root.transform;
+        Color grey = new Color(0.55f, 0.58f, 0.62f);
+        GameObject model = Resources.Load<GameObject>("WashKit/WashBucket");
+        if (model != null)
+            ModelFit.Instantiate(model, root.transform, 0.22f, null, "WashBucketModel");
+        else
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                float a = i / 16f * Mathf.PI * 2f;
+                TrayVisual.Part(root.transform, new Vector3(Mathf.Cos(a) * 0.1f, 0.11f, Mathf.Sin(a) * 0.1f), new Vector3(0.042f, 0.22f, 0.012f), grey)
+                    .transform.localRotation = Quaternion.Euler(0f, -a * Mathf.Rad2Deg + 90f, 0f);
+            }
+            TrayVisual.Part(root.transform, new Vector3(0f, 0.005f, 0f), new Vector3(0.2f, 0.01f, 0.2f), grey, PrimitiveType.Cylinder);
+        }
+        TrayVisual.Part(root.transform, new Vector3(0f, 0.17f, 0f), new Vector3(0.19f, 0.004f, 0.19f), new Color(0.35f, 0.5f, 0.6f), PrimitiveType.Cylinder);
+        Transform marker = new GameObject("Point_Bowl").transform;
+        marker.SetParent(root.transform, false);
+        marker.localPosition = new Vector3(0f, 0.175f, 0f);
+        bucketBowl = marker;
+        GameObject suds = TrayVisual.Part(root.transform, new Vector3(0f, 0.18f, 0f), new Vector3(0.18f, 0.03f, 0.18f), new Color(0.96f, 0.97f, 1f), PrimitiveType.Sphere);
+        suds.name = "Foam";
+        foamPool = suds.transform;
+        foreach (Collider collider in root.GetComponentsInChildren<Collider>(true))
+            Destroy(collider);
+        root.SetActive(false);
+    }
+
+    // The shampoo bottle: its cap on top (unscrewed with a click before it pours), the spout under it.
+    private void BuildShampooBottle()
+    {
+        GameObject root = new GameObject("ShampooBottle");
+        root.transform.SetParent(stage.transform, false);
+        shampooBottle = root.transform;
+        GameObject model = Resources.Load<GameObject>("WashKit/ShampooBottle");
+        if (model != null)
+        {
+            GameObject placed = ModelFit.Instantiate(model, root.transform, 0.24f, null, "ShampooModel");
+            cap = FindDeep(placed.transform, "Cap");
+            shampooSpout = FindDeep(placed.transform, "Point_Spout");
+        }
+        else
+        {
+            TrayVisual.Part(root.transform, new Vector3(0f, 0.1f, 0f), new Vector3(0.12f, 0.2f, 0.07f), new Color(0.15f, 0.5f, 0.85f));
+            TrayVisual.Part(root.transform, new Vector3(0f, 0.21f, 0f), new Vector3(0.035f, 0.03f, 0.035f), new Color(0.9f, 0.9f, 0.92f), PrimitiveType.Cylinder);
+        }
+        if (cap == null)
+        {
+            GameObject capObject = TrayVisual.Part(root.transform, new Vector3(0f, 0.245f, 0f), new Vector3(0.045f, 0.022f, 0.045f), new Color(0.95f, 0.85f, 0.2f), PrimitiveType.Cylinder);
+            capObject.name = "Cap";
+            cap = capObject.transform;
+        }
+        capRest = cap.localPosition;
+        if (shampooSpout == null)
+        {
+            shampooSpout = new GameObject("Point_Spout").transform;
+            shampooSpout.SetParent(root.transform, false);
+            shampooSpout.localPosition = new Vector3(0f, 0.235f, 0f);
+        }
+        shampooSpoutLocal = root.transform.InverseTransformPoint(shampooSpout.position);
+        foreach (Collider collider in root.GetComponentsInChildren<Collider>(true))
+            Destroy(collider);
+        root.SetActive(false);
+    }
+
     private void BuildCanvas()
     {
         GameObject canvasObject = new GameObject("CologneCanvas");
@@ -364,7 +495,7 @@ public class ColognePour : MonoBehaviour
     {
         if (!open)
             return;
-        if (player == null || passenger == null || !player.IsSpawned || ShouldClose())
+        if (player == null || (mode == Mode.Cologne && passenger == null) || !player.IsSpawned || ShouldClose())
         {
             Hide();
             return;
@@ -390,18 +521,54 @@ public class ColognePour : MonoBehaviour
         }
 
         float dt = Mathf.Min(Time.deltaTime, 0.05f);
-        Vector2 ride = Ride();
-        Sway(dt, ride);
+        Vector2 ride = mode == Mode.Cologne ? Ride() : Vector2.zero;
+        if (mode == Mode.Shampoo)
+            UpdateCap();
+        else
+            Sway(dt, ride);
         Steer(dt);
         Pour(dt, ride);
         FlyDrops(dt, ride);
 
-        int percent = Mathf.RoundToInt(100f * Mathf.Min(1f, caught / (float)FullHands));
-        status.text = $"KOLONYA   ·   Avuç %{percent}   ·   Dökülen {spilt}";
+        int percent = Mathf.RoundToInt(100f * Mathf.Min(1f, caught / (float)Full));
+        status.text = mode == Mode.Shampoo
+            ? capOff < 0f ? "ŞAMPUAN   ·   Önce kapağı aç (sol tık)" : $"ŞAMPUAN   ·   Köpük %{percent}   ·   Dökülen {spilt}"
+            : $"KOLONYA   ·   Avuç %{percent}   ·   Dökülen {spilt}";
+    }
+
+    // The cap: on until a click unscrews it (a turn and up, then it's put aside).
+    private void UpdateCap()
+    {
+        Mouse mouse = Mouse.current;
+        if (capOff < 0f)
+        {
+            if (mouse != null && mouse.leftButton.wasPressedThisFrame && Time.frameCount > openedFrame)
+            {
+                capOff = Time.time;
+                GameAudio.Tick();
+            }
+            return;
+        }
+        float t = Mathf.Clamp01((Time.time - capOff) / 0.45f);
+        if (cap != null)
+        {
+            cap.localRotation = Quaternion.Euler(0f, -540f * t, 0f);
+            cap.localPosition = capRest + new Vector3(0.12f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.5f, 1f, t)), 0.05f * t, 0f);
+            if (t >= 1f && cap.gameObject.activeSelf)
+                cap.gameObject.SetActive(false);
+        }
     }
 
     private bool ShouldClose()
     {
+        if (mode == Mode.Shampoo)
+        {
+            if (player.KnockedDown || player.IsDriving || player.HeldDrink != DrinkType.Shampoo)
+                return true;
+            if ((player.transform.position - bucketAt).sqrMagnitude > CloseDistance * CloseDistance)
+                return true;
+            return MainMenu.Visible || SettingsMenu.AnyOpen || TripHud.ReportOpen || TicketMenu.Visible;
+        }
         if (player.KnockedDown || player.IsDriving || player.HeldDrink != DrinkType.Cologne)
             return true;
         if (!passenger.IsSeated || (player.transform.position - passenger.transform.position).sqrMagnitude > CloseDistance * CloseDistance)
@@ -452,14 +619,15 @@ public class ColognePour : MonoBehaviour
         float u = Mathf.Clamp01(at.x / Mathf.Max(1f, Screen.width)), v = Mathf.Clamp01(at.y / Mathf.Max(1f, Screen.height));
         Vector3 wanted = HandsAt + new Vector3(Mathf.Lerp(-0.2f, 0.2f, u), Mathf.Lerp(0.18f, 0.36f, v), 0f);
         spoutAt = Vector3.Lerp(spoutAt, wanted, 1f - Mathf.Exp(-dt * 14f));
-        bool pouring = mouse != null && mouse.leftButton.isPressed && finishAt < 0f;
+        bool capped = mode == Mode.Shampoo && (capOff < 0f || Time.time - capOff < 0.45f);
+        bool pouring = mouse != null && mouse.leftButton.isPressed && finishAt < 0f && !capped;
         tilt = Mathf.MoveTowards(tilt, pouring ? MaxTilt : 0f, (pouring ? 260f : 400f) * dt);
 
         // Turned about its spout, which stays where it's held: the bottle swings round it.
         Quaternion turn = Quaternion.Euler(0f, 0f, tilt);
         Vector3 spoutWorld = spoutAt + spoutSway;
-        bottle.localRotation = turn;
-        bottle.localPosition = spoutWorld - turn * bottleSpoutLocal;
+        PourBottle.localRotation = turn;
+        PourBottle.localPosition = spoutWorld - turn * PourSpoutLocal;
     }
 
     private void Pour(float dt, Vector2 ride)
@@ -468,8 +636,8 @@ public class ColognePour : MonoBehaviour
             return;
         float rate = DropsPerSecond * Mathf.InverseLerp(PourFrom, MaxTilt, tilt);
         pourCarry += rate * dt;
-        Vector3 from = stage.transform.InverseTransformPoint(spout.position);
-        Vector3 outward = stage.transform.InverseTransformDirection(spout.up);
+        Vector3 from = stage.transform.InverseTransformPoint(PourSpout.position);
+        Vector3 outward = stage.transform.InverseTransformDirection(PourSpout.up);
         while (pourCarry >= 1f)
         {
             pourCarry -= 1f;
@@ -484,7 +652,7 @@ public class ColognePour : MonoBehaviour
     private void FlyDrops(float dt, Vector2 ride)
     {
         Vector3 accel = new Vector3(-ride.x * RideCarry, -9.81f, -ride.y * RideCarry);
-        Vector3 bowlAt = stage.transform.InverseTransformPoint(bowl.position);
+        Vector3 bowlAt = stage.transform.InverseTransformPoint(Catch.position);
         foreach (Drop drop in drops)
         {
             if (!drop.live)
@@ -495,12 +663,12 @@ public class ColognePour : MonoBehaviour
             if (before.y >= bowlAt.y && drop.position.y < bowlAt.y)
             {
                 Vector2 off = new Vector2(drop.position.x - bowlAt.x, drop.position.z - bowlAt.z);
-                if (off.magnitude <= BowlRadius)
+                if (off.magnitude <= CatchRadius)
                 {
                     caught++;
                     Retire(drop);
                     UpdatePool();
-                    if (caught >= FullHands && finishAt < 0f)
+                    if (caught >= Full && finishAt < 0f)
                         finishAt = Time.time + 0.6f;
                     continue;
                 }
@@ -544,9 +712,18 @@ public class ColognePour : MonoBehaviour
             drop.transform.gameObject.SetActive(false);
     }
 
-    // The cologne in the palms: a thin pool widening as it fills.
+    // The cologne in the palms: a thin pool widening as it fills (the shampoo: suds rising in the bucket).
     private void UpdatePool()
     {
+        if (mode == Mode.Shampoo)
+        {
+            if (foamPool == null)
+                return;
+            float foam = Mathf.Clamp01(caught / (float)FullBucket);
+            foamPool.gameObject.SetActive(foam > 0f);
+            foamPool.localScale = new Vector3(Mathf.Lerp(0.06f, 0.19f, foam), Mathf.Lerp(0.01f, 0.06f, foam), Mathf.Lerp(0.06f, 0.19f, foam));
+            return;
+        }
         if (pool == null)
             return;
         float fill = Mathf.Clamp01(caught / (float)FullHands);
@@ -561,7 +738,7 @@ public class ColognePour : MonoBehaviour
     {
         float poured = caught + spilt;
         float aim = poured > 0f ? caught / poured : 0f;
-        float amount = Mathf.Clamp01(caught / (float)FullHands);
+        float amount = Mathf.Clamp01(caught / (float)Full);
         return Mathf.Clamp01(Mathf.Pow(aim, 1.2f) * Mathf.Lerp(0.4f, 1f, amount));
     }
 }

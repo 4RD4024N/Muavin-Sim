@@ -68,7 +68,7 @@ public class PoliceOfficer : MonoBehaviour
 
     private void Update()
     {
-        BusInterior bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+        BusInterior bus = Vehicle.OnServiceBus<BusInterior>();
         Vehicle vehicle = bus != null ? bus.GetComponent<Vehicle>() : null;
         Vector3 target = post;
         if (!leaving && bus != null && vehicle != null)

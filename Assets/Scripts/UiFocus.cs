@@ -25,7 +25,7 @@ public class UiFocus : MonoBehaviour
     // garage, the skill tree, a passenger's ticket, the trip report).
     public static bool MenuOpen => MainMenu.Visible || LoadingScreen.Visible || SettingsMenu.AnyOpen || GarageMenu.Visible
                                    || SkillTreeMenu.Visible || TicketMenu.Visible || TripHud.ReportOpen || LiveryEditor.Visible
-                                   || DepotPicker.Visible || ColognePour.Visible;
+                                   || DepotPicker.Visible || ColognePour.Visible || StartLinePicker.Visible;
 
     // The game doesn't listen to keys, clicks or the mouse.
     public static bool GameInputBlocked => Typing || MenuOpen;

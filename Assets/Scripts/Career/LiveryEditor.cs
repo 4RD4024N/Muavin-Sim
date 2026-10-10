@@ -183,10 +183,15 @@ public class LiveryEditor : MonoBehaviour
             root.SetActive(false);
             return;
         }
-        // A guest: kept for the games they host; the bus here wears the host's.
+        // A guest: on the bus for everyone too (and kept for the games they host).
         foreach (BusLivery livery in FindObjectsByType<BusLivery>())
-            livery.RestoreStyle();
-        TripHud.Toast("Kaydedildi - oyunu sen kurduğunda otobüsünde görünür (bu otobüs oyunu kuranın).", WorldIcons.Kind.Info);
+        {
+            if (livery.IsSpawned)
+                livery.RequestStyle(editing);
+            else
+                livery.ShowStyle(editing);
+        }
+        TripHud.Toast("Boya ve logo kaydedildi - herkeste görünür.", WorldIcons.Kind.Success);
         root.SetActive(false);
     }
 

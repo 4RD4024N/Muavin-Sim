@@ -433,9 +433,12 @@ public class Passenger : NetworkBehaviour
     public void RequestTicketCheck() => CheckTicketServerRpc();
 
     [Rpc(SendTo.Server)]
-    private void CheckTicketServerRpc()
+    private void CheckTicketServerRpc(RpcParams rpcParams = default)
     {
         if (!IsSeated || ticketChecked.Value)
+            return;
+        PlayerController checker = PlayerController.OfClient(rpcParams.Receive.SenderClientId);
+        if (checker == null || Vector3.Distance(checker.transform.position, transform.position) > PlayerController.ServerReach)
             return;
         ticketChecked.Value = true;
         int fare = TripManager.Instance != null ? TripManager.Instance.FarePerTicket : 0;
@@ -498,6 +501,13 @@ public class Passenger : NetworkBehaviour
         ShowTrouble();
         ShowConsumable();
         ShowFloorTrash();
+        if (floorTrashShown != null)
+        {
+            // Collecting: the local player with the bin bag in hand sees where the litter lies.
+            NetworkManager network = NetworkManager.Singleton;
+            PlayerController local = network != null ? PlayerController.OfClient(network.LocalClientId) : null;
+            TrashVisual.ShowMarker(floorTrashShown, local != null && local.HeldDrink == DrinkType.TrashBag);
+        }
     }
 
     // --- Trouble on the road ---
@@ -852,7 +862,7 @@ public class Passenger : NetworkBehaviour
         else
         {
             if (interior == null || !interior.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-                interior = FindAnyObjectByType<BusInterior>();
+                interior = Vehicle.OnServiceBus<BusInterior>();
 
             float ride = interior != null ? interior.RideAcceleration : 0f;
             float roughness = Skills.Has(Skills.SmoothRide) ? 0.6f : 1f;
@@ -1180,7 +1190,7 @@ public class Passenger : NetworkBehaviour
         if (IsSeated)
         {
             if (interior == null || !interior.isActiveAndEnabled) // gone, or the parked scene bus after a swap
-                interior = FindAnyObjectByType<BusInterior>();
+                interior = Vehicle.OnServiceBus<BusInterior>();
             Transform seat = interior != null ? interior.GetSeat(seatIndex.Value) : null;
             if (seat != null)
                 transform.SetPositionAndRotation(seat.position - seat.up * HipHeight, seat.rotation);
@@ -1258,7 +1268,7 @@ public class Passenger : NetworkBehaviour
         {
             icon.enabled = kind.HasValue && !lookedAt && distance < (IsLost ? 120f : 40f);
             if (kind.HasValue)
-                icon.sprite = WorldIcons.Get(kind.Value);
+                icon.sprite = kind.Value == WorldIcons.Kind.Drink ? WorldIcons.ForDrink(WantedDrink) : WorldIcons.Get(kind.Value);
         }
 
         if (viewer != null)

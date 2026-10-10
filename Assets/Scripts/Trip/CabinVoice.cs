@@ -6,7 +6,9 @@ using UnityEngine;
 // recorded, cut into 100 ms pieces at 16 kHz, squeezed to 8-bit µ-law (16 KB/s) and sent to
 // every other peer (PlayerNetInfo.VoiceRpc), where it plays from a speaker in that bus's cabin -
 // filtered thin like a PA - heard throughout the bus and faintly just outside it. The radio
-// turns down while someone speaks. The speaker's own machine doesn't play it back.
+// turns down while someone speaks. The speaker's own machine plays it too (quieter), from the
+// same speaker - the announcement is heard in the game, not just sent. Over the voice the PA's
+// own sound: a faint hiss, now and then a crackle, and the key's click as it opens.
 public class CabinVoice : MonoBehaviour
 {
     public const int Rate = 16000;
@@ -30,6 +32,10 @@ public class CabinVoice : MonoBehaviour
         public readonly Queue<float> samples = new Queue<float>();
         public bool started;
         public float lastHeard;
+        public bool own;                                       // this machine's own voice
+        public readonly System.Random noise = new System.Random(); // the audio thread's (not UnityEngine.Random)
+        public int crackle;                                    // samples of crackle left
+        public int click;                                      // samples of the key's click left
     }
     private readonly Dictionary<ulong, Speaker> speakers = new Dictionary<ulong, Speaker>();
 
@@ -129,6 +135,9 @@ public class CabinVoice : MonoBehaviour
             captured.RemoveRange(0, n);
             if (me != null)
                 me.SendVoice(bytes);
+            // Heard here too, over the bus's PA (the same speaker and filters as for the others).
+            if (network != null && network.IsListening)
+                Receive(network.LocalClientId, bytes);
         }
     }
 
@@ -183,11 +192,14 @@ public class CabinVoice : MonoBehaviour
             source.dopplerLevel = 0f;
             holder.AddComponent<AudioHighPassFilter>().cutoffFrequency = 320f;
             holder.AddComponent<AudioLowPassFilter>().cutoffFrequency = 3800f;
-            holder.AddComponent<AudioDistortionFilter>().distortionLevel = 0.12f;
+            holder.AddComponent<AudioDistortionFilter>().distortionLevel = 0.18f;
             source.Play();
             speaker.source = source;
         }
-        speaker.source.volume = Mathf.Clamp01(GameAudio.EffectsVolume * 1.4f);
+        NetworkManager network = NetworkManager.Singleton;
+        speaker.own = network != null && from == network.LocalClientId;
+        // One's own voice quieter (it's heard through the head too, and a loud copy feeds back).
+        speaker.source.volume = Mathf.Clamp01(GameAudio.EffectsVolume * (speaker.own ? 0.7f : 1.4f));
         return speaker;
     }
 
@@ -198,11 +210,34 @@ public class CabinVoice : MonoBehaviour
         lock (speaker.samples)
         {
             if (!speaker.started && speaker.samples.Count >= StartBuffered)
+            {
                 speaker.started = true;
+                speaker.click = Rate / 40; // the PA keyed: a short click and pop
+            }
+            System.Random noise = speaker.noise;
             for (int i = 0; i < data.Length; i++)
             {
                 if (speaker.started && speaker.samples.Count > 0)
-                    data[i] = speaker.samples.Dequeue();
+                {
+                    float voice = speaker.samples.Dequeue();
+                    // The PA: a faint hiss under the voice, a crackle now and then.
+                    float hiss = ((float)noise.NextDouble() - 0.5f) * 0.018f;
+                    if (speaker.crackle <= 0 && noise.NextDouble() < 0.00012)
+                        speaker.crackle = noise.Next(Rate / 200, Rate / 40);
+                    float crack = 0f;
+                    if (speaker.crackle > 0)
+                    {
+                        speaker.crackle--;
+                        crack = ((float)noise.NextDouble() - 0.5f) * (noise.NextDouble() < 0.3 ? 0.35f : 0.06f);
+                    }
+                    float key = 0f;
+                    if (speaker.click > 0)
+                    {
+                        speaker.click--;
+                        key = ((float)noise.NextDouble() - 0.5f) * 0.4f * speaker.click / (Rate / 40f);
+                    }
+                    data[i] = Mathf.Clamp(voice * 1.15f + hiss + crack + key, -1f, 1f);
+                }
                 else
                 {
                     data[i] = 0f;

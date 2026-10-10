@@ -14,7 +14,9 @@ using UnityEngine;
 // holds it at maxBoostBar from ~1400 rpm.
 //
 // Automatic by default (pulls away in a higher gear like a real AMT); Shift/Ctrl shift by
-// hand and switch to manual, M goes back to automatic.
+// hand and switch to manual, M goes back to automatic. A selector besides: standing, Ctrl from
+// the pull-away gear goes D -> N -> R and Shift back R -> N -> D (the brake pedal never picks
+// reverse). In neutral the engine is free: it revs with the pedal and drives nothing.
 //
 // Plain serializable class so its settings show up in the Vehicle inspector. Vehicle calls
 // Step() every physics step on the driving peer and gets the drive force at the wheels.
@@ -65,8 +67,9 @@ public class VehicleDrivetrain
 
     private float shiftTimer;
 
-    // 1..n forward, -1 reverse.
+    // 1..n forward, 0 neutral, -1 reverse.
     public int Gear { get; private set; } = 3;
+    public bool Neutral => Gear == 0;
     public bool Manual { get; private set; }
     public float Rpm { get; private set; }
     public float BoostBar { get; private set; } // turbo, gauge pressure
@@ -81,9 +84,9 @@ public class VehicleDrivetrain
     public bool ClutchSlipping { get; private set; }
     // Engine turns per wheel turn while the clutch is closed and in gear (0 otherwise): how much
     // of the engine's inertia the driven wheels carry.
-    public float CoupledRatio => !IsRunning || IsShifting || ClutchSlipping ? 0f : CurrentRatio * finalDrive;
+    public float CoupledRatio => !IsRunning || IsShifting || ClutchSlipping || Gear == 0 ? 0f : CurrentRatio * finalDrive;
 
-    public string GearLabel => !IsRunning ? "-" : Gear == -1 ? "R" : Gear.ToString();
+    public string GearLabel => !IsRunning ? "-" : Gear == -1 ? "R" : Gear == 0 ? "N" : Gear.ToString();
     public string ModeLabel => Manual ? "M" : "A";
 
     private float lastWheelRpm;
@@ -92,8 +95,19 @@ public class VehicleDrivetrain
     // engine is refused like a real AMT does.
     public void ShiftUp()
     {
+        // The selector: out of reverse to neutral, out of neutral into drive (not a manual shift).
+        if (Gear == -1)
+        {
+            Gear = 0;
+            return;
+        }
+        if (Gear == 0)
+        {
+            Gear = StartGear;
+            return;
+        }
         Manual = true;
-        if (IsShifting || Gear == -1 || Gear >= forwardRatios.Length)
+        if (IsShifting || Gear >= forwardRatios.Length)
             return;
         Gear++;
         shiftTimer = shiftDuration;
@@ -101,6 +115,22 @@ public class VehicleDrivetrain
 
     public void ShiftDown()
     {
+        // The selector, standing still: from the pull-away gear (or first) to neutral, from
+        // neutral to reverse. Rolling, reverse is never picked.
+        bool standing = lastWheelRpm < StandingWheelRpm;
+        if (Gear == 0)
+        {
+            if (standing)
+                Gear = -1;
+            return;
+        }
+        if (Gear == -1)
+            return;
+        if (standing && (Gear == 1 || (!Manual && Gear <= StartGear)))
+        {
+            Gear = 0;
+            return;
+        }
         Manual = true;
         if (IsShifting || Gear <= 1)
             return;
@@ -112,6 +142,9 @@ public class VehicleDrivetrain
     }
 
     public void SetAutomatic() => Manual = false;
+
+    // Wheel rpm under which the vehicle counts as standing (about 0.5 m/s on a bus's wheel).
+    private const float StandingWheelRpm = 10f;
 
     // A car's engine and gearbox (Car): a high-revving turbo petrol engine and a quick-shifting
     // automatic that pulls away in first.
@@ -144,8 +177,10 @@ public class VehicleDrivetrain
     }
 
     // Drive/engine-braking force at the wheels (newtons, + = forward along the bus).
-    // accelerator: 0-1 pedal. wantReverse: selects R (or back to a forward gear) when stopped.
-    public float Step(float accelerator, bool wantReverse, bool running, float forwardSpeed, float wheelRadius, float dt)
+    // accelerator: 0-1 pedal. forwardSpeed: the driven wheels' tread speed (the engine turns
+    // with them); groundSpeed: how fast the vehicle really goes - the automatic shifts on that,
+    // so a wheel spinning on the spot doesn't run the box up through the gears.
+    public float Step(float accelerator, bool running, float forwardSpeed, float groundSpeed, float wheelRadius, float dt)
     {
         IsRunning = running;
         if (!running)
@@ -158,19 +193,25 @@ public class VehicleDrivetrain
         }
 
         float speed = Mathf.Abs(forwardSpeed);
-        lastWheelRpm = speed / Mathf.Max(0.05f, wheelRadius) * 60f / (2f * Mathf.PI);
-        if (speed < 0.5f)
+        float wheelRpmPerSpeed = 60f / (2f * Mathf.PI * Mathf.Max(0.05f, wheelRadius));
+        lastWheelRpm = Mathf.Abs(groundSpeed) * wheelRpmPerSpeed;
+        if (Mathf.Abs(groundSpeed) < 0.5f && !Manual && Gear > StartGear && !IsShifting)
+            Gear = StartGear; // AMT preselects the pull-away gear when stopped
+
+        if (Gear == 0)
         {
-            if (wantReverse && Gear != -1)
-                Gear = -1;
-            else if (!wantReverse && Gear == -1 && accelerator > 0f)
-                Gear = StartGear;
-            else if (!Manual && Gear > StartGear && !IsShifting)
-                Gear = StartGear; // AMT preselects the pull-away gear when stopped
+            // Neutral: the clutch out - the engine revs with the pedal, no drive, no engine braking.
+            ClutchSlipping = false;
+            shiftTimer = 0f;
+            Rpm = Mathf.MoveTowards(Rpm, Mathf.Lerp(idleRpm, redlineRpm * 0.95f, accelerator), rpmChangeRate * dt);
+            UpdateBoost(accelerator * 0.3f, dt);
+            Torque = 0f;
+            return 0f;
         }
 
         float ratio = CurrentRatio * finalDrive;
-        float coupledRpm = lastWheelRpm * ratio;
+        float coupledRpm = speed * wheelRpmPerSpeed * ratio;
+        float groundRpm = lastWheelRpm * ratio;
 
         if (shiftTimer > 0f)
         {
@@ -182,7 +223,7 @@ public class VehicleDrivetrain
             return 0f;
         }
 
-        if (!Manual && Gear >= 1 && AutoShift(accelerator, coupledRpm))
+        if (!Manual && Gear >= 1 && AutoShift(accelerator, groundRpm))
             return 0f;
 
         // Clutch: slips while the wheels are too slow for the engine (pulling away, or a
@@ -220,7 +261,7 @@ public class VehicleDrivetrain
 
     private int StartGear => Manual ? Mathf.Clamp(Gear, 1, forwardRatios.Length) : Mathf.Clamp(autoStartGear, 1, forwardRatios.Length);
 
-    private float CurrentRatio => Gear == -1 ? reverseRatio : forwardRatios[Mathf.Clamp(Gear - 1, 0, forwardRatios.Length - 1)];
+    private float CurrentRatio => Gear == -1 ? reverseRatio : Gear == 0 ? 0f : forwardRatios[Mathf.Clamp(Gear - 1, 0, forwardRatios.Length - 1)];
 
     // Turbo lag: the boost heads for what the turbo holds at this rpm and load - slowly with
     // little exhaust low down, quickly high up - and bleeds off fast without load.

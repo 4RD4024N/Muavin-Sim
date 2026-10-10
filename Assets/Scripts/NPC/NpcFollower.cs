@@ -120,7 +120,7 @@ public class NpcFollower : MonoBehaviour
     {
         if (bus != null && bus.isActiveAndEnabled)
             return;
-        bus = BusInterior.All.Count > 0 ? BusInterior.All[0] : null;
+        bus = Vehicle.OnServiceBus<BusInterior>();
         vehicle = bus != null ? bus.GetComponentInParent<Vehicle>() : null;
     }
 

@@ -400,7 +400,7 @@ public class TripHud : MonoBehaviour
         }
         statusBack.enabled = true;
 
-        statusText.text = StatusLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + TireLine() + EngineLine() + "\n" + CountsLine(trip);
+        statusText.text = StatusLine(trip) + SpeedLine(trip) + ArrivalLine(trip) + PoliceLine(trip) + TireLine() + EngineLine() + "\n" + CountsLine(trip);
         requestsText.text = RequestsList();
     }
 
@@ -565,7 +565,7 @@ public class TripHud : MonoBehaviour
     // A breakdown: what to do about it, or how long the work still takes.
     private static string EngineLine()
     {
-        BusEngine engine = FindAnyObjectByType<BusEngine>();
+        BusEngine engine = Vehicle.OnServiceBus<BusEngine>();
         if (engine == null || !engine.IsSpawned)
             return "";
         if (engine.Working)
@@ -581,7 +581,7 @@ public class TripHud : MonoBehaviour
     // A burst tire: the call to make, or how long the roadside service still takes.
     private static string TireLine()
     {
-        TireSystem tires = FindAnyObjectByType<TireSystem>();
+        TireSystem tires = Vehicle.OnServiceBus<TireSystem>();
         if (tires == null || !tires.IsSpawned)
             return "";
         return tires.CurrentService switch
@@ -590,6 +590,23 @@ public class TripHud : MonoBehaviour
             TireSystem.Service.Working => $"   <size=24><color=#F2D24B>Lastik değiştiriliyor: {tires.ServiceSecondsLeft:0} sn</color></size>",
             _ => tires.AnyFlat ? "   <size=24><color=#F25A4B><b>LASTİK PATLAK</b> - L: lastikçi çağır</color></size>" : "",
         };
+    }
+
+    // The bus's speed for everyone aboard (the driver has it on the dashboard too): on the road,
+    // or whenever it's rolling - yellow over the limit, red well over it.
+    private static string SpeedLine(TripManager trip)
+    {
+        Vehicle bus = Vehicle.ServiceBus;
+        if (bus == null)
+            return "";
+        float kmh = Mathf.Abs(bus.ForwardSpeed) * 3.6f;
+        TripManager.Phase phase = trip.CurrentPhase;
+        bool onTheRoad = phase == TripManager.Phase.ToRestStop || phase == TripManager.Phase.ToDestination;
+        if (!onTheRoad && kmh < 1f)
+            return "";
+        float limit = TripManager.SpeedLimitKmh;
+        string color = kmh > limit + 5f ? "#F25A4B" : kmh > limit ? "#F2D24B" : "#FFFFFF";
+        return $"   <size=24><color={color}><b>{kmh:0}</b> km/h</color></size>";
     }
 
     // A police checkpoint ahead: how far, then whether the bus is where it should stop.

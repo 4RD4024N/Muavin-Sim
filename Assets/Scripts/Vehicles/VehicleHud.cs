@@ -246,7 +246,7 @@ public class VehicleHud : MonoBehaviour
         handbrakeText.text = $"<b>{warnings}</b>";
 
         float rpm = vehicle.EngineRpm;
-        string gear = vehicle.GearLabel == "R" ? "R" : $"{vehicle.GearModeLabel} {vehicle.GearLabel}";
+        string gear = vehicle.GearLabel == "R" || vehicle.GearLabel == "N" ? vehicle.GearLabel : $"{vehicle.GearModeLabel} {vehicle.GearLabel}";
         string limitLine = $"Sınır <b>{limit:0}</b>";
         if (TripManager.Instance != null && TripManager.Instance.RadarAhead)
             limitLine = $"<color=#F2D24B>RADAR</color>   " + limitLine;

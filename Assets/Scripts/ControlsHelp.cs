@@ -20,7 +20,8 @@ public class ControlsHelp : MonoBehaviour
         "E - orta kapıdaki ikram deposu: kutudaki ürüne tıkla, tepsiye koy; E ile kapat, tepsiyle tezgâha git, E ile tek tek diz\n" +
         "E - çaydanlık: su koy / demle / bayatı dök (çay 12 dk taze)   E - kahve makinesi: kapsülle kahve yap, hazır olunca al\n" +
         "E - yolcunun boşunu ya da koridordaki çöpünü çöp poşetine topla (boş elle poşet çıkar), tezgâhtaki çöp kapağına boşalt\n" +
-        "Molada ön cam: E kova (su doldur), E şampuan (köpürt), E fırça (al), E kova (daldır); camın önünde sol tık basılı - sil\n" +
+        "Molada ön cam: E kova (al) → çeşmede E (doldur) → kitte E (yerine koy); E şampuan (al) → kovaya E: kapağı aç, dök;\n" +
+        "  E fırça (al), E kova (daldır), camın önünde sol tık basılı - sil; E hortum: sol tık basılı - otobüsü ıslat, durula\n" +
         "Kolonya isteyene E: fareyle şişeyi avucun üstüne getir, sol tık basılı dök; virajda şişeyi kaydır ve alçak tut, E bitir\n" +
         "Otogarda OTOBÜS GALERİSİ (E) ve rapordaki Garaj: otobüs al, seç, sat";
 
@@ -32,7 +33,8 @@ public class ControlsHelp : MonoBehaviour
 
     private const string Driving =
         "<b>Sürerken</b>\n" +
-        "W - gaz   S - fren, durunca geri   A / D - direksiyon\n" +
+        "W - gaz   S - fren (geri vitese geçirmez)   A / D - direksiyon\n" +
+        "Dururken Ctrl: D → N (boş) → R (geri)   Shift: R → N → D\n" +
         "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
         "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   K - korna\n" +

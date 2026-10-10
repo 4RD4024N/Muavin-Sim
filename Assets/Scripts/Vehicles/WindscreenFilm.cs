@@ -16,10 +16,12 @@ public class WindscreenFilm : MonoBehaviour
 {
     [SerializeField] private float fogRise = 0.012f;     // per second, recirculating on a cold wet day
     [SerializeField] private float demistRate = 0.09f;   // per second, the demister on
-    [SerializeField] private float bugRate = 0.0012f;    // per second at highway speed on a warm dry day
-    [SerializeField] private float mudRate = 0.0015f;    // per second at speed on a soaked road
+    // Fast enough to see on a trip (a warm day's motorway leg bugs it up in ~5 min, any road dusts
+    // it in ~15): slower, the glass hardly showed it and the rest stops' wash had nothing to do.
+    [SerializeField] private float bugRate = 0.0035f;    // per second at highway speed on a warm dry day
+    [SerializeField] private float mudRate = 0.003f;     // per second at speed on a soaked road
     [SerializeField] private float washRate = 0.25f;     // per second, squirting with the wipers going
-    [SerializeField] private float dustRate = 0.00035f;  // per second at highway speed, any weather
+    [SerializeField] private float dustRate = 0.0011f;   // per second at highway speed, any weather
     private const float WashFloor = 0.15f;               // the haze the washer leaves on the swept area
 
     private Vehicle vehicle;

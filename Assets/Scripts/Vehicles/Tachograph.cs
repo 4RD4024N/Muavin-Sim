@@ -16,7 +16,8 @@ public class Tachograph : NetworkBehaviour
 {
     public enum Mode : byte { Rest, Driving, Other }
 
-    public static Tachograph Instance { get; private set; }
+    // The bus in service's tachograph (not the last bus made's: a parked one keeps its own).
+    public static Tachograph Instance => Vehicle.OnServiceBus<Tachograph>();
 
     [SerializeField] private float gameHourSeconds = 80f;
     [SerializeField] private float continuousLimitHours = 4.5f;
@@ -70,14 +71,6 @@ public class Tachograph : NetworkBehaviour
     private void Awake()
     {
         vehicle = GetComponent<Vehicle>();
-        Instance = this;
-    }
-
-    public override void OnDestroy()
-    {
-        if (Instance == this)
-            Instance = null;
-        base.OnDestroy();
     }
 
     private void FixedUpdate()

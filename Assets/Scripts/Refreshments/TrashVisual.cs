@@ -7,13 +7,16 @@ using UnityEngine;
 public static class TrashVisual
 {
     private static readonly string[] Names = { null, "Trash_Tissue", "Trash_Newspaper", "Trash_Chips", "Trash_Seeds" };
-    private static readonly float[] Heights = { 0f, 0.05f, 0.025f, 0.035f, 0.012f };
+    // A little bigger than life: at the real sizes (1-5 cm) they were lost on the dark floor.
+    private static readonly float[] Heights = { 0f, 0.08f, 0.04f, 0.055f, 0.02f };
 
-    // One piece lying on the ground, its bottom at the origin.
+    // One piece lying on the ground, its bottom at the origin. Under it a soft light ring
+    // ("Marker", off at first): shown while the local player carries the bin bag (Passenger).
     public static GameObject Build(byte kind, Transform parent, int seed)
     {
         GameObject root = new GameObject("FloorTrash");
         root.transform.SetParent(parent, false);
+        AddMarker(root.transform);
         int k = Mathf.Clamp(kind, 1, Names.Length - 1);
         GameObject model = Resources.Load<GameObject>("Trash/" + Names[k]);
         if (model != null)
@@ -47,6 +50,65 @@ public static class TrashVisual
                 break;
         }
         return root;
+    }
+
+    private static Material markerMaterial;
+
+    // A flat, faintly glowing ring on the floor around the piece (unlit, see-through).
+    private static void AddMarker(Transform root)
+    {
+        GameObject marker = RuntimeMaterials.Primitive(PrimitiveType.Quad);
+        Object.Destroy(marker.GetComponent<Collider>());
+        marker.name = "Marker";
+        marker.transform.SetParent(root, false);
+        marker.transform.localPosition = new Vector3(0f, 0.004f, 0f);
+        marker.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+        marker.transform.localScale = Vector3.one * 0.32f;
+        if (markerMaterial == null && RuntimeMaterials.UnlitTransparent != null)
+        {
+            markerMaterial = new Material(RuntimeMaterials.UnlitTransparent) { name = "TrashMarker" };
+            markerMaterial.mainTexture = RingTexture();
+            markerMaterial.SetColor("_BaseColor", new Color(1f, 0.92f, 0.55f, 0.85f));
+        }
+        if (markerMaterial != null)
+            marker.GetComponent<Renderer>().sharedMaterial = markerMaterial;
+        marker.GetComponent<Renderer>().shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+        marker.SetActive(false);
+    }
+
+    private static Texture2D RingTexture()
+    {
+        const int size = 64;
+        var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "TrashRing" };
+        var pixels = new Color[size * size];
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+            {
+                float u = (x + 0.5f) / size * 2f - 1f, v = (y + 0.5f) / size * 2f - 1f;
+                float r = Mathf.Sqrt(u * u + v * v);
+                float ring = Mathf.Clamp01(1f - Mathf.Abs(r - 0.78f) / 0.14f);
+                float glow = Mathf.Clamp01(1f - r) * 0.25f;
+                pixels[y * size + x] = new Color(1f, 1f, 1f, Mathf.Max(ring, glow) * (r < 1f ? 1f : 0f));
+            }
+        }
+        texture.SetPixels(pixels);
+        texture.Apply();
+        return texture;
+    }
+
+    // The ring under a piece shown or hidden, pulsing softly while shown.
+    public static void ShowMarker(GameObject piece, bool shown)
+    {
+        if (piece == null)
+            return;
+        Transform marker = piece.transform.Find("Marker");
+        if (marker == null)
+            return;
+        if (marker.gameObject.activeSelf != shown)
+            marker.gameObject.SetActive(shown);
+        if (shown)
+            marker.localScale = Vector3.one * (0.3f + 0.04f * Mathf.Sin(Time.time * 4f));
     }
 
     // The bin bag hanging from the hand: its tied neck at the origin, the bag below.

@@ -256,7 +256,7 @@ public class BaggagePickup : NetworkBehaviour
         if (!InUse || !IsStowed || pickup.IsHeld)
             return;
         ulong requester = rpcParams.Receive.SenderClientId;
-        if (!CanReachBay(BaggageCompartment.Get(stowedIn.Value), requester))
+        if (PickupInteractable.HandsFull(requester) || !CanReachBay(BaggageCompartment.Get(stowedIn.Value), requester))
             return;
         stowedIn.Value = -1;
         pickup.ServerSetFrozen(false);
