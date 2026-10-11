@@ -14,6 +14,9 @@ using UnityEngine;
 // left by the side window; the drive pod left of the wheel), their offsets tunable below. Each
 // is its model from Assets/Models/busses/dashboard (DashModels), its moving parts found by name
 // (Rocker_FrontDoor, Knob_Fan, Lever_Handbrake...).
+//
+// Right of the seat the automatic's D/N/R lever (GearSelector): held with the left button and
+// dragged - forward toward R, back toward D, a notch at a time (PlayerController).
 [RequireComponent(typeof(Vehicle))]
 public class DashPanel : MonoBehaviour
 {
@@ -26,9 +29,11 @@ public class DashPanel : MonoBehaviour
         // The old buses' turn-key ignition; the stalks on the column; the extra panel; the props.
         KeyStart, CruiseSet, CruiseUp, CruiseDown, SignalUp, SignalDown, Flash, WiperMode,
         Announce, SunVisor, Limiter, Kneel, AirHorn, ReadingLights,
+        GearSelector,
     }
 
-    public enum Kind : byte { Rocker, Button, Knob, Lever, Key }
+    // Shifter: the D/N/R lever, dragged rather than clicked.
+    public enum Kind : byte { Rocker, Button, Knob, Lever, Key, Shifter }
 
     public class Switch
     {
@@ -51,6 +56,13 @@ public class DashPanel : MonoBehaviour
         public Vector3 PressAxis;       // a button's way in, in its parent's frame (away from the driver on a panel)
         public float PressDepth = 0.003f;
         public Vector3 KnobAxis = Vector3.forward; // what a knob turns about (a stalk's collar: its X)
+        // The gear lever: what it tilts about (in its parent's frame), which way round is toward
+        // the front, how far it's being pushed against the next notch (-1..1 of one), and its
+        // R, N, D lamps.
+        public Vector3 ShiftAxis = Vector3.right;
+        public float ShiftSign = 1f;
+        public float Lean;
+        public Renderer[] GearLamps;
     }
 
     // A switch: its part names in the model ("Rocker_" + Node, "Bezel_" + Node...), its printed
@@ -80,9 +92,11 @@ public class DashPanel : MonoBehaviour
     [SerializeField] private Vector3 rightPanelOffset = new Vector3(0.55f, -0.40f, 0.42f);
     // The climate-and-radio unit's origin is its climate section's middle; the radio stands 16 cm
     // above that.
-    [SerializeField] private Vector3 centerPanelOffset = new Vector3(0.52f, -0.655f, 0.52f); // 12 cm further right than it was: it wasn't fully in view from the seat
+    [SerializeField] private Vector3 centerPanelOffset = new Vector3(0.52f, -0.655f, 0.66f); // well right of the wheel: nearer, the wheel hid its buttons from the seat
     [SerializeField] private Vector3 leftPanelOffset = new Vector3(0.20f, -0.42f, -0.40f);
     [SerializeField] private Vector3 drivePanelOffset = new Vector3(0.58f, -0.30f, -0.34f);
+    // The gear lever's foot: beside the seat on the right, at the hand's height.
+    [SerializeField] private Vector3 gearSelectorOffset = new Vector3(0.32f, -0.62f, 0.38f);
     [SerializeField] private float outlineWidth = 0.0022f;
     [SerializeField] private float reach = 1.6f;
 
@@ -175,6 +189,11 @@ public class DashPanel : MonoBehaviour
     };
     private static readonly Spec[] HandsetSpecs = { new Spec(Control.Announce, Kind.Button, "Announce", "", Red, bare: true) };
     private static readonly Spec[] VisorSpecs = { new Spec(Control.SunVisor, Kind.Lever, "SunVisor", "", Green, bare: true) };
+    private static readonly Spec[] GearSelectorSpecs = { new Spec(Control.GearSelector, Kind.Shifter, "Gear", "", Green, bare: true) };
+    // The lever's lamps, R N D, and how far it leans each way from N (degrees).
+    private static readonly string[] GearLampNames = { "Lamp_GearR", "Lamp_GearN", "Lamp_GearD" };
+    private static readonly Color[] GearLampColors = { Red, Amber, Green };
+    private const float ShifterTilt = 16f;
 
     // A car's centre console (Console_<car>.glb, at the car model's Point_Console): its switches
     // are buttons and two knobs, small and close together.
@@ -448,6 +467,8 @@ public class DashPanel : MonoBehaviour
                 cabin.ReadingLights = !cabin.ReadingLights;
                 vehicle.DriverSetCabin(cabin);
                 break;
+            case Control.GearSelector:
+                return; // dragged, not clicked
             default:
                 s.Kick = 1f;
                 TripHud.Toast("Yedek tuş - şimdilik bir şeye bağlı değil.");
@@ -460,6 +481,37 @@ public class DashPanel : MonoBehaviour
             clicker.PlayOneShot(clickClip, s.Kind == Kind.Lever ? 1f : 0.7f);
         }
     }
+
+    // The gear lever dragged a notch (PlayerController): -1 forward toward R, +1 back toward D.
+    // False when the gate stops it - the driver's told why reverse won't go in.
+    public bool Shift(Switch s, int step)
+    {
+        if (s == null || vehicle == null || !vehicle.IsDrivenByLocalPlayer)
+            return false;
+        if (!vehicle.DriverSelectGear(step))
+        {
+            if (step < 0 && vehicle.Gear == 0 && !vehicle.StandingStill)
+                TripHud.Toast("Geri vites için önce tam dur.");
+            return false;
+        }
+        if (clicker != null && clickClip != null)
+        {
+            clicker.transform.position = s.Root.position;
+            clicker.pitch = 0.55f;
+            clicker.PlayOneShot(clickClip, 1f);
+        }
+        return true;
+    }
+
+    // How far the lever is being pushed toward the next notch while dragged (-1..1 of a notch
+    // toward D), shown on it.
+    public void Lean(Switch s, float lean)
+    {
+        if (s != null)
+            s.Lean = Mathf.Clamp(lean, -1f, 1f);
+    }
+
+    private static string GearName(int gear) => gear < 0 ? "R (geri)" : gear == 0 ? "N (boş)" : "D (ileri)";
 
     private static int Step(int value, int step, int min, int max, bool wrap)
     {
@@ -558,6 +610,8 @@ public class DashPanel : MonoBehaviour
                 return "Sol tık - Havalı korna";
             case Control.ReadingLights:
                 return cabin.ReadingLights ? "Sol tık - Okuma lambalarını kapat" : "Sol tık - Okuma lambalarını yak";
+            case Control.GearSelector:
+                return $"Vites {GearName(vehicle.Gear)} - sol tık basılı sürükle: ileri R yönü, geri D yönü";
             default:
                 return "Yedek tuş - bağlı değil";
         }
@@ -847,6 +901,22 @@ public class DashPanel : MonoBehaviour
                     target = lit ? 1f : -1f;
                     state = lit ? "AÇIK" : "KAPALI";
                     break;
+                case Control.GearSelector:
+                {
+                    // -1 R (forward), 0 N, +1 D (back); the lamp by the lever's place lit with
+                    // the ignition on.
+                    int gear = vehicle.Gear;
+                    int place = gear < 0 ? 0 : gear == 0 ? 1 : 2;
+                    target = place - 1f;
+                    lit = false;
+                    state = "";
+                    for (int k = 0; s.GearLamps != null && k < s.GearLamps.Length; k++)
+                    {
+                        if (s.GearLamps[k] != null)
+                            s.GearLamps[k].sharedMaterial.SetColor("_EmissionColor", GearLampColors[k] * (k == place && vehicle.EngineSwitchedOn ? 3f : 0.04f));
+                    }
+                    break;
+                }
                 default:
                     lit = false;
                     target = s.Kind == Kind.Rocker ? -1f : 0f;
@@ -921,6 +991,14 @@ public class DashPanel : MonoBehaviour
                 // Turned clockwise (as the driver sees it) about the lock: 60° to ON, 90° to START.
                 s.Moving.localRotation = s.MovingRestRotation * Quaternion.Euler(0f, 0f, -s.Facing * 90f * s.Pose);
                 break;
+            case Kind.Shifter:
+            {
+                // R leaning forward, N upright, D back - and a little further while it's pushed
+                // toward the next notch.
+                float forward = -ShifterTilt * Mathf.Clamp(s.Pose + s.Lean * 0.35f, -1.35f, 1.35f);
+                s.Moving.localRotation = Quaternion.AngleAxis(s.ShiftSign * forward, s.ShiftAxis) * s.MovingRestRotation;
+                break;
+            }
         }
     }
 
@@ -968,6 +1046,7 @@ public class DashPanel : MonoBehaviour
         BuildStalks(eye, models);
         BuildHandset(models);
         BuildVisor(eye, models);
+        BuildGearSelector(eye, models);
         BuildOutlinesAndSound(main != null ? main : transform, eye);
     }
 
@@ -1007,6 +1086,67 @@ public class DashPanel : MonoBehaviour
             return;
         Vector3 hinge = eye - transform.right * 0.5f + transform.up * 0.62f;
         BuildProp(models.sunVisor, "SunVisor", hinge, Quaternion.LookRotation(transform.right, transform.up), VisorSpecs);
+    }
+
+    // The D/N/R lever on its gate right of the seat: turned so its R end (the gate's R lamp, from
+    // the D one) points to the front, the lever tilting about the gate's crosswise line - its
+    // top forward toward R.
+    private void BuildGearSelector(Vector3 eye, DashModels models)
+    {
+        if (models.gearSelector == null)
+            return;
+        Vector3 front = -transform.right, up = transform.up;
+        Vector3 foot = eye + front * gearSelectorOffset.x + up * gearSelectorOffset.y + transform.forward * gearSelectorOffset.z;
+        Transform prop = BuildProp(models.gearSelector, "GearSelector", foot, Quaternion.LookRotation(front, up), GearSelectorSpecs);
+        Transform lampR = FindDeep(prop, GearLampNames[0]), lampD = FindDeep(prop, GearLampNames[2]);
+        if (lampR != null && lampD != null)
+        {
+            Vector3 run = Vector3.ProjectOnPlane(RendererBounds(lampR).center - RendererBounds(lampD).center, up);
+            if (run.sqrMagnitude > 1e-6f)
+                prop.rotation = Quaternion.AngleAxis(Vector3.SignedAngle(run, front, up), up) * prop.rotation;
+        }
+        BuildPedestal(prop, foot, up);
+        Switch lever = switches.Find(x => x.Control == Control.GearSelector);
+        if (lever == null)
+            return;
+        Transform parent = lever.Moving.parent;
+        lever.ShiftAxis = parent.InverseTransformDirection(Vector3.Cross(up, front)).normalized;
+        Vector3 tipped = Quaternion.AngleAxis(20f, lever.ShiftAxis) * parent.InverseTransformDirection(up);
+        lever.ShiftSign = Vector3.Dot(tipped, parent.InverseTransformDirection(front)) > 0f ? 1f : -1f;
+        lever.GearLamps = new Renderer[GearLampNames.Length];
+        for (int k = 0; k < GearLampNames.Length; k++)
+        {
+            Transform lamp = FindDeep(prop, GearLampNames[k]);
+            if (lamp != null && lamp.TryGetComponent(out Renderer renderer))
+            {
+                renderer.sharedMaterial = LampMaterial(GearLampColors[k]);
+                lever.GearLamps[k] = renderer;
+            }
+        }
+    }
+
+    // The pod is a small block made to stand on something: the column it stands on, down to the
+    // bus's floor under it, in the pod's own plastic and a little narrower than it.
+    private void BuildPedestal(Transform pod, Vector3 foot, Vector3 up)
+    {
+        float drop = float.MaxValue;
+        foreach (RaycastHit hit in Physics.RaycastAll(foot + up * 0.01f, -up, 1.6f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.collider.transform.IsChildOf(transform) && hit.distance < drop)
+                drop = hit.distance;
+        }
+        drop -= 0.01f;
+        if (drop == float.MaxValue || drop < 0.02f)
+            return;
+        Transform body = FindDeep(pod, "GearSelector_Base");
+        GameObject column = RuntimeMaterials.Primitive(PrimitiveType.Cube);
+        column.name = "GearSelector_Pedestal";
+        Destroy(column.GetComponent<Collider>());
+        column.transform.SetParent(pod, false);
+        column.transform.SetPositionAndRotation(foot - up * (drop * 0.5f - 0.005f), pod.rotation);
+        column.transform.localScale = new Vector3(0.1f, drop + 0.01f, 0.17f);
+        if (body != null && body.TryGetComponent(out Renderer bodyRenderer) && bodyRenderer.sharedMaterial != null)
+            column.GetComponent<Renderer>().sharedMaterial = bodyRenderer.sharedMaterial;
     }
 
     // A prop set where it's told (no face to find): its switches, bare.
@@ -1137,7 +1277,7 @@ public class DashPanel : MonoBehaviour
     private void ModelSwitch(Transform panel, Spec spec, float facing, float faceZ)
     {
         string prefix = spec.Kind == Kind.Rocker ? "Rocker" : spec.Kind == Kind.Button ? "Button" : spec.Kind == Kind.Knob ? "Knob"
-            : spec.Kind == Kind.Key ? "Key" : "Lever";
+            : spec.Kind == Kind.Key ? "Key" : spec.Kind == Kind.Shifter ? "Shifter" : "Lever";
         string node = spec.Node;
         Transform moving = FindDeep(panel, $"{prefix}_{node}");
         if (moving == null)
@@ -1178,6 +1318,7 @@ public class DashPanel : MonoBehaviour
             // A stalk's paddles and tips, the wiper collar, the handset, the visor: aimed at by
             // their own size, nothing printed around them.
             radius = spec.Control == Control.SunVisor ? 0.12f : spec.Control == Control.Announce ? 0.05f
+                : spec.Control == Control.GearSelector ? 0.06f
                 : spec.Control == Control.WiperMode ? 0.014f : 0.012f;
         }
         else

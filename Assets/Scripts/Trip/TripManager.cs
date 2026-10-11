@@ -563,6 +563,18 @@ public class TripManager : NetworkBehaviour
 
     // Dev tools: this bus now, whatever the trip's doing (at the terminal before setting off,
     // the boarding starts over with it; on the road it just carries on in the new one).
+    // Server: the loading screen up on every peer (a route coming in, the bus being swapped -
+    // from the dev tools or the garage, whoever asked): nobody plays on while the world changes
+    // under them. Down again on every peer a moment after it's done.
+    private void ShowLoadingEveryone(string what) => LoadingEveryoneRpc(what);
+    private void HideLoadingEveryone(float after) => LoadingDoneEveryoneRpc(after);
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void LoadingEveryoneRpc(string what) => LoadingScreen.Show(what);
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void LoadingDoneEveryoneRpc(float after) => LoadingScreen.HideAfter(after);
+
     public void DevForceBus(int index)
     {
         if (!IsServer || vehicle == null || swappingBus)
@@ -585,6 +597,8 @@ public class TripManager : NetworkBehaviour
     private System.Collections.IEnumerator SwapBusOnTheRoad(int index)
     {
         swappingBus = true;
+        ShowLoadingEveryone("Otobüs değiştiriliyor...");
+        yield return null; // up before the swap holds the game up
         Vehicle old = vehicle;
         BusInterior oldInterior = bus;
         Transform oldTransform = old.transform;
@@ -682,6 +696,7 @@ public class TripManager : NetworkBehaviour
         if (hadDriver && NetworkManager.ConnectedClients.ContainsKey(driver))
             vehicle.ServerTakeDriver(driver);
         swappingBus = false;
+        HideLoadingEveryone(0.6f);
         Debug.Log($"[Buses] Swapped on the road: {BusCatalog.Get(index).name} ({vehicle.BodyModel}) at {speed * 3.6f:0} km/h.");
         if (offBus > 0)
             Announce($"Yeni otobüste koltuk yetmedi: {offBus} yolcu indi.");
@@ -736,6 +751,7 @@ public class TripManager : NetworkBehaviour
     private System.Collections.IEnumerator SwapBus(int index, System.Action then)
     {
         swappingBus = true;
+        ShowLoadingEveryone("Otobüs hazırlanıyor...");
         Vehicle old = vehicle;
         BusInterior oldInterior = bus != null ? bus : old.GetComponent<BusInterior>();
         Vector3 position = old.transform.position;
@@ -808,6 +824,7 @@ public class TripManager : NetworkBehaviour
         yield return null;
         swappingBus = false;
         then?.Invoke();
+        HideLoadingEveryone(0.6f); // (a trip started next keeps it up while its route loads)
     }
 
     private void ChangeBus(int index)
@@ -907,15 +924,194 @@ public class TripManager : NetworkBehaviour
 
     private Vector3 StopPoint(Vector3 local) => StopAt + StopRotation * local;
 
-    // Where the i-th passenger waits at the terminal: the model's waiting spots, then a second
-    // row just behind them.
-    private Vector3 WaitingPoint(int i)
+    // Where the i-th passenger would wait with nowhere better (PlaceGroup): the stop's waiting
+    // spots, then rows behind them.
+    private Vector3 WaitingPoint(StopKind kind, int i)
     {
-        List<Vector3> waiting = LayoutFor(StopKind.Terminal).waiting;
+        List<Vector3> waiting = LayoutFor(kind).waiting;
         if (waiting.Count == 0)
             return StopPoint(new Vector3((i - 5.5f) * 1.1f, 0f, -0.5f));
-        Vector3 local = waiting[i % waiting.Count] + new Vector3(0.4f, 0f, 0.8f) * (i / waiting.Count);
+        Vector3 local = waiting[i % waiting.Count] + new Vector3(0.4f, 0f, 1.2f) * (i / waiting.Count);
         return StopPoint(local);
+    }
+
+    // --- The waiting crowd ---
+    //
+    // In the stop's frame (x along the curb, z in from it): rows along the curb from the
+    // model's front waiting spots inward - the strip at the curb kept clear to walk to the bus.
+    // Each passenger is a group, them and their bags in a line beside them on the side away
+    // from the bus's passenger door (their way there isn't through their own bags), put as near
+    // the middle as there's room - abreast of the bus's middle at the terminal (the bays, where
+    // the bags go), the passenger door at a roadside stop; one with no bags (they board at
+    // once) in the front row by the door - with a gap to the next group, only where the
+    // platform is under all of it and nothing stands in it (a pillar, a bench, a kiosk, a cart,
+    // the bus). The bags stand upright on their bottoms, still, square to the curb - nothing
+    // spawned inside anything for the physics to fling about.
+
+    private const float CrowdRowStep = 1.2f, CrowdGap = 0.75f, CrowdPersonWidth = 0.7f, CrowdBagGap = 0.12f, CrowdDepth = 0.8f;
+    private const int CrowdRows = 4;
+    private readonly List<List<Vector2>> crowdTaken = new List<List<Vector2>>(); // per row: x stretches in use
+    private readonly List<float> crowdRowZ = new List<float>();
+    private StopKind crowdKind;
+    private float crowdMiddle, crowdDoorX, crowdFloorY;
+    private readonly Collider[] crowdHits = new Collider[16];
+
+    private void BeginCrowd(StopKind kind)
+    {
+        crowdKind = kind;
+        List<Vector3> waiting = LayoutFor(kind).waiting;
+        float xMin = -5f, xMax = 5f, zMin = 0.5f;
+        if (waiting.Count > 0)
+        {
+            xMin = zMin = float.MaxValue;
+            xMax = float.MinValue;
+            foreach (Vector3 spot in waiting)
+            {
+                xMin = Mathf.Min(xMin, spot.x);
+                xMax = Mathf.Max(xMax, spot.x);
+                zMin = Mathf.Min(zMin, spot.z);
+            }
+        }
+        crowdTaken.Clear();
+        crowdRowZ.Clear();
+        for (int r = 0; r < CrowdRows; r++)
+        {
+            crowdTaken.Add(new List<Vector2>());
+            crowdRowZ.Add(zMin - 0.3f + r * CrowdRowStep);
+        }
+        Quaternion toStop = Quaternion.Inverse(StopRotation);
+        float areaMiddle = (xMin + xMax) * 0.5f;
+        // At the terminal the bus is already beside it; a roadside stop shows up well ahead of
+        // it, where its front door will draw up (Point_BusDoor).
+        crowdDoorX = kind == StopKind.Terminal && bus != null ? (toStop * (bus.DoorOutsideWorld - StopAt)).x : LayoutFor(kind).door.x;
+        float busMiddle = vehicle != null ? (toStop * (vehicle.transform.position - StopAt)).x : areaMiddle;
+        crowdMiddle = Mathf.Clamp(kind == StopKind.Terminal ? busMiddle : crowdDoorX, xMin - 3f, xMax + 3f);
+        crowdFloorY = Floor(StopPoint(new Vector3(crowdMiddle, 0f, crowdRowZ[0])), out float floor) ? floor : StopAt.y;
+    }
+
+    // The i-th passenger's place and their bags' (none for 'bags' null): where they stand.
+    private Vector3 PlaceGroup(List<BaggagePickup> bags, int i, out List<(Vector3 position, Quaternion rotation)> bagSpots)
+    {
+        bagSpots = new List<(Vector3, Quaternion)>();
+        int count = bags != null ? bags.Count : 0;
+        float width = CrowdPersonWidth;
+        for (int b = 0; b < count; b++)
+            width += CrowdBagGap + bags[b].Size.x;
+
+        float y = crowdFloorY;
+        if (!FindCrowdRoom(width, count == 0 ? crowdDoorX : crowdMiddle, count == 0 ? 5f : 1.6f, out float left, out float z))
+        {
+            // Nowhere left on the platform: the stop's own spots (with the bags beside them).
+            Vector3 spot = Ground(WaitingPoint(crowdKind, i));
+            Vector3 local = Quaternion.Inverse(StopRotation) * (spot - StopAt);
+            left = local.x - CrowdPersonWidth * 0.5f;
+            z = local.z;
+            y = spot.y;
+        }
+        // Them at the end toward the door, their bags trailing away from it.
+        bool doorRight = crowdDoorX > left + width * 0.5f;
+        float sign = doorRight ? -1f : 1f;
+        float personX = doorRight ? left + width - CrowdPersonWidth * 0.5f : left + CrowdPersonWidth * 0.5f;
+        float cursor = personX + sign * CrowdPersonWidth * 0.5f;
+        for (int b = 0; b < count; b++)
+        {
+            Vector3 size = bags[b].Size;
+            cursor += sign * CrowdBagGap;
+            float x = cursor + sign * size.x * 0.5f;
+            cursor += sign * size.x;
+            Vector3 at = StopPoint(new Vector3(x, 0f, z));
+            at.y = (Floor(at, out float floor) ? floor : y) + size.y * 0.5f + 0.02f;
+            bagSpots.Add((at, StopRotation * Quaternion.Euler(0f, Random.Range(-6f, 6f), 0f)));
+        }
+        Vector3 stand = StopPoint(new Vector3(personX, 0f, z));
+        stand.y = Floor(stand, out float under) ? under : y;
+        return stand;
+    }
+
+    // A free stretch 'width' long in one of the rows, nearest 'middle' (each row further back
+    // counting as 'rowCost' meters further along): its left end and the row's z, and it's taken.
+    private bool FindCrowdRoom(float width, float middle, float rowCost, out float left, out float z)
+    {
+        left = z = 0f;
+        int bestRow = -1;
+        float best = float.MaxValue;
+        for (int r = 0; r < crowdRowZ.Count; r++)
+        {
+            for (int k = 0; k < 200; k++)
+            {
+                float offset = ((k + 1) / 2) * 0.25f * (k % 2 == 0 ? 1f : -1f);
+                float cost = Mathf.Abs(offset) + r * rowCost;
+                if (cost >= best)
+                    break;
+                float x0 = middle + offset - width * 0.5f;
+                if (!CrowdRowFree(r, x0, width) || !CrowdGroundClear(x0, width, crowdRowZ[r]))
+                    continue;
+                best = cost;
+                bestRow = r;
+                left = x0;
+                break;
+            }
+        }
+        if (bestRow < 0)
+            return false;
+        z = crowdRowZ[bestRow];
+        crowdTaken[bestRow].Add(new Vector2(left - CrowdGap * 0.5f, left + width + CrowdGap * 0.5f));
+        return true;
+    }
+
+    private bool CrowdRowFree(int row, float x0, float width)
+    {
+        float from = x0 - CrowdGap * 0.5f, to = x0 + width + CrowdGap * 0.5f;
+        foreach (Vector2 taken in crowdTaken[row])
+        {
+            if (from < taken.y && to > taken.x)
+                return false;
+        }
+        return true;
+    }
+
+    // The platform (at the crowd's floor height) under both ends and the middle, and nothing
+    // solid standing in the stretch from just over the floor to head height.
+    private bool CrowdGroundClear(float x0, float width, float z)
+    {
+        for (int k = 0; k <= 2; k++)
+        {
+            Vector3 at = StopPoint(new Vector3(x0 + width * 0.5f * k, 0f, z));
+            if (!Floor(at, out float floor) || Mathf.Abs(floor - crowdFloorY) > 0.1f)
+                return false;
+        }
+        Vector3 middle = StopPoint(new Vector3(x0 + width * 0.5f, 0f, z));
+        middle.y = crowdFloorY + 0.25f + 0.85f;
+        int hits = Physics.OverlapBoxNonAlloc(middle, new Vector3(width * 0.5f, 0.85f, CrowdDepth * 0.5f), crowdHits, StopRotation, ~0, QueryTriggerInteraction.Ignore);
+        for (int h = 0; h < hits; h++)
+        {
+            Collider hit = crowdHits[h];
+            // The trip's own people and bags are kept apart by the rows; players walk off.
+            if (hit.GetComponentInParent<NpcFollower>() != null || hit.GetComponentInParent<BaggagePickup>() != null
+                || hit.GetComponentInParent<PlayerController>() != null)
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    // The walkable surface under a point: the highest within 1.5 m above it and 3 m below it -
+    // not a roof over it - ignoring the bus, people and bags.
+    private bool Floor(Vector3 point, out float height)
+    {
+        height = point.y;
+        float best = float.MaxValue;
+        foreach (RaycastHit hit in Physics.RaycastAll(point + Vector3.up * 1.5f, Vector3.down, 4.5f, ~0, QueryTriggerInteraction.Ignore))
+        {
+            if (hit.collider.GetComponentInParent<Vehicle>() != null || hit.collider.GetComponentInParent<NetworkObject>() != null)
+                continue;
+            if (hit.distance < best)
+            {
+                best = hit.distance;
+                height = hit.point.y;
+            }
+        }
+        return best < float.MaxValue;
     }
 
     public override void OnNetworkSpawn()
@@ -1125,15 +1321,12 @@ public class TripManager : NetworkBehaviour
         }
 
         // The first trip starts once the scene's pools are spawned and the bus has settled, on
-        // the line the host picks (StartLinePicker) - asked once the title screen is gone.
+        // the line the host picked before hosting (StartLinePicker).
         if (!tripStarted)
         {
-            if (!firstLinePicked)
-            {
-                if (!MainMenu.Visible && !StartLinePicker.Visible)
-                    StartLinePicker.Show(this);
-                return;
-            }
+            int? picked = StartLinePicker.TakeChosen();
+            if (picked.HasValue)
+                nextLine = Mathf.Clamp(picked.Value, 0, lines.Length - 1); // locked or not: the starting point asked for
             tripStarted = true;
             StartTrip(first: true);
             return;
@@ -1255,7 +1448,6 @@ public class TripManager : NetworkBehaviour
     }
 
     private bool routeLoadHeld;
-    private bool firstLinePicked;
 
     // How far the bus got along the road this step. On a fixed route it's the progress along the
     // road - backwards counts back - so reversing, turning round or circling the terminal doesn't
@@ -1291,16 +1483,6 @@ public class TripManager : NetworkBehaviour
         return step;
     }
 
-    // Host: the game's first trip on 'line' (StartLinePicker), locked or not - it's the
-    // starting point the host asked for.
-    public void ServerPickFirstLine(int line)
-    {
-        if (!IsServer || firstLinePicked)
-            return;
-        nextLine = Mathf.Clamp(line, 0, lines.Length - 1);
-        firstLinePicked = true;
-    }
-
     private System.Collections.IEnumerator StartTripNextFrame(bool first)
     {
         yield return null;
@@ -1317,7 +1499,7 @@ public class TripManager : NetworkBehaviour
             return;
         if (NeedsSwap(wanted))
         {
-            LoadingScreen.Show("Otobüs hazırlanıyor...");
+            ShowLoadingEveryone("Otobüs hazırlanıyor...");
             StartCoroutine(SwapBus(wanted, () => StartTrip(first)));
             return;
         }
@@ -1327,7 +1509,7 @@ public class TripManager : NetworkBehaviour
         if (!routeLoadHeld && RouteSet.Instance != null && RouteSet.Instance.NeedsLoad(wantedRoute))
         {
             routeLoadHeld = true;
-            LoadingScreen.Show(RouteSet.Instance.LoadingText(wantedRoute));
+            ShowLoadingEveryone(RouteSet.Instance.LoadingText(wantedRoute));
             StartCoroutine(StartTripNextFrame(first));
             return;
         }
@@ -1338,7 +1520,7 @@ public class TripManager : NetworkBehaviour
         // The line's route becomes the road (here at once; the others from routeIndex).
         routeIndex.Value = (byte)Mathf.Max(0, line.route);
         RouteSet.Instance?.Activate(routeIndex.Value);
-        LoadingScreen.HideAfter(0.6f); // up for a route load or a bus swap: down after the first frames
+        HideLoadingEveryone(0.6f); // up for a route load or a bus swap: down after the first frames, everywhere
         restStopDistance = line.restStopAt;
         destinationDistance = line.length - line.restStopAt;
         // The bus sets the price too: a luxury coach's tickets cost more (BusCatalog.fareFactor).
@@ -1468,7 +1650,6 @@ public class TripManager : NetworkBehaviour
         SetRouteMarks();
         NpcFollower[] pool = FindObjectsByType<NpcFollower>();
         Vector3 busPosition = vehicle.transform.position;
-        Vector3 forward = BusForward;
         Vector3 side = bus.DoorSideWorld;
         // As many as want to go on this line (more the higher the level), up to the bus's seats.
         lastDemand = Demand(CurrentLine, lineIndex.Value);
@@ -1488,25 +1669,29 @@ public class TripManager : NetworkBehaviour
         var usedCodes = new HashSet<short>();
         // No more bags than the bus's bays take (about ten a bay).
         int bagRoom = (vehicle != null ? vehicle.Spec.bays : 3) * BagsPerBay;
+        BeginCrowd(StopKind.Terminal);
+        var groupBags = new List<BaggagePickup>();
 
         for (int i = 0; i < count && i < seats.Count; i++)
         {
             NpcFollower follower = pool[i];
             PassengerTicketHolder holder = follower.GetComponent<PassengerTicketHolder>();
             Passenger passenger = follower.GetComponent<Passenger>();
-            Vector3 standAt = Ground(WaitingPoint(i));
 
             var ticket = new PassengerTicket { seatIndex = (byte)seats[i] };
             int bags = Mathf.Min(Mathf.Min(RollBagCount(), freeBags.Count), bagRoom);
             bagRoom -= bags;
+            groupBags.Clear();
+            for (int b = 0; b < bags; b++)
+                groupBags.Add(DrawBag(freeBags));
+            Vector3 standAt = PlaceGroup(groupBags, i, out List<(Vector3 position, Quaternion rotation)> bagSpots);
             for (int b = 0; b < bags; b++)
             {
-                BaggagePickup bag = DrawBag(freeBags);
+                BaggagePickup bag = groupBags[b];
                 short code = NewCode(usedCodes);
                 ticket.SetSlot(b, bag.SizeCategory, bag.ColorIndex, code);
                 ticket.bagCount = (byte)(b + 1);
-                Vector3 bagAt = Ground(standAt - side * 0.6f + forward * ((b - (bags - 1) * 0.5f) * 0.5f)) + Vector3.up * 0.4f;
-                bag.ServerAssign(code, bagAt);
+                bag.ServerAssign(code, bagSpots[b].position, bagSpots[b].rotation);
             }
 
             // A name to go with how they look.
@@ -1874,6 +2059,7 @@ public class TripManager : NetworkBehaviour
         Shuffle(pool);
         roadsideWaiting.Clear();
         roadsideDocked = false;
+        BeginCrowd(StopKind.Roadside);
         for (int i = 0; i < count; i++)
         {
             NpcFollower follower = pool[i];
@@ -1884,7 +2070,7 @@ public class TripManager : NetworkBehaviour
             holder.ServerSetTicket(name, new PassengerTicket { seatIndex = 255 }); // whichever seat is free
             passenger.ServerBeginTrip(HumanAppearance.NewSeed(feminine));
             passenger.ServerSetTicketless(true);
-            follower.ServerActivateForPickup(Ground(WaitingPoint(i)), Quaternion.LookRotation(-stopFacing.Value, Vector3.up));
+            follower.ServerActivateForPickup(PlaceGroup(null, i, out _), Quaternion.LookRotation(-stopFacing.Value, Vector3.up));
             tripFollowers.Add(follower);
             roadsideWaiting.Add(follower);
         }
@@ -3901,15 +4087,15 @@ public class TripManager : NetworkBehaviour
         return washFoam.Value >= 90 ? "Kova köpürdü - fırçayı al, daldır." : $"Biraz köpürdü (%{washFoam.Value}) - daha fazla dökmek için şampuanı tekrar al.";
     }
 
-    // Server: the hose's spray on the bus's windscreen at 'at' - rinses a little grime off (the
-    // soap and brush do the real cleaning), as long as the hose reaches.
+    // Server: the hose's spray on the bus's windscreen at 'at' - washes the brush's foam off and
+    // a little grime with it (the soap and brush do the real cleaning), as long as the hose reaches.
     public void ServerHoseRinse(PlayerController player, Vehicle bus, Vector2 at)
     {
         if (!IsServer || player == null || bus == null || washHoseHolder.Value != player.OwnerClientId || !bus.TryGetComponent(out WindscreenRain glass))
             return;
         if ((player.transform.position - WashHoseReel).sqrMagnitude > HoseLength * HoseLength)
             return;
-        bus.ServerScrubGlass(at, glass.GlassHalfSize, 0.45f, 0.035f);
+        bus.ServerRinseGlass(at, glass.GlassHalfSize, 0.45f, 0.035f);
     }
 
     // Server: a wash kit piece out of someone's hands (put back, dropped, its holder gone).

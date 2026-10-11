@@ -45,6 +45,14 @@ public class WindscreenFilm : MonoBehaviour
     private Color32[] dirtPattern;
     private bool grimeStale = true;
     private float grimeRebuildAt;
+    // The brush's foam: a sheet over the dirt, masked cell by cell like it (VehicleGlass).
+    private Renderer foam;
+    private Material foamMaterial;
+    private Texture2D foamMask;
+    private Color32[] foamPattern;
+    private int foamPatternSize;
+    private bool foamStale = true;
+    private float foamRebuildAt;
 
     private void Awake()
     {
@@ -68,6 +76,10 @@ public class WindscreenFilm : MonoBehaviour
         mist = Sheet("Mist", -0.016f / scale, mistMaterial);
         grime = Sheet("Dirt", 0.003f / scale, grimeMaterial, wholeGlass: true);
         vehicle.GlassDirtList.OnListChanged += _ => grimeStale = true;
+        foamMaterial = FilmMaterial("WindscreenFoam", null, new Color(1f, 1f, 1f, 0f));
+        foamMaterial.renderQueue += 1; // over the dirt
+        foam = Sheet("Foam", 0.006f / scale, foamMaterial, wholeGlass: true);
+        vehicle.GlassFoamList.OnListChanged += _ => foamStale = true;
         BuildWasher(scale);
     }
 
@@ -119,10 +131,12 @@ public class WindscreenFilm : MonoBehaviour
         {
             vehicle.ServerSoilGlass((bugs + mud + dust) * dt);
             vehicle.ServerWashGlass(cleaning * dt, WashFloor);
+            vehicle.ServerFoamStep(dt, wiping && (settings.Washing || rain > 0.3f));
         }
 
         Show(mist, mistMaterial, Fog * 0.8f);
         UpdateGrime();
+        UpdateFoam();
         UpdateWasher(settings.Washing);
     }
 
@@ -184,10 +198,125 @@ public class WindscreenFilm : MonoBehaviour
         grimeMask.Apply(false);
     }
 
+    // The foam drawn from its cells: where the brush went, suds; rinsed or dried, gone.
+    private void UpdateFoam()
+    {
+        if (foam == null || !foamStale || Time.time < foamRebuildAt)
+            return;
+        foamStale = false;
+        foamRebuildAt = Time.time + 0.1f;
+        if (!vehicle.AnyGlassFoam)
+        {
+            Show(foam, foamMaterial, 0f);
+            return;
+        }
+        const int width = 192, height = 112;
+        if (foamMask == null)
+        {
+            foamMask = new Texture2D(width, height, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Clamp, name = "WindscreenFoamMask" };
+            foamMaterial.SetTexture("_BaseMap", foamMask);
+            // The foam picture (Resources/WashKit/WindscreenFoam), whatever its import settings
+            // (copied through the GPU when it isn't readable); drawn here without one.
+            Texture2D source = Resources.Load<Texture2D>("WashKit/WindscreenFoam");
+            Texture2D pattern = source != null ? Readable(source, 256) : FoamTexture();
+            foamPatternSize = pattern.width;
+            foamPattern = pattern.GetPixels32();
+            if (pattern != source)
+                Destroy(pattern);
+        }
+        var pixels = new Color32[width * height];
+        float tilesX = glass.GlassHalfSize.x * 2f / 0.4f, tilesY = glass.GlassHalfSize.y * 2f / 0.4f; // the pattern is ~40 cm across
+        int n = foamPatternSize;
+        for (int y = 0; y < height; y++)
+        {
+            float v = (y + 0.5f) / height;
+            float cellY = v * Vehicle.GlassRows - 0.5f;
+            int r0 = Mathf.Clamp(Mathf.FloorToInt(cellY), 0, Vehicle.GlassRows - 1), r1 = Mathf.Min(r0 + 1, Vehicle.GlassRows - 1);
+            float ty = Mathf.Clamp01(cellY - r0);
+            for (int x = 0; x < width; x++)
+            {
+                float u = (x + 0.5f) / width;
+                float cellX = u * Vehicle.GlassColumns - 0.5f;
+                int c0 = Mathf.Clamp(Mathf.FloorToInt(cellX), 0, Vehicle.GlassColumns - 1), c1 = Mathf.Min(c0 + 1, Vehicle.GlassColumns - 1);
+                float tx = Mathf.Clamp01(cellX - c0);
+                float amount = Mathf.Lerp(Mathf.Lerp(vehicle.GlassFoamCell(c0, r0), vehicle.GlassFoamCell(c1, r0), tx),
+                    Mathf.Lerp(vehicle.GlassFoamCell(c0, r1), vehicle.GlassFoamCell(c1, r1), tx), ty);
+                int px = (int)(u * tilesX * n) % n, py = (int)(v * tilesY * n) % n;
+                Color32 p = foamPattern[py * n + px];
+                // Thin foam shows only its densest suds; thick foam fills in.
+                float alpha = Mathf.Clamp01((p.a / 255f - (1f - amount) * 0.7f) * 1.6f) * Mathf.Clamp01(amount * 3f);
+                pixels[y * width + x] = new Color32(p.r, p.g, p.b, (byte)(alpha * 235f));
+            }
+        }
+        foamMask.SetPixels32(pixels);
+        foamMask.Apply(false);
+        Show(foam, foamMaterial, 1f);
+    }
+
+    // A square copy of 'texture' at 'size' that the CPU can read (a blit through a render target).
+    private static Texture2D Readable(Texture2D texture, int size)
+    {
+        RenderTexture target = RenderTexture.GetTemporary(size, size, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
+        RenderTexture before = RenderTexture.active;
+        Graphics.Blit(texture, target);
+        RenderTexture.active = target;
+        var copy = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat };
+        copy.ReadPixels(new Rect(0, 0, size, size), 0, 0);
+        copy.Apply();
+        RenderTexture.active = before;
+        RenderTexture.ReleaseTemporary(target);
+        return copy;
+    }
+
+    // Car-shampoo suds: bubbles of many sizes in clumps over a thin film (alpha = how dense).
+    private static Texture2D FoamTexture()
+    {
+        const int size = 256;
+        var texture = new Texture2D(size, size, TextureFormat.RGBA32, false) { wrapMode = TextureWrapMode.Repeat };
+        var random = new System.Random(5150);
+        var alpha = new float[size * size];
+        for (int y = 0; y < size; y++)
+        {
+            for (int x = 0; x < size; x++)
+                alpha[y * size + x] = 0.35f * Mathf.PerlinNoise(x * 0.025f + 3f, y * 0.025f + 9f);
+        }
+        for (int b = 0; b < 900; b++)
+        {
+            int cx = random.Next(size), cy = random.Next(size);
+            float clump = Mathf.PerlinNoise(cx * 0.02f + 40f, cy * 0.02f + 17f);
+            if (random.NextDouble() > clump * 1.4f)
+                continue;
+            float radius = 1.5f + (float)random.NextDouble() * (random.NextDouble() < 0.2 ? 7f : 3f);
+            int reach = Mathf.CeilToInt(radius) + 1;
+            for (int dy = -reach; dy <= reach; dy++)
+            {
+                for (int dx = -reach; dx <= reach; dx++)
+                {
+                    float d = Mathf.Sqrt(dx * dx + dy * dy) / radius;
+                    if (d > 1f)
+                        continue;
+                    // A bubble: a bright rim, a clearer middle.
+                    float bubble = Mathf.Lerp(0.55f, 1f, Mathf.SmoothStep(0f, 1f, d));
+                    int px = (cx + dx + size) % size, py = (cy + dy + size) % size;
+                    alpha[py * size + px] = Mathf.Max(alpha[py * size + px], bubble);
+                }
+            }
+        }
+        for (int i = 0; i < alpha.Length; i++)
+        {
+            float shade = Mathf.Lerp(0.88f, 1f, alpha[i]);
+            texture.SetPixel(i % size, i / size, new Color(shade, shade, Mathf.Min(1f, shade + 0.04f), alpha[i]));
+        }
+        texture.Apply();
+        return texture;
+    }
+
     private void OnDestroy()
     {
         if (grimeMask != null)
             Destroy(grimeMask);
+        if (foamMask != null)
+            Destroy(foamMask);
     }
 
     private static void Show(Renderer sheet, Material material, float alpha)
@@ -227,6 +356,17 @@ public class WindscreenFilm : MonoBehaviour
     {
         Vector3 bottom = glass.GlassCenter - glass.GlassUp * glass.GlassHalfSize.y * 0.95f + glass.GlassNormal * (0.08f / scale);
         Material droplets = RuntimeMaterials.ParticlesTransparent != null ? new Material(RuntimeMaterials.ParticlesTransparent) : null;
+        // The glass's outer face as a plane the jets' drops stop on (the windscreen has no
+        // collider of its own - without it they flew on through into the cabin).
+        GameObject face = new GameObject("WasherGlassPlane");
+        face.transform.SetParent(transform, false);
+        // Through the glass's low part, where the jets strike it (a raked screen stands further
+        // out at the bottom than at its middle): never behind the glass there.
+        Vector2 struck = new Vector2(0f, -glass.GlassHalfSize.y * 0.8f);
+        float depthThere = glass.GlassDepth(struck);
+        face.transform.localPosition = glass.GlassCenter + glass.GlassUp * struck.y
+            + glass.GlassNormal * ((float.IsNaN(depthThere) ? 0f : depthThere) + 0.005f / scale);
+        face.transform.localRotation = Quaternion.FromToRotation(Vector3.up, glass.GlassNormal);
         var list = new System.Collections.Generic.List<ParticleSystem>();
         foreach (float side in new[] { -0.4f, 0.4f })
         {
@@ -254,6 +394,15 @@ public class WindscreenFilm : MonoBehaviour
             shape.shapeType = ParticleSystemShapeType.Cone;
             shape.angle = 8f;
             shape.radius = 0.005f;
+            // Onto the glass and no further: they stop there, run a moment and are gone.
+            ParticleSystem.CollisionModule collision = spray.collision;
+            collision.enabled = true;
+            collision.type = ParticleSystemCollisionType.Planes;
+            collision.SetPlane(0, face.transform);
+            collision.dampen = 1f;
+            collision.bounce = 0f;
+            collision.lifetimeLoss = 0.7f;
+            collision.radiusScale = 0.5f;
             ParticleSystemRenderer drawn = jet.GetComponent<ParticleSystemRenderer>();
             if (droplets != null)
                 drawn.sharedMaterial = droplets;

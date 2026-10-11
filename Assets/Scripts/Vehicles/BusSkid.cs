@@ -1,8 +1,11 @@
 using UnityEngine;
 
-// Braking hard (or the handbrake at speed): the tires squeal, louder the harder, and leave dark
-// marks on the road behind the wheels that fade out after a while. On every peer, from the
-// bus's synced speed, brake and handbrake (and the ride's deceleration, BusInterior).
+// Any of the players' vehicles (buses and cars) working its tires past their grip - locked or
+// spinning, or sliding sideways in a bend: their noise (TireSoundMixer: scrub at the edge, the
+// squeal past it, a skid sliding outright, pitched by how fast the tread rubs the road; a bus's
+// deeper), and the sliding wheels leave dark marks on the road that fade out after a while. From
+// the tire model itself (VehicleWheel) on the driver's machine, its synced summary
+// (Vehicle.Tires) on the others.
 public class BusSkid : MonoBehaviour
 {
     private const int MaxSegments = 900;
@@ -10,9 +13,9 @@ public class BusSkid : MonoBehaviour
     private const float MarkSeconds = 90f; // how long a mark lasts before it's gone
 
     private Vehicle vehicle;
-    private BusInterior interior;
     private VehicleWheel[] wheels;
-    private AudioSource squeal;
+    private TireSoundMixer sound;
+    private Vector3 wheelsMiddle;
     private float intensity;
 
     // The marks: one mesh, a ring of quads (four vertices each).
@@ -54,15 +57,14 @@ public class BusSkid : MonoBehaviour
     private void Start()
     {
         vehicle = GetComponent<Vehicle>();
-        interior = GetComponentInChildren<BusInterior>();
         wheels = GetComponentsInChildren<VehicleWheel>(true);
         lastPoint = new Vector3[wheels.Length];
         marking = new bool[wheels.Length];
 
-        GameObject sound = new GameObject("TireSqueal");
-        sound.transform.SetParent(transform, false);
-        squeal = ProceduralAudio.AddLoopSource(sound, BuildSqueal(), 6f, 120f);
-        squeal.volume = 0f;
+        sound = new TireSoundMixer(transform, "Tire");
+        // Where it's heard from on the others' machines (no wheel known there): the wheels' middle.
+        foreach (VehicleWheel wheel in wheels)
+            wheelsMiddle += transform.InverseTransformPoint(wheel.transform.position) / Mathf.Max(1, wheels.Length);
         BuildMarks();
     }
 
@@ -108,31 +110,17 @@ public class BusSkid : MonoBehaviour
     {
         if (vehicle == null)
             return;
-        float speed = Mathf.Abs(vehicle.ForwardSpeed);
-        float decel = interior != null ? -interior.RideLongitudinal : 0f;
-        // Squealing: a hard stop (over ~4.5 m/s² at speed), or the handbrake while still moving.
-        float hard = Mathf.InverseLerp(4.5f, 8f, decel) * Mathf.InverseLerp(3f, 8f, speed) * Mathf.Clamp01(vehicle.BrakeAmount * 1.5f);
-        float handbrake = vehicle.Handbrake ? Mathf.InverseLerp(2f, 6f, speed) : 0f;
-        // Wheels spinning up or locked against the road (the wheel-speed tire model).
-        float spinning = Mathf.InverseLerp(0.2f, 0.6f, vehicle.DrivenWheelSlip) * Mathf.InverseLerp(0.5f, 3f, Mathf.Max(speed, 1f));
-        float target = Mathf.Max(Mathf.Max(hard, handbrake), spinning);
+        Vehicle.TireSound tires = vehicle.Tires;
+        sound.Place(tires.Placed ? tires.Where : wheelsMiddle, Time.deltaTime);
+        sound.Update(tires.Slip, tires.SlipSpeed, tires.Load, tires.Sliding, !vehicle.IsCar, GameAudio.EffectsVolume, Time.deltaTime);
+        float target = Mathf.Clamp01((tires.Slip - 1f) / 1.5f);
         intensity = Mathf.MoveTowards(intensity, target, Time.deltaTime * (target > intensity ? 6f : 3f));
 
-        squeal.volume = intensity * 0.32f * GameAudio.EffectsVolume;
-        squeal.pitch = 0.95f + intensity * 0.08f;
-        if (squeal.volume > 0.01f && !squeal.isPlaying)
-        {
-            squeal.timeSamples = Random.Range(0, squeal.clip.samples);
-            squeal.Play();
-        }
-        else if (squeal.volume <= 0.01f && squeal.isPlaying)
-            squeal.Stop();
-
-        // Marks behind the wheels that are sliding (the rear ones with the handbrake).
+        // Marks behind the wheels that are sliding (each its own here; all alike on the others).
+        bool own = vehicle.SimulatedHere;
         for (int i = 0; i < wheels.Length; i++)
         {
-            bool rear = Vector3.Dot(wheels[i].transform.position - transform.position, vehicle.FrontRotation * Vector3.forward) < 0f;
-            float wheelSlide = vehicle.Handbrake && !rear ? hard : intensity;
+            float wheelSlide = own ? wheels[i].Slide : intensity;
             if (wheelSlide < 0.25f || !Ground(wheels[i], out Vector3 point, out Vector3 normal))
             {
                 marking[i] = false;
@@ -212,32 +200,5 @@ public class BusSkid : MonoBehaviour
         next = (next + 1) % MaxSegments;
         marks.vertices = vertices;
         marks.colors32 = colors;
-    }
-
-    // Rubber squealing on asphalt: a wavering high tone over bright noise. Loops seamlessly.
-    private static AudioClip BuildSqueal()
-    {
-        int rate = ProceduralAudio.SampleRate;
-        int length = rate * 2;
-        float loop = 2f;
-        float[] samples = ProceduralAudio.BandNoise(length, 1400f, 5000f, new System.Random(808));
-        double phase = 0;
-        for (int i = 0; i < length; i++)
-        {
-            float t = (float)i / rate;
-            // A whole number of wobbles over the loop so it joins up.
-            float hz = 1150f + 12f * Mathf.Sin(2f * Mathf.PI * (1f / loop) * t); // steady (no siren-like wobble)
-            phase += 2.0 * System.Math.PI * hz / rate;
-            float tone = Mathf.Sin((float)phase) * 0.55f + Mathf.Sin((float)phase * 2f) * 0.2f;
-            samples[i] = samples[i] * 0.55f + tone * 0.6f;
-        }
-        // The tone's phase doesn't land where it began: crossfade the last 50 ms into the start.
-        int fade = rate / 20;
-        for (int i = 0; i < fade; i++)
-        {
-            float k = (float)i / fade;
-            samples[length - fade + i] = Mathf.Lerp(samples[length - fade + i], samples[i], k);
-        }
-        return ProceduralAudio.ToClip("TireSqueal", samples, 0.7f);
     }
 }

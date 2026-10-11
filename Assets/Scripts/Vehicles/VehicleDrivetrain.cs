@@ -14,9 +14,11 @@ using UnityEngine;
 // holds it at maxBoostBar from ~1400 rpm.
 //
 // Automatic by default (pulls away in a higher gear like a real AMT); Shift/Ctrl shift by
-// hand and switch to manual, M goes back to automatic. A selector besides: standing, Ctrl from
-// the pull-away gear goes D -> N -> R and Shift back R -> N -> D (the brake pedal never picks
-// reverse). In neutral the engine is free: it revs with the pedal and drives nothing.
+// hand and switch to manual, M goes back to automatic. Into neutral and reverse: a bus only by
+// the dash's D/N/R lever (Select; its Shift/Ctrl stay in the forward gears, ShiftWithinDrive), a
+// car also with Ctrl standing from the pull-away gear, D -> N -> R, and Shift back R -> N -> D
+// (the brake pedal never picks reverse). In neutral the engine is free: it revs with the pedal
+// and drives nothing.
 //
 // Plain serializable class so its settings show up in the Vehicle inspector. Vehicle calls
 // Step() every physics step on the driving peer and gets the drive force at the wheels.
@@ -66,6 +68,19 @@ public class VehicleDrivetrain
     [SerializeField] private float launchRpm = 1100f;
 
     private float shiftTimer;
+    // The torque handed back gently, as an engine's management does: after a shift it comes in
+    // over a moment (torqueRamp, 0..1), and the throttle reaches the engine eased (drive-by-wire,
+    // easedThrottle). Stepped straight from nothing to full, the drive jolted the body, which
+    // pitched and bobbed on its springs for a second or two after every shift.
+    private float torqueRamp = 1f;
+    private float easedThrottle;
+    private const float ThrottleEaseSeconds = 0.2f;
+    // How much of the torque still reaches the wheels while it shifts (0: an automated manual's
+    // open clutch, a bus's; a car's automatic hands over from one gear to the next under load),
+    // dipping smoothly to that and back - not dropped to nothing and slammed back, which let the
+    // squat go all at once and bobbed the body.
+    [SerializeField, Range(0f, 1f)] private float shiftTorqueFill = 0f;
+    private float TorqueRampSeconds => Mathf.Max(0.15f, shiftDuration * 0.6f);
 
     // 1..n forward, 0 neutral, -1 reverse.
     public int Gear { get; private set; } = 3;
@@ -143,6 +158,71 @@ public class VehicleDrivetrain
 
     public void SetAutomatic() => Manual = false;
 
+    // A bus's Shift/Ctrl: a gear up or down within drive, by hand (manual from then on) - never out
+    // of it, not into neutral or reverse (the lever's, Select). A downshift that would over-rev
+    // the engine is refused, as an AMT does.
+    public void ShiftWithinDrive(int step)
+    {
+        if (Gear <= 0)
+            return;
+        Manual = true;
+        if (IsShifting)
+            return;
+        if (step > 0)
+        {
+            if (Gear >= forwardRatios.Length)
+                return;
+            Gear++;
+        }
+        else
+        {
+            if (Gear <= 1 || lastWheelRpm * forwardRatios[Gear - 2] * finalDrive > redlineRpm)
+                return;
+            Gear--;
+        }
+        shiftTimer = shiftDuration;
+    }
+
+    // The D/N/R lever (DashPanel): +1 a notch back toward D (R -> N -> D), -1 forward toward R
+    // (D -> N -> R). Out of drive to neutral any time; into reverse only standing; into drive
+    // in the gear the speed wants (the pull-away gear standing), automatic again. False when
+    // the gate doesn't let it go further.
+    public bool Select(int step)
+    {
+        if (step > 0)
+        {
+            if (Gear == -1)
+            {
+                Gear = 0;
+                return true;
+            }
+            if (Gear != 0)
+                return false;
+            Manual = false;
+            shiftTimer = 0f;
+            int gear = StartGear;
+            while (gear < forwardRatios.Length && lastWheelRpm * forwardRatios[gear - 1] * finalDrive > upshiftRpm.x)
+                gear++;
+            Gear = gear;
+            return true;
+        }
+        if (Gear > 0)
+        {
+            Manual = false;
+            shiftTimer = 0f;
+            Gear = 0;
+            return true;
+        }
+        if (Gear == 0 && Standing)
+        {
+            Gear = -1;
+            return true;
+        }
+        return false;
+    }
+
+    public bool Standing => lastWheelRpm < StandingWheelRpm;
+
     // Wheel rpm under which the vehicle counts as standing (about 0.5 m/s on a bus's wheel).
     private const float StandingWheelRpm = 10f;
 
@@ -172,6 +252,7 @@ public class VehicleDrivetrain
         upshiftRpm = new Vector2(Mathf.Max(2400f, car.TorqueBand.x), car.RedlineRpm - 250f);
         downshiftRpm = new Vector2(1300f, car.TorqueBand.x + 400f);
         shiftDuration = 0.18f;
+        shiftTorqueFill = 0.85f; // a quick dual-clutch hand-over: the drive barely dips through a shift
         launchRpm = Mathf.Min(3200f, car.TorqueBand.x + 600f);
         Gear = 1;
     }
@@ -215,13 +296,26 @@ public class VehicleDrivetrain
 
         if (shiftTimer > 0f)
         {
-            // Clutch open while the gearbox changes ratio; the engine falls to the new gear's speed.
+            // Changing ratio; the engine falls to the new gear's speed. An automated manual's
+            // clutch is open (nothing gets through); a car's automatic keeps some of the drive on,
+            // in a smooth dip through the shift.
+            float through = shiftDuration > 0f ? 1f - shiftTimer / shiftDuration : 1f; // 0..1 into the shift
             shiftTimer -= dt;
             Rpm = Mathf.MoveTowards(Rpm, Mathf.Max(coupledRpm, idleRpm), rpmChangeRate * dt);
-            UpdateBoost(0f, dt);
-            Torque = 0f;
-            return 0f;
+            UpdateBoost(shiftTorqueFill * accelerator, dt);
+            float fill = shiftTorqueFill * (1f - 0.5f * Mathf.Sin(Mathf.PI * Mathf.Clamp01(through)));
+            torqueRamp = fill;
+            easedThrottle = Mathf.MoveTowards(easedThrottle, accelerator, dt / ThrottleEaseSeconds);
+            if (fill <= 0f || easedThrottle <= 0.01f || Gear <= 0)
+            {
+                Torque = 0f;
+                return 0f;
+            }
+            Torque = Mathf.Min(easedThrottle * torqueCurve.Evaluate(Rpm), torqueCurve.Evaluate(Rpm)) * fill;
+            return (Gear == -1 ? -1f : 1f) * Torque * ratio * efficiency / Mathf.Max(0.05f, wheelRadius);
         }
+        torqueRamp = Mathf.MoveTowards(torqueRamp, 1f, dt / TorqueRampSeconds);
+        easedThrottle = Mathf.MoveTowards(easedThrottle, accelerator, dt / ThrottleEaseSeconds);
 
         if (!Manual && Gear >= 1 && AutoShift(accelerator, groundRpm))
             return 0f;
@@ -243,7 +337,7 @@ public class VehicleDrivetrain
             float full = torqueCurve.Evaluate(Rpm);
             float needed = maxBoostBar * boostByRpm.Evaluate(Rpm);
             float air = needed > 0.01f ? Mathf.Clamp01(BoostBar / needed) : 1f;
-            float torque = Mathf.Min(accelerator * full, full * Mathf.Lerp(torqueWithoutBoost, 1f, air));
+            float torque = Mathf.Min(easedThrottle * full, full * Mathf.Lerp(torqueWithoutBoost, 1f, air)) * torqueRamp;
             if (Rpm >= redlineRpm)
                 torque = 0f; // governor
             Torque = torque;
@@ -255,7 +349,7 @@ public class VehicleDrivetrain
         if (clutchSlipping || speed < 1f)
             return 0f;
         float t = Mathf.InverseLerp(idleRpm, redlineRpm, Rpm);
-        float brakeTorque = Mathf.Lerp(engineBrakeTorque.x, engineBrakeTorque.y, t);
+        float brakeTorque = Mathf.Lerp(engineBrakeTorque.x, engineBrakeTorque.y, t) * torqueRamp;
         return -Mathf.Sign(forwardSpeed) * brakeTorque * ratio / Mathf.Max(0.05f, wheelRadius);
     }
 
@@ -280,10 +374,17 @@ public class VehicleDrivetrain
     // Never below the pull-away gear: it can always pull away (the clutch slips), and
     // dropping lower right after pulling away only wastes time in shift pauses. The driver
     // can still go lower by hand.
+    //
+    // Braking hard, or for a while (BrakeInput, BrakeAssist): as an automatic box does, it holds
+    // the gear (no shifting up) and goes down early and quickly - each gear as soon as the next
+    // one down won't over-rev - so the engine's braking (stronger the higher it revs) helps the
+    // brakes, and the right gear is in when the driver goes back on the gas.
     private bool AutoShift(float accelerator, float coupledRpm)
     {
         float up = Mathf.Lerp(upshiftRpm.x, upshiftRpm.y, accelerator);
-        if (Gear < forwardRatios.Length && coupledRpm > up)
+        float assist = BrakeAssist;
+        bool holding = assist > 0.2f;
+        if (Gear < forwardRatios.Length && coupledRpm > (holding ? redlineRpm * 0.95f : up))
         {
             Gear++;
             shiftTimer = shiftDuration;
@@ -294,13 +395,42 @@ public class VehicleDrivetrain
         {
             float down = Mathf.Lerp(downshiftRpm.x, downshiftRpm.y, accelerator);
             float rpmInLowerGear = coupledRpm * forwardRatios[Gear - 2] / forwardRatios[Gear - 1];
-            if (coupledRpm < down && rpmInLowerGear < up - 150f)
+            float ceiling = up - 150f;
+            if (holding)
+            {
+                down = Mathf.Lerp(down, Mathf.Lerp(idleRpm, redlineRpm, 0.6f), assist);
+                ceiling = Mathf.Lerp(idleRpm, redlineRpm, 0.85f);
+            }
+            if (coupledRpm < down && rpmInLowerGear < ceiling)
             {
                 Gear--;
-                shiftTimer = shiftDuration * 0.8f;
+                shiftTimer = shiftDuration * Mathf.Lerp(0.8f, 0.45f, assist);
                 return true;
             }
         }
         return false;
+    }
+
+    // The brake pedal (0-1, Vehicle sets it each step) and how long it's been on.
+    public float BrakeInput
+    {
+        get => brakeInput;
+        set
+        {
+            brakeInput = Mathf.Clamp01(value);
+            brakeHeld = brakeInput > 0.12f ? brakeHeld + Time.fixedDeltaTime : 0f;
+        }
+    }
+    private float brakeInput, brakeHeld;
+
+    // 0-1: a hard stop at once (from half the pedal), or a steady brake held over a second or two.
+    public float BrakeAssist
+    {
+        get
+        {
+            float hard = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.45f, 0.85f, brakeInput));
+            float long_ = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(1f, 2.5f, brakeHeld)) * Mathf.InverseLerp(0.12f, 0.35f, brakeInput);
+            return Mathf.Max(hard, long_);
+        }
     }
 }

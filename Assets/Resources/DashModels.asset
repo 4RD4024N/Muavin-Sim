@@ -22,3 +22,4 @@ MonoBehaviour:
   indicatorStalk: {fileID: -1736944600560365065, guid: 3123a38122422974d8717ad7692e319c, type: 3}
   paHandset: {fileID: 7846983209522521637, guid: c2edbf12753d18e4b8f12fb1c7ec3e49, type: 3}
   sunVisor: {fileID: 8147412887690991495, guid: a22f7dbc52a96734ab8179a9f266a12e, type: 3}
+  gearSelector: {fileID: 8771091787928289351, guid: 8bc3d8699fcf69547ac59abd7765a62d, type: 3}

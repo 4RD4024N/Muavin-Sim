@@ -55,7 +55,9 @@ public class PickupInteractable : Interactable
 
     private void OnCollisionEnter(Collision collision)
     {
-        if (!IsServer || IsHeld || IsPlaced || Body == null)
+        // Not spawned yet (the host still starting up, the scene's bags settling) or the game
+        // shutting down: nobody to tell.
+        if (!IsServer || !IsSpawned || IsHeld || IsPlaced || Body == null)
             return;
         float hit = collision.relativeVelocity.magnitude;
         if (hit > 1.8f && Time.time - lastImpactTime > 0.12f)

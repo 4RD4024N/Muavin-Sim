@@ -33,6 +33,9 @@ public class BusExhaust : MonoBehaviour
             bus.AddComponent<BusSkid>();
         if (!bus.TryGetComponent(out BusSpray _))
             bus.AddComponent<BusSpray>();
+        // A car's exhaust pops and burbles off the throttle (not a bus's).
+        if (bus.TryGetComponent(out Car _) && !bus.TryGetComponent(out CarExhaustPops _))
+            bus.AddComponent<CarExhaustPops>();
     }
 
     private void Start()

@@ -198,7 +198,9 @@ public class MultiplayerMenu : MonoBehaviour
             roomPasswordInput.interactable = isOn;
     }
 
-    private void OnStartHostingClicked()
+    private void OnStartHostingClicked() => StartLinePicker.Ask(StartHostingRoom); // the line first
+
+    private void StartHostingRoom()
     {
         NetworkManager networkManager = NetworkManager.Singleton;
         if (networkManager == null)
@@ -484,7 +486,7 @@ public class MultiplayerMenu : MonoBehaviour
         steamHostButton = hostButton;
         steamJoinButton = joinButton;
         steamShownAvailable = SteamHub.Available;
-        hostButton.onClick.AddListener(() =>
+        hostButton.onClick.AddListener(() => StartLinePicker.Ask(() =>
         {
             if (SteamHub.HostGame())
             {
@@ -495,7 +497,7 @@ public class MultiplayerMenu : MonoBehaviour
             {
                 SetStatus(string.IsNullOrEmpty(SteamHub.LastError) ? "Steam oyunu başlatılamadı." : SteamHub.LastError);
             }
-        });
+        }));
         joinButton.onClick.AddListener(() =>
         {
             if (SteamHub.JoinByCode(steamCodeInput.text))

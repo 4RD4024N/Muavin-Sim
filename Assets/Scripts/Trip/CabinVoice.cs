@@ -58,7 +58,12 @@ public class CabinVoice : MonoBehaviour
     {
         if (instance == null || !Available || instance.capturing)
             return false;
-        instance.device = Microphone.devices[0];
+        // The microphone picked in the settings (AudioDevices) - freed from the settings' level
+        // meter if that has it.
+        AudioDevices.StopMicPreview();
+        instance.device = AudioDevices.InputDevice;
+        if (instance.device == null)
+            return false;
         Microphone.GetDeviceCaps(instance.device, out int min, out int max);
         instance.deviceRate = min == 0 && max == 0 ? Rate : Mathf.Clamp(Rate, min, max);
         instance.microphone = Microphone.Start(instance.device, true, 1, instance.deviceRate);

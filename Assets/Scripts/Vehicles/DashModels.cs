@@ -14,6 +14,7 @@ public class DashModels : ScriptableObject
     public GameObject indicatorStalk; // IndicatorStalk.glb: on the column, left
     public GameObject paHandset;     // PaHandset.glb: the announcement mic on the console
     public GameObject sunVisor;      // SunVisor.glb: over the windscreen
+    public GameObject gearSelector;  // GearSelector.glb: the D/N/R lever right of the seat
 
     private static DashModels loaded;
     private static bool tried;

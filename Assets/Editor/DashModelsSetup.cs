@@ -49,6 +49,7 @@ internal static class DashModelsSetup
         changed |= Assign(ref models.indicatorStalk, "IndicatorStalk.glb");
         changed |= Assign(ref models.paHandset, "PaHandset.glb");
         changed |= Assign(ref models.sunVisor, "SunVisor.glb");
+        changed |= Assign(ref models.gearSelector, "GearSelector.glb");
         if (!changed)
             return;
         EditorUtility.SetDirty(models);

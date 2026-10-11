@@ -186,10 +186,14 @@ public class MainMenu : MonoBehaviour
 
     private void StartGame()
     {
-        MultiplayerMenu lobby = FindAnyObjectByType<MultiplayerMenu>(FindObjectsInactive.Include);
-        if (lobby == null || !lobby.StartPrivateHost())
-            return;
-        BeginLoading();
+        // The line first, on its own screen; the game only then (nobody stands about behind it).
+        StartLinePicker.Ask(() =>
+        {
+            MultiplayerMenu lobby = FindAnyObjectByType<MultiplayerMenu>(FindObjectsInactive.Include);
+            if (lobby == null || !lobby.StartPrivateHost())
+                return;
+            BeginLoading();
+        });
     }
 
     private void BeginLoading()
@@ -204,6 +208,7 @@ public class MainMenu : MonoBehaviour
 
     private void Update()
     {
+        UpdateMenuEar();
         WatchConnection();
         switch (state)
         {
@@ -305,11 +310,44 @@ public class MainMenu : MonoBehaviour
             orbitCamera.depth = 50f;
             orbitCamera.fieldOfView = 50f;
             orbitCamera.farClipPlane = 1500f;
-            cameraObject.AddComponent<AudioListener>();
+            menuEar = cameraObject.AddComponent<AudioListener>();
             orbitCamera.GetUniversalAdditionalCameraData().renderPostProcessing = true;
         }
         if (orbitCamera != null)
-            orbitCamera.gameObject.SetActive(on);
+        {
+            // Off, it stops drawing but keeps its ear until another camera has one (UpdateMenuEar):
+            // between the menu and the player's own camera - hosting, joining, loading - there was
+            // no listener at all, and Unity said so every frame.
+            orbitCamera.gameObject.SetActive(true);
+            orbitCamera.enabled = on;
+            if (menuEar != null)
+                menuEar.enabled = on || !OtherEarListening();
+        }
+    }
+
+    private AudioListener menuEar;
+    private float nextEarCheck;
+
+    // Four times a second: the menu's ear on only while it's the menu or nobody else hears - the
+    // player's camera taken over, or gone for a moment (a bus swapped under it).
+    private void UpdateMenuEar()
+    {
+        if (menuEar == null || orbitCamera == null || orbitCamera.enabled || Time.unscaledTime < nextEarCheck)
+            return;
+        nextEarCheck = Time.unscaledTime + 0.25f;
+        bool wanted = !OtherEarListening();
+        if (menuEar.enabled != wanted)
+            menuEar.enabled = wanted;
+    }
+
+    private bool OtherEarListening()
+    {
+        foreach (AudioListener ear in FindObjectsByType<AudioListener>())
+        {
+            if (ear != menuEar && ear.isActiveAndEnabled)
+                return true;
+        }
+        return false;
     }
 
     private void OrbitBus()

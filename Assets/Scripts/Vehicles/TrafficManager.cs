@@ -28,6 +28,12 @@ using UnityEngine;
 // fast in the fast lane, the beacons flashing red and blue, the siren wailing, and everyone
 // ahead moving over for it. One that comes up behind the bus warns the driver; held up there,
 // the passengers mind (TripManager).
+//
+// Hit, a car is knocked about: the server works the bump out as two boxes meeting (their
+// masses, how fast they closed, where they touched) and gives the bus its share back. The car
+// then slides along the road on locked-up tires, spinning, scraping off the shoulder and the
+// median, stands a few seconds with its hazards on, and pulls back into a lane. One sent
+// sliding into another car knocks that one too.
 public class TrafficManager : NetworkBehaviour
 {
     // Order matters: the index is synced (Car.model). New ones go at the end.
@@ -47,10 +53,14 @@ public class TrafficManager : NetworkBehaviour
         public float lateral;   // + right of our carriageway's center line
         public float speed;     // m/s
         public byte flags;      // FlagBrake / FlagSignalLeft / FlagSignalRight
-        public sbyte across;    // sideways speed in 2 cm/s steps (+ right), for peers to carry a lane change on between updates
+        public short across;    // sideways speed in 2 cm/s steps (+ right), for peers to carry a lane change on between updates
+        public sbyte yaw;       // knocked off its heading: degrees in 1.5 steps (+ clockwise from above)
+        public sbyte spin;      // and turning at, degrees per second in steps of 4
 
         public bool Active => model != 255;
         public float LateralSpeed => across * 0.02f;
+        public float Yaw => yaw * 1.5f;
+        public float Spin => spin * 4f;
 
         public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
         {
@@ -62,9 +72,11 @@ public class TrafficManager : NetworkBehaviour
             serializer.SerializeValue(ref speed);
             serializer.SerializeValue(ref flags);
             serializer.SerializeValue(ref across);
+            serializer.SerializeValue(ref yaw);
+            serializer.SerializeValue(ref spin);
         }
 
-        public bool Equals(Car other) => model == other.model && distance == other.distance && lateral == other.lateral && speed == other.speed && flags == other.flags && across == other.across;
+        public bool Equals(Car other) => model == other.model && distance == other.distance && lateral == other.lateral && speed == other.speed && flags == other.flags && across == other.across && yaw == other.yaw && spin == other.spin;
     }
 
     // Length, width, height (m) of each model, for spacing and the placeholder boxes.
@@ -75,6 +87,8 @@ public class TrafficManager : NetworkBehaviour
         new Vector3(7.6f, 2.4f, 3.3f), new Vector3(16.5f, 2.5f, 4.0f),
         new Vector3(7.3f, 2.25f, 2.65f), new Vector3(6.0f, 2.1f, 2.7f), new Vector3(4.65f, 1.85f, 1.5f),
     };
+    // Their weight (kg), for what a bump does to them.
+    private static readonly float[] Masses = { 1150f, 1400f, 1500f, 1900f, 1400f, 2100f, 2000f, 3800f, 8500f, 20000f, 5500f, 3500f, 1550f };
     private static readonly float[] SpawnWeights = { 14f, 18f, 8f, 12f, 8f, 10f, 8f, 6f, 8f, 8f, 3f, 0.4f, 0.5f }; // ambulance, police: rare
     private static readonly Color[] Paints =
     {
@@ -84,6 +98,7 @@ public class TrafficManager : NetworkBehaviour
 
     public const byte FlagBrake = 1, FlagSignalLeft = 2, FlagSignalRight = 4, FlagSiren = 8;
     public const byte FlagFlash = 16, FlagHorn = 32; // a flash of the headlights, a toot of the horn
+    public const byte FlagSliding = 128;             // knocked, skidding along out of control
     private const byte LitFlash = 64;                // the headlights up bright (the flash's pattern)
     private const byte LitSirenRed = 16, LitBeacon = 32; // what the lamps show only, not synced
     // Red-red then blue-blue, a quick double flash each.
@@ -128,6 +143,15 @@ public class TrafficManager : NetworkBehaviour
     private bool[] warnedBus;
     private const float GiveUpAfter = 40f;
     private float nextSync;
+    // A bump (server): sliding after it, standing with the hazards on, pulling back into a lane.
+    private enum Crash : byte { None, Sliding, Dazed, Rejoining }
+    private Crash[] crash;
+    private float[] crashYaw, crashSpin; // degrees off the lane's heading, degrees per second
+    private float[] crashTimer;          // standing: seconds left
+    private float[] crashSoundAt;        // when it last made a crash sound
+    // Each step: the cars' boxes in the world (flat), for the bumps.
+    private Vector3[] boxCenter, boxForward, boxRight, boxVelocity;
+    private bool[] boxValid;
 
     // Every peer: the cars as built, and where it has them between updates.
     private class Shown
@@ -144,8 +168,12 @@ public class TrafficManager : NetworkBehaviour
         public float lastLateral;
         public float netLateral, netLateralRaw; // the server's sideways place, carried on between updates
         public float lateralRate;               // sideways speed shown (eased)
+        public float yaw, netYaw;               // knocked off its heading (degrees): shown, and the server's carried on
+        public sbyte netYawRaw;
         public byte litFlags = 255; // what the lamps last showed (brake, signals, blink phase)
         public float flashStart = -10f; // when its last flash of the headlights began (shown here)
+        public float squeal, squealSpeed; // how hard its tires squeal (0-1, eased), its speed trailing
+        public float squealSlip, squealRub; // for TireSoundMixer: slip over the grip, rubbing speed (m/s)
         public bool honking;            // its horn flag as last seen
         public Rigidbody body;
         public Transform[] wheels;
@@ -264,6 +292,16 @@ public class TrafficManager : NetworkBehaviour
             hornCooldown = new float[carCount];
             blockedFor = new float[carCount];
             flashedAtBeam = new bool[carCount];
+            crash = new Crash[carCount];
+            crashYaw = new float[carCount];
+            crashSpin = new float[carCount];
+            crashTimer = new float[carCount];
+            crashSoundAt = new float[carCount];
+            boxCenter = new Vector3[carCount];
+            boxForward = new Vector3[carCount];
+            boxRight = new Vector3[carCount];
+            boxVelocity = new Vector3[carCount];
+            boxValid = new bool[carCount];
             sim = new Car[carCount];
             for (int i = 0; i < carCount; i++)
                 sim[i] = new Car { model = 255 };
@@ -337,6 +375,7 @@ public class TrafficManager : NetworkBehaviour
 
         GatherObstacles();
         ReactToPlayers(road);
+        Collide(road, dt);
         float length = road.RouteLength;
         for (int i = 0; i < sim.Length; i++)
         {
@@ -363,6 +402,15 @@ public class TrafficManager : NetworkBehaviour
                 continue;
             }
 
+            // Knocked: out of control, then standing a while.
+            if (crash[i] == Crash.Sliding || crash[i] == Crash.Dazed)
+            {
+                Tumble(road, i, ref car, dt);
+                car.distance += car.speed * car.direction * dt;
+                sim[i] = car;
+                continue;
+            }
+
             float halfLength = Sizes[car.model].x * 0.5f;
             bool isTruck = IsTruck(car.model);
             bool tractor = car.model == (byte)Model.Tractor;
@@ -381,6 +429,10 @@ public class TrafficManager : NetworkBehaviour
                     wanted = Mathf.Min(wanted, Mathf.Lerp(trip.TollPassSpeed * 0.85f, wanted, Mathf.Clamp01(toToll / 300f)));
             }
 
+            // Pulling away after a bump: at a crawl until it's straight in the lane again.
+            if (crash[i] == Crash.Rejoining && Mathf.Abs(crashYaw[i]) > 12f)
+                wanted = Mathf.Min(wanted, 3f);
+
             // Waving a player past: easing off a little.
             if (courtesyFor[i] > 0f)
                 wanted = Mathf.Min(wanted, Mathf.Max(desiredSpeed[i] * 0.8f, desiredSpeed[i] - 2.5f));
@@ -397,7 +449,7 @@ public class TrafficManager : NetworkBehaviour
                 if (g > -1f && g < gap)
                 {
                     gap = g;
-                    leaderSpeed = other.speed;
+                    leaderSpeed = Mathf.Max(0f, other.speed); // one sliding may be going backwards
                 }
             }
             if (Mathf.Abs(busLateral - car.lateral) < 2.8f)
@@ -526,7 +578,15 @@ public class TrafficManager : NetworkBehaviour
                 car.lateral = targetLateral[i];
                 lateralSpeed[i] = 0f;
             }
-            car.across = (sbyte)Mathf.Clamp(Mathf.RoundToInt(lateralSpeed[i] / 0.02f), -127, 127);
+            car.across = (short)Mathf.Clamp(Mathf.RoundToInt(lateralSpeed[i] / 0.02f), -32000, 32000);
+            // Turning back straight as it pulls away (quicker the faster it goes).
+            if (crash[i] == Crash.Rejoining)
+            {
+                crashYaw[i] = Mathf.MoveTowards(crashYaw[i], 0f, (20f + car.speed * 6f) * dt);
+                if (crashYaw[i] == 0f)
+                    crash[i] = Crash.None;
+            }
+            SetYaw(ref car, crash[i] == Crash.Rejoining ? crashYaw[i] : 0f, 0f);
 
             // The lamps: brake, and the indicator while signalling or crossing (+ lateral is
             // right of our carriageway - for oncoming cars their right is our left).
@@ -863,6 +923,319 @@ public class TrafficManager : NetworkBehaviour
         return float.MaxValue;
     }
 
+    // --- Server: bumps ---
+
+    private static void SetYaw(ref Car car, float yaw, float spin)
+    {
+        car.yaw = (sbyte)Mathf.Clamp(Mathf.RoundToInt(yaw / 1.5f), -127, 127);
+        car.spin = (sbyte)Mathf.Clamp(Mathf.RoundToInt(spin / 4f), -127, 127);
+    }
+
+    // Each car's box where it is now (flat, its middle at half its height) and how it's moving,
+    // then the players' vehicles against them, and a car that's sliding against the others.
+    private void Collide(RoadGenerator road, float dt)
+    {
+        for (int i = 0; i < sim.Length; i++)
+        {
+            Car car = sim[i];
+            Vector3 direction = Vector3.forward;
+            boxValid[i] = car.Active && road.SampleRoute(car.distance, out boxCenter[i], out direction);
+            if (!boxValid[i])
+                continue;
+            Vector3 right = Vector3.Cross(Vector3.up, direction);
+            boxCenter[i] += right * car.lateral + Vector3.up * (Sizes[car.model].z * 0.5f);
+            boxForward[i] = Quaternion.AngleAxis(crashYaw[i], Vector3.up) * (direction * car.direction);
+            boxRight[i] = Vector3.Cross(Vector3.up, boxForward[i]);
+            boxVelocity[i] = direction * (car.speed * car.direction) + right * lateralSpeed[i];
+        }
+
+        foreach (Obstacle o in obstacles)
+        {
+            if (o.vehicle == null)
+                continue;
+            float mass = o.vehicle.TotalMass > 1f ? o.vehicle.TotalMass : 12000f;
+            for (int i = 0; i < sim.Length; i++)
+            {
+                if (!boxValid[i])
+                    continue;
+                Vector3 size = Sizes[sim[i].model];
+                Vector3 offset = boxCenter[i] - o.center;
+                float reach = o.reach + size.x * 0.5f + 3f;
+                if (offset.x * offset.x + offset.z * offset.z > reach * reach || Mathf.Abs(offset.y) > 4f)
+                    continue;
+                Vector3 closing = boxVelocity[i] - o.velocity;
+                // A step's worth of closing to spare: knocked before the boxes touch, so the bus
+                // doesn't meet a kinematic body (an unmoving wall) first.
+                float margin = 0.15f + closing.magnitude * dt * 1.5f;
+                if (!Overlap(o.center, o.forward, o.right, o.halfLength + margin, o.halfWidth + margin,
+                             boxCenter[i], boxForward[i], boxRight[i], size.x * 0.5f, size.y * 0.5f, out Vector3 normal))
+                    continue;
+                Vector3 contact = ClosestOnBox(o.center, o.forward, o.right, o.halfLength, o.halfWidth, boxCenter[i]);
+                Vector3 impulse = Bump(i, normal, contact, closing, mass);
+                if (impulse != Vector3.zero)
+                    o.vehicle.Knock(-impulse, contact);
+            }
+        }
+
+        for (int i = 0; i < sim.Length; i++)
+        {
+            if (!boxValid[i] || crash[i] != Crash.Sliding)
+                continue;
+            Vector3 size = Sizes[sim[i].model];
+            for (int j = 0; j < sim.Length; j++)
+            {
+                if (j == i || !boxValid[j])
+                    continue;
+                Vector3 other = Sizes[sim[j].model];
+                Vector3 offset = boxCenter[j] - boxCenter[i];
+                float reach = (size.x + other.x) * 0.5f + 2f;
+                if (offset.x * offset.x + offset.z * offset.z > reach * reach || Mathf.Abs(offset.y) > 4f)
+                    continue;
+                Vector3 closing = boxVelocity[j] - boxVelocity[i];
+                float margin = 0.1f + closing.magnitude * dt * 1.5f;
+                if (!Overlap(boxCenter[i], boxForward[i], boxRight[i], size.x * 0.5f + margin, size.y * 0.5f + margin,
+                             boxCenter[j], boxForward[j], boxRight[j], other.x * 0.5f, other.y * 0.5f, out Vector3 normal))
+                    continue;
+                Vector3 contact = ClosestOnBox(boxCenter[i], boxForward[i], boxRight[i], size.x * 0.5f, size.y * 0.5f, boxCenter[j]);
+                Vector3 impulse = Bump(j, normal, contact, closing, Masses[sim[i].model]);
+                if (impulse != Vector3.zero)
+                    Push(i, -impulse, contact);
+            }
+        }
+    }
+
+    // Two flat boxes (middle, forward, right, half length, half width) overlapping, seen from
+    // above; 'normal' the way to push the second off the first (the axis they overlap least on).
+    private static bool Overlap(Vector3 aCenter, Vector3 aForward, Vector3 aRight, float aHalfLength, float aHalfWidth,
+                                Vector3 bCenter, Vector3 bForward, Vector3 bRight, float bHalfLength, float bHalfWidth, out Vector3 normal)
+    {
+        normal = Vector3.zero;
+        Vector3 d = bCenter - aCenter;
+        d.y = 0f;
+        float least = float.MaxValue;
+        Vector3 axis0 = Flat(aForward), axis1 = Flat(aRight), axis2 = Flat(bForward), axis3 = Flat(bRight);
+        for (int k = 0; k < 4; k++)
+        {
+            Vector3 axis = k == 0 ? axis0 : k == 1 ? axis1 : k == 2 ? axis2 : axis3;
+            float a = aHalfLength * Mathf.Abs(Vector3.Dot(axis0, axis)) + aHalfWidth * Mathf.Abs(Vector3.Dot(axis1, axis));
+            float b = bHalfLength * Mathf.Abs(Vector3.Dot(axis2, axis)) + bHalfWidth * Mathf.Abs(Vector3.Dot(axis3, axis));
+            float apart = Vector3.Dot(d, axis);
+            float overlap = a + b - Mathf.Abs(apart);
+            if (overlap <= 0f)
+                return false;
+            if (overlap < least)
+            {
+                least = overlap;
+                normal = apart >= 0f ? axis : -axis;
+            }
+        }
+        return true;
+    }
+
+    private static Vector3 Flat(Vector3 v)
+    {
+        v.y = 0f;
+        return v.sqrMagnitude > 1e-6f ? v.normalized : Vector3.forward;
+    }
+
+    // The point of a flat box nearest 'point' (at the point's height).
+    private static Vector3 ClosestOnBox(Vector3 center, Vector3 forward, Vector3 right, float halfLength, float halfWidth, Vector3 point)
+    {
+        Vector3 d = point - center;
+        forward = Flat(forward);
+        right = Flat(right);
+        float along = Mathf.Clamp(Vector3.Dot(d, forward), -halfLength, halfLength);
+        float across = Mathf.Clamp(Vector3.Dot(d, right), -halfWidth, halfWidth);
+        Vector3 at = center + forward * along + right * across;
+        at.y = point.y;
+        return at;
+    }
+
+    // Car i hit by something of 'otherMass' kg: 'normal' pushes it away, 'closing' is its
+    // velocity less the other's. A little bounce, the scrape along the touching faces, and the
+    // spin from where it was hit. Returns the impulse it took (N·s; zero when they weren't
+    // closing), for the other to take the opposite.
+    private Vector3 Bump(int i, Vector3 normal, Vector3 contact, Vector3 closing, float otherMass)
+    {
+        float into = Vector3.Dot(closing, normal);
+        if (into > -0.3f)
+            return Vector3.zero;
+        float mass = Masses[sim[i].model];
+        float shared = 1f / (1f / mass + 1f / otherMass);
+        const float restitution = 0.2f;
+        float j = -(1f + restitution) * into * shared;
+        Vector3 impulse = normal * j;
+        Vector3 scrape = closing - normal * into;
+        scrape.y = 0f;
+        if (scrape.sqrMagnitude > 0.01f)
+            impulse -= scrape.normalized * Mathf.Min(0.35f * j, scrape.magnitude * shared);
+        Push(i, impulse, contact);
+        if (Time.time - crashSoundAt[i] > 0.35f)
+        {
+            crashSoundAt[i] = Time.time;
+            CrashRpc(WorldOrigin.ToRoute(contact), Mathf.InverseLerp(0.3f, 14f, -into));
+        }
+        return impulse;
+    }
+
+    // Car i takes 'impulse' at 'contact': its speed along and across the road changes, it
+    // starts to spin (the box's moment of inertia about its middle), and it's out of control.
+    private void Push(int i, Vector3 impulse, Vector3 contact)
+    {
+        Car car = sim[i];
+        Vector3 size = Sizes[car.model];
+        float mass = Masses[car.model];
+        Vector3 change = impulse / mass;
+        Vector3 roadAlong = Quaternion.AngleAxis(-crashYaw[i], Vector3.up) * boxForward[i] * car.direction;
+        Vector3 roadRight = Vector3.Cross(Vector3.up, roadAlong);
+        car.speed += Vector3.Dot(change, roadAlong) * car.direction;
+        lateralSpeed[i] += Vector3.Dot(change, roadRight);
+        Vector3 arm = contact - boxCenter[i];
+        arm.y = 0f;
+        float inertia = mass * (size.x * size.x + size.y * size.y) / 12f;
+        crashSpin[i] = Mathf.Clamp(crashSpin[i] + Vector3.Cross(arm, impulse).y / inertia * Mathf.Rad2Deg, -400f, 400f);
+        boxVelocity[i] += change;
+        crash[i] = Crash.Sliding;
+        signalFor[i] = 0f;
+        sim[i] = car;
+        nextSync = 0f; // to everyone now, not at the next update
+    }
+
+    // Sliding: the tires dragging it to a stop (harder across than along - the driver's on the
+    // brakes) and the spin dying away, kept on its carriageway by the shoulder's guardrail and
+    // the median. Stopped: a few seconds with the hazards on, then back into the nearest lane.
+    private void Tumble(RoadGenerator road, int i, ref Car car, float dt)
+    {
+        bool forward = car.direction > 0;
+        if (crash[i] == Crash.Dazed)
+        {
+            car.speed = 0f;
+            lateralSpeed[i] = 0f;
+            car.across = 0;
+            crashTimer[i] -= dt;
+            car.flags = (byte)(FlagBrake | FlagSignalLeft | FlagSignalRight | (hornFor[i] > 0f ? FlagHorn : 0));
+            hornFor[i] = Mathf.Max(0f, hornFor[i] - dt);
+            if (crashTimer[i] <= 0f)
+            {
+                crash[i] = Crash.Rejoining;
+                float slowLane = forward ? OurSlowLane : OncomingSlowLane, fastLane = forward ? OurFastLane : OncomingFastLane;
+                float lane = Mathf.Abs(car.lateral - slowLane) < Mathf.Abs(car.lateral - fastLane) ? slowLane : fastLane;
+                targetLateral[i] = pendingLane[i] = lane;
+                signalFor[i] = -3f; // no thought of changing lanes until it's going again
+            }
+            SetYaw(ref car, crashYaw[i], 0f);
+            return;
+        }
+
+        float grip = Mathf.Clamp(WorldEnvironment.RoadGrip, 0.3f, 1f);
+        // Its velocity on the road (x across, + right; y along the route) split along and
+        // across its body.
+        float heading = ((forward ? 0f : 180f) + crashYaw[i]) * Mathf.Deg2Rad;
+        Vector2 velocity = new Vector2(lateralSpeed[i], car.speed * car.direction);
+        Vector2 nose = new Vector2(Mathf.Sin(heading), Mathf.Cos(heading));
+        Vector2 side = new Vector2(nose.y, -nose.x);
+        float along = Mathf.MoveTowards(Vector2.Dot(velocity, nose), 0f, 4.5f * grip * dt);
+        float across = Mathf.MoveTowards(Vector2.Dot(velocity, side), 0f, 8f * grip * dt);
+        velocity = nose * along + side * across;
+        crashSpin[i] = Mathf.MoveTowards(crashSpin[i], 0f, (100f + 1.5f * Mathf.Abs(crashSpin[i])) * grip * dt);
+        crashYaw[i] = Mathf.DeltaAngle(0f, crashYaw[i] + crashSpin[i] * dt);
+        car.lateral += velocity.x * dt;
+
+        // Off the edge of its carriageway (as far as its corners reach, turned as it is):
+        // back, with a little bounce and the spin knocked out of it.
+        Vector3 size = Sizes[car.model];
+        float yaw = crashYaw[i] * Mathf.Deg2Rad;
+        float halfSpan = Mathf.Abs(Mathf.Sin(yaw)) * size.x * 0.5f + Mathf.Abs(Mathf.Cos(yaw)) * size.y * 0.5f;
+        float low = (forward ? -6f : -26.6f) + halfSpan;
+        float high = (forward ? road.RightEdgeAt(car.distance) + 0.6f : -14f) - halfSpan;
+        if (car.lateral < low || car.lateral > high)
+        {
+            car.lateral = Mathf.Clamp(car.lateral, low, Mathf.Max(low, high));
+            velocity.x = -velocity.x * 0.3f;
+            velocity.y *= 0.85f;
+            crashSpin[i] *= 0.6f;
+        }
+        lateralSpeed[i] = velocity.x;
+        car.speed = velocity.y * car.direction;
+        car.across = (short)Mathf.Clamp(Mathf.RoundToInt(velocity.x / 0.02f), -32000, 32000);
+        car.flags = (byte)(FlagBrake | FlagSliding);
+        SetYaw(ref car, crashYaw[i], crashSpin[i]);
+
+        if (velocity.sqrMagnitude < 0.4f * 0.4f && Mathf.Abs(crashSpin[i]) < 15f)
+        {
+            crash[i] = Crash.Dazed;
+            crashTimer[i] = Random.Range(2.5f, 4.5f);
+            crashSpin[i] = 0f;
+            hornFor[i] = Random.value < 0.6f ? 1f : 0f; // the driver lets you know
+            car.speed = 0f;
+            lateralSpeed[i] = 0f;
+            car.across = 0;
+            SetYaw(ref car, crashYaw[i], 0f);
+        }
+    }
+
+    // Every peer: the crunch of a bump where it happened (louder, and with breaking glass, the
+    // harder it was).
+    private static AudioClip[] crashClips;
+
+    [Rpc(SendTo.ClientsAndHost)]
+    private void CrashRpc(Vector3 inRoute, float strength)
+    {
+        if (closing)
+            return;
+        Vector3 point = WorldOrigin.ToWorld(inRoute);
+        Camera camera = Camera.main;
+        if (camera != null && (camera.transform.position - point).sqrMagnitude > 200f * 200f)
+            return;
+        if (crashClips == null || crashClips[0] == null) // gone with the scene
+            crashClips = new[] { BuildCrash("TrafficBump", 0.35f, false, 7101), BuildCrash("TrafficCrash", 0.9f, true, 7102) };
+        AudioClip clip = crashClips[strength > 0.35f ? 1 : 0];
+        GameObject soundObject = new GameObject("TrafficCrash");
+        soundObject.transform.position = point;
+        AudioSource source = soundObject.AddComponent<AudioSource>();
+        source.clip = clip;
+        source.playOnAwake = false;
+        source.spatialBlend = 1f;
+        source.dopplerLevel = 0f;
+        source.rolloffMode = AudioRolloffMode.Logarithmic;
+        source.minDistance = 8f;
+        source.maxDistance = 200f;
+        source.volume = Mathf.Lerp(0.45f, 1f, strength);
+        source.pitch = Random.Range(0.9f, 1.08f);
+        source.Play();
+        Destroy(soundObject, clip.length / source.pitch + 0.1f);
+    }
+
+    // A thump of panels meeting under a burst of crumpling metal; the hard one longer, with
+    // glass tinkling down after it.
+    private static AudioClip BuildCrash(string name, float seconds, bool glass, int seed)
+    {
+        int rate = ProceduralAudio.SampleRate;
+        int length = Mathf.RoundToInt(seconds * rate);
+        var random = new System.Random(seed);
+        float[] metal = ProceduralAudio.BandNoise(length, 150f, 3500f, random);
+        float[] shards = glass ? ProceduralAudio.BandNoise(length, 3000f, 9000f, random) : null;
+        float[] samples = new float[length];
+        float crumple = glass ? 0.16f : 0.06f;
+        for (int i = 0; i < length; i++)
+        {
+            float t = (float)i / rate;
+            float attack = Mathf.Clamp01(t / 0.002f);
+            float release = Mathf.Clamp01((seconds - t) / 0.05f);
+            float thump = Mathf.Sin(2f * Mathf.PI * 48f * t) * Mathf.Exp(-t / 0.12f) * 1.6f;
+            float value = metal[i] * Mathf.Exp(-t / crumple) * (1f + 0.6f * Mathf.Sin(2f * Mathf.PI * 23f * t)) + thump;
+            if (shards != null && t > 0.08f)
+            {
+                // Pieces falling: short bright bursts, thinning out.
+                float tick = Mathf.Repeat(t * 37f + Mathf.Sin(t * 11f) * 3f, 1f);
+                value += shards[i] * Mathf.Exp(-tick / 0.08f) * Mathf.Exp(-(t - 0.08f) / 0.3f) * 0.7f;
+            }
+            samples[i] = value * attack * release;
+        }
+        return ProceduralAudio.ToClip(name, samples, 0.85f);
+    }
+
+
     // No car (or the bus) in 'lane' from 'behind' meters back to 'ahead' meters on - the bus
     // both where it is along the route and where it really stands.
     // How far this car can go in 'lane' before a wreck standing in it (TripManager's incident,
@@ -1008,6 +1381,8 @@ public class TrafficManager : NetworkBehaviour
         yieldFor[index] = keepRightFor[index] = courtesyFor[index] = flashFor[index] = hornFor[index] = blockedFor[index] = 0f;
         hornCooldown[index] = 0f;
         flashedAtBeam[index] = false;
+        crash[index] = Crash.None;
+        crashYaw[index] = crashSpin[index] = crashTimer[index] = 0f;
         drift[index] = Random.Range(0f, 100f);
         signalFor[index] = 0f;
         pendingLane[index] = lane;
@@ -1129,7 +1504,9 @@ public class TrafficManager : NetworkBehaviour
                 sirenClip = BuildSiren();
             GameObject sirenObject = new GameObject("TrafficSiren");
             sirenObject.transform.SetParent(transform, false);
-            sirenVoice = ProceduralAudio.AddLoopSource(sirenObject, sirenClip, 25f, 600f);
+            // Full only close by (12 m) and down from there: at 25 m it used to be as loud as
+            // alongside, and it drowned everything out.
+            sirenVoice = ProceduralAudio.AddLoopSource(sirenObject, sirenClip, 12f, 600f);
             sirenVoice.dopplerLevel = 1f;
             sirenVoice.volume = 0f;
         }
@@ -1164,7 +1541,7 @@ public class TrafficManager : NetworkBehaviour
             sirenVoice.Play();
         // A police car's is quicker than an ambulance's.
         sirenVoice.pitch = loudest.model == (byte)Model.PoliceCar ? 1.35f : 1f;
-        sirenVoice.volume = 0.55f;
+        sirenVoice.volume = 0.3f * GameAudio.EffectsVolume;
     }
 
     // A wail: the tone sweeping up and back down over 2 s (whole cycles, so it loops), with a
@@ -1298,7 +1675,7 @@ public class TrafficManager : NetworkBehaviour
                 voice.Play();
             }
             int index = shown.IndexOf(view);
-            float speed = index >= 0 && cars != null && index < cars.Count ? cars[index].speed : 20f;
+            float speed = index >= 0 && cars != null && index < cars.Count ? Mathf.Abs(cars[index].speed) : 20f;
             voice.pitch = (truck ? 0.7f : 0.8f) + speed / 40f;
             voice.volume = voiceVolume * Mathf.Clamp01(0.25f + speed / 25f);
         }
@@ -1430,7 +1807,9 @@ public class TrafficManager : NetworkBehaviour
 
         for (int i = 0; i < cars.Count; i++)
         {
-            Car car = cars[i];
+            // The server shows its own cars as they are this step (a bump has to move them at
+            // once, not up to a sync later - meanwhile they'd stand in the bus's way).
+            Car car = IsServer && sim != null && i < sim.Length ? sim[i] : cars[i];
             Shown view = shown[i];
             if (!car.Active)
             {
@@ -1499,6 +1878,18 @@ public class TrafficManager : NetworkBehaviour
             view.lateralRate = Mathf.MoveTowards(view.lateralRate, car.LateralSpeed, 2f * dt);
             float lateralRate = view.lateralRate;
             view.lastLateral = view.lateral;
+            // Turned by a bump: the server's angle carried on at its spin, followed smoothly.
+            if (teleport || car.yaw != view.netYawRaw)
+            {
+                view.netYawRaw = car.yaw;
+                view.netYaw = car.Yaw;
+            }
+            else
+            {
+                view.netYaw += car.Spin * dt;
+            }
+            view.yaw = teleport ? view.netYaw : Mathf.LerpAngle(view.yaw, view.netYaw, 1f - Mathf.Exp(-10f * dt));
+            bool sliding = (car.flags & FlagSliding) != 0;
 
             if (!road.SampleRoute(view.distance, out Vector3 center, out Vector3 direction))
                 continue;
@@ -1508,9 +1899,37 @@ public class TrafficManager : NetworkBehaviour
                 heading = (ahead + right * view.lateral) - (center + right * view.lateral); // follows the climb
             Vector3 position = center + right * view.lateral + Vector3.up * 0.02f;
             // Nose turned a little into a lane change (the sideways rate over the speed).
-            if (car.speed > 1f && heading.sqrMagnitude > 0.01f)
+            if (!sliding && car.speed > 1f && heading.sqrMagnitude > 0.01f)
                 heading = heading.normalized + right * (lateralRate / car.speed);
             Quaternion rotation = Quaternion.LookRotation(heading.sqrMagnitude > 0.01f ? heading : direction * car.direction, Vector3.up);
+            if (view.yaw != 0f)
+                rotation = Quaternion.AngleAxis(view.yaw, Vector3.up) * rotation;
+
+            // Its tires squealing (UpdateSqueals): knocked into a slide, or stopping as hard as it
+            // can (an emergency stop, above 6.5 m/s²). Its slowing measured against its speed
+            // trailing a quarter second behind - a peer's speed steps 5 times a second, and step by
+            // step any braking would read as a crash stop.
+            const float trail = 0.25f;
+            if (teleport)
+                view.squealSpeed = car.speed;
+            // Knocked sliding: its wheels locked, the tread rubbing at the car's own speed - a skid
+            // fast, a squeal as it slows. An emergency stop: the anti-lock holding it at the peak.
+            float squealTarget = 0f;
+            float rubbing = new Vector2(car.speed, car.LateralSpeed).magnitude;
+            if ((car.flags & FlagSliding) != 0)
+            {
+                squealTarget = Mathf.InverseLerp(0.5f, 6f, rubbing);
+                view.squealSlip = 1f + 1.8f * squealTarget;
+                view.squealRub = rubbing;
+            }
+            else if (car.speed > 4f && (car.speed - view.squealSpeed) / trail < -6.5f)
+            {
+                squealTarget = 0.45f;
+                view.squealSlip = 1.2f;
+                view.squealRub = 1.5f;
+            }
+            view.squealSpeed = Mathf.Lerp(view.squealSpeed, car.speed, 1f - Mathf.Exp(-dt / trail));
+            view.squeal = Mathf.MoveTowards(view.squeal, squealTarget, dt * (squealTarget > view.squeal ? 6f : 2.5f));
 
             // The ride: dips braking, squats pulling away, leans out of curves.
             if (view.tilt != null && dt > 0f && near)
@@ -1552,6 +1971,50 @@ public class TrafficManager : NetworkBehaviour
                 view.lastSpeed = car.speed;
                 view.lastHeading = Vector3.zero;
             }
+        }
+        UpdateSqueals();
+    }
+
+    // The tire noise (the players' vehicles' own, TireSoundMixer) on the few squealing cars nearest
+    // the listener, moved to them as they come and go.
+    private const int SquealCount = 3;
+    private readonly List<TireSoundMixer> squeals = new List<TireSoundMixer>();
+
+    private void UpdateSqueals()
+    {
+        if (closing)
+            return;
+        while (squeals.Count < SquealCount)
+            squeals.Add(new TireSoundMixer(transform, "TrafficTire"));
+        Camera camera = Camera.main;
+        var loudest = new List<(float score, Shown view)>();
+        if (camera != null)
+        {
+            foreach (Shown view in shown)
+            {
+                if (view.root == null || !view.root.activeSelf || view.squeal < 0.03f)
+                    continue;
+                float distance = Vector3.Distance(camera.transform.position, view.root.transform.position);
+                if (distance < 150f)
+                    loudest.Add((view.squeal / Mathf.Max(5f, distance), view));
+            }
+            loudest.Sort((x, y) => y.score.CompareTo(x.score));
+        }
+        float dt = Time.fixedDeltaTime;
+        for (int i = 0; i < squeals.Count; i++)
+        {
+            TireSoundMixer mixer = squeals[i];
+            if (i >= loudest.Count)
+            {
+                if (mixer.Loudness > 0f)
+                    mixer.Silence();
+                continue;
+            }
+            Shown view = loudest[i].view;
+            mixer.MoveTo(view.root.transform, new Vector3(0f, 0.3f, 0f));
+            // Faded with the car's own squeal (its slip eases back toward the grip as it dies).
+            float slip = Mathf.Lerp(0.5f, view.squealSlip, view.squeal);
+            mixer.Update(slip, view.squealRub * view.squeal, 1f, 4, IsHeavy(view.model), GameAudio.EffectsVolume, dt);
         }
     }
 

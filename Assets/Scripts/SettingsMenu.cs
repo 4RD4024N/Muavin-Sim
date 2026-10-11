@@ -4,8 +4,9 @@ using UnityEngine.InputSystem;
 using UnityEngine.UI;
 
 // Two panels on one canvas:
-//   ESC - the game's settings (mouse, volumes, first-person field of view, third-person camera
-//         distance) with resume, the controls card, back to the main menu and quit;
+//   ESC - the game's settings (mouse, volumes, the sound output and the microphone, first-person
+//         field of view, third-person camera distance) with resume, the controls card, back to
+//         the main menu and quit;
 //   P   - the developer tools (weather and time, career, bus and road shortcuts, FPS).
 public class SettingsMenu : MonoBehaviour
 {
@@ -29,7 +30,6 @@ public class SettingsMenu : MonoBehaviour
     [SerializeField] private Slider distanceSlider;
     [SerializeField] private Text distanceValueText;
     [SerializeField] private Button headBobButton;
-    private Button tireModelButton;
     private Button graphicsButton;
     private Button shaderRecordButton;
     private Button perfButton;
@@ -83,7 +83,7 @@ public class SettingsMenu : MonoBehaviour
 
         float savedSensitivity = PlayerPrefs.GetFloat(SensitivityPrefKey, 3f);
         float savedVolume = PlayerPrefs.GetFloat(VolumePrefKey, 1f);
-        AudioListener.volume = savedVolume;
+        AudioDevices.SetMasterVolume(savedVolume);
 
         Setup(sensitivitySlider, 0.1f, 10f, savedSensitivity, OnSensitivityChanged);
         Setup(volumeSlider, 0f, 1f, savedVolume, OnVolumeChanged);
@@ -107,12 +107,6 @@ public class SettingsMenu : MonoBehaviour
         headBobButton?.onClick.AddListener(() => { PlayerController.HeadBob = !PlayerController.HeadBob; UpdateLabels(); });
         if (headBobButton != null)
         {
-            // Added after the scene's card was built: the tire model (TireModel).
-            tireModelButton = Instantiate(headBobButton.gameObject, headBobButton.transform.parent).GetComponent<Button>();
-            tireModelButton.transform.SetSiblingIndex(headBobButton.transform.GetSiblingIndex() + 1);
-            tireModelButton.onClick.RemoveAllListeners();
-            tireModelButton.onClick.AddListener(() => { TireModel.Advanced = !TireModel.Advanced; UpdateLabels(); });
-
             // The graphics quality (GraphicsQuality): Düşük / Orta / Yüksek, in turn.
             graphicsButton = Instantiate(headBobButton.gameObject, headBobButton.transform.parent).GetComponent<Button>();
             graphicsButton.transform.SetSiblingIndex(headBobButton.transform.GetSiblingIndex());
@@ -121,6 +115,7 @@ public class SettingsMenu : MonoBehaviour
         }
         namesButton?.onClick.AddListener(() => { PlayerNetInfo.ShowNames = !PlayerNetInfo.ShowNames; UpdateLabels(); });
         settingsCard = settingsRoot.transform.Find("SettingsCard") as RectTransform;
+        AddDeviceButtons();
         playerList = PlayerListPanel.Build(settingsRoot.transform, new Vector2(320f, 0f), new Vector2(600f, 880f));
         resumeButton?.onClick.AddListener(CloseAll);
         controlsButton?.onClick.AddListener(() => { CloseAll(); ControlsHelp.Show(); });
@@ -186,6 +181,58 @@ public class SettingsMenu : MonoBehaviour
         MakeScrollable(devRoot.transform.Find("DevCard") as RectTransform, 840f);
         MakeScrollable(settingsCard, 860f); // with the Steam button it may not fit either
         UpdateLabels();
+    }
+
+    // The sound devices (AudioDevices), under the volumes: a click goes to the next one. The
+    // microphone's row shows its level while the card is open - to see it hears you.
+    private Button outputButton, inputButton;
+
+    private void AddDeviceButtons()
+    {
+        if (headBobButton == null || effectsSlider == null || settingsCard == null)
+            return;
+        Transform row = effectsSlider.transform;
+        while (row.parent != null && row.parent != settingsCard)
+            row = row.parent;
+        if (row.parent != settingsCard)
+            return;
+        outputButton = CloneButton(headBobButton, "");
+        outputButton.transform.SetSiblingIndex(row.GetSiblingIndex() + 1);
+        outputButton.onClick.AddListener(() =>
+        {
+            var devices = AudioDevices.Outputs;
+            int at = devices.FindIndex(device => device.Id == AudioDevices.OutputId); // -1: Windows' default
+            AudioDevices.SelectOutput(at + 1 < devices.Count ? devices[at + 1].Id : "");
+            UpdateLabels();
+        });
+        inputButton = CloneButton(headBobButton, "");
+        inputButton.transform.SetSiblingIndex(outputButton.transform.GetSiblingIndex() + 1);
+        inputButton.onClick.AddListener(() =>
+        {
+            string[] devices = AudioDevices.Inputs;
+            if (devices.Length == 0)
+                return;
+            int at = System.Array.IndexOf(devices, AudioDevices.InputDevice);
+            AudioDevices.SelectInput(devices[(at + 1) % devices.Length]);
+            UpdateLabels();
+        });
+    }
+
+    private static string Short(string name, int most = 34) => name.Length <= most ? name : name.Substring(0, most - 1) + "…";
+
+    private void UpdateDeviceLabels()
+    {
+        Text output = outputButton != null ? outputButton.GetComponentInChildren<Text>() : null;
+        if (output != null)
+            output.text = $"Ses çıkışı: {Short(AudioDevices.OutputName)}";
+        Text input = inputButton != null ? inputButton.GetComponentInChildren<Text>() : null;
+        if (input != null)
+        {
+            string device = AudioDevices.InputDevice;
+            int bars = Mathf.RoundToInt(AudioDevices.MicLevel * 8f);
+            input.text = device == null ? "Mikrofon: bulunamadı"
+                : $"Mikrofon: {Short(device, 28)}  <color=#6BE38A>{new string('|', bars)}</color><color=#555A66>{new string('|', 8 - bars)}</color>";
+        }
     }
 
     // The scene's panel was built with "Güç -%20 / +%25": now 100 hp and 100 Nm at a time.
@@ -371,6 +418,8 @@ public class SettingsMenu : MonoBehaviour
 
         if (devRoot.activeSelf)
             RefreshDevTools();
+        if (settingsRoot.activeSelf)
+            UpdateDeviceLabels(); // the microphone's level, live
     }
 
     private static bool InGame => NetworkManager.Singleton != null && NetworkManager.Singleton.IsListening;
@@ -386,6 +435,13 @@ public class SettingsMenu : MonoBehaviour
     {
         settingsRoot.SetActive(root == settingsRoot);
         devRoot.SetActive(root == devRoot);
+        if (root == settingsRoot)
+        {
+            AudioDevices.RefreshOutputs(); // a headset plugged in since
+            AudioDevices.StartMicPreview();
+        }
+        else
+            AudioDevices.StopMicPreview();
         Cursor.lockState = CursorLockMode.None;
         Cursor.visible = true;
         // The in-game buttons only in the game - and the players beside the settings.
@@ -409,6 +465,7 @@ public class SettingsMenu : MonoBehaviour
 
     private void CloseAll()
     {
+        AudioDevices.StopMicPreview();
         settingsRoot.SetActive(false);
         devRoot.SetActive(false);
         // Back to the game - unless something under it still wants the mouse (the trip report).
@@ -431,7 +488,7 @@ public class SettingsMenu : MonoBehaviour
 
     private void OnVolumeChanged(float value)
     {
-        AudioListener.volume = value;
+        AudioDevices.SetMasterVolume(value);
         PlayerPrefs.SetFloat(VolumePrefKey, value);
         SaveVault.Commit(soon: true);
         UpdateLabels();
@@ -465,15 +522,13 @@ public class SettingsMenu : MonoBehaviour
         Text graphicsLabel = graphicsButton != null ? graphicsButton.GetComponentInChildren<Text>() : null;
         if (graphicsLabel != null)
             graphicsLabel.text = $"Grafik kalitesi: {GraphicsQuality.Name(GraphicsQuality.Current)}";
-        Text tireLabel = tireModelButton != null ? tireModelButton.GetComponentInChildren<Text>() : null;
-        if (tireLabel != null)
-            tireLabel.text = $"Lastik fiziği: {(TireModel.Advanced ? "Teker hızlı (deneysel)" : "Klasik")}";
         Text headBobLabel = headBobButton != null ? headBobButton.GetComponentInChildren<Text>() : null;
         if (headBobLabel != null)
             headBobLabel.text = $"Kafa sallanması: {(PlayerController.HeadBob ? "Açık" : "Kapalı")}";
         Text namesLabel = namesButton != null ? namesButton.GetComponentInChildren<Text>() : null;
         if (namesLabel != null)
             namesLabel.text = $"Oyuncu isimleri: {(PlayerNetInfo.ShowNames ? "Açık" : "Kapalı")}";
+        UpdateDeviceLabels();
     }
 
     // The previous / next bus of the catalog into service now (the host's: it's put in the

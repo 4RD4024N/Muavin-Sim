@@ -34,8 +34,9 @@ public class ControlsHelp : MonoBehaviour
     private const string Driving =
         "<b>Sürerken</b>\n" +
         "W - gaz   S - fren (geri vitese geçirmez)   A / D - direksiyon\n" +
-        "Dururken Ctrl: D → N (boş) → R (geri)   Shift: R → N → D\n" +
-        "Shift / Ctrl - vites büyüt / küçült (manuel)   M - otomatik vites\n" +
+        "Otobüs: D / N (boş) / R (geri) yalnız vites kolundan (koltuğun sağında): sol tık basılı ileri sürükle D → N → R, geri R → N → D\n" +
+        "Otobüs: Shift / Ctrl - ileri viteslerde büyüt / küçült (manuel)   M - otomatik vites\n" +
+        "Araba: Shift / Ctrl - vites büyüt / küçült; dururken Ctrl D → N → R, Shift R → N → D\n" +
         "C - hız sabitleyici (o anki hızı tutar; S ile kapanır)\n" +
         "Z / X - sol / sağ sinyal (durağa sağ, çıkarken sol)   K - korna\n" +
         "U - uzun / kısa far   Y - selektör (basılı tut); sol şeritteki öndeki araca K / Y: sağa geçip yol verir\n" +

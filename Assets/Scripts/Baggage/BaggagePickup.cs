@@ -201,15 +201,27 @@ public class BaggagePickup : NetworkBehaviour
 
     // --- Server: the trip hands bags out and takes them back ---
 
-    public void ServerAssign(short code, Vector3 groundPosition)
+    public void ServerAssign(short code, Vector3 position, Quaternion rotation)
     {
         if (!IsServer)
             return;
         stowedIn.Value = -1;
         deliveryCode.Value = code;
         pickup.ServerRelease();
-        pickup.ServerTeleport(groundPosition, Quaternion.Euler(0f, Random.Range(0f, 360f), 0f));
+        pickup.ServerTeleport(position, rotation);
         pickup.ServerSetFrozen(false);
+    }
+
+    // Its box (the collider, m): x across, y up, z along - for standing it on the ground.
+    public Vector3 Size
+    {
+        get
+        {
+            BoxCollider box = GetComponent<BoxCollider>();
+            if (box == null)
+                return new Vector3(0.45f, 0.6f, 0.3f);
+            return Vector3.Scale(box.size, transform.lossyScale);
+        }
     }
 
     // Out of play: no code, not stowed, frozen under the ground.

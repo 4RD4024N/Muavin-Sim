@@ -998,7 +998,7 @@ public class PlayerController : NetworkBehaviour
         if (puff != null)
             drawn.sharedMaterial = puff;
         hoseAudio = host.AddComponent<AudioSource>();
-        hoseAudio.clip = ProceduralAudio.AirHiss("HoseSpray", 1.5f, 1f, 600f, 6000f, 2244);
+        hoseAudio.clip = ProceduralAudio.HoseLoop("HoseSpray", 6f, 2244); // a seamless loop, not a burst played over and over
         hoseAudio.loop = true;
         hoseAudio.spatialBlend = 1f;
         hoseAudio.minDistance = 2f;
@@ -1090,6 +1090,8 @@ public class PlayerController : NetworkBehaviour
         }
         float before = bus.GlassDirtAverage;
         bus.ServerScrubGlass(at, glass.GlassHalfSize, ScrubRadius, brushFoamy.Value ? 0.2f : 0.07f);
+        if (brushFoamy.Value)
+            bus.ServerFoamGlass(at, glass.GlassHalfSize, ScrubRadius, 0.3f); // the shampoo stays on as foam till it's rinsed
         // The others see the brush's foam and hear it too (the scrubber's machine makes its own).
         float depth = glass.GlassDepth(at);
         Vector3 local = glass.GlassCenter + glass.GlassRight * at.x + glass.GlassUp * at.y + glass.GlassNormal * ((float.IsNaN(depth) ? 0f : depth) + 0.01f);
@@ -2882,8 +2884,12 @@ public class PlayerController : NetworkBehaviour
             if (cockpitView)
             {
                 // Placed with the bus in LateUpdate.
-                cockpitYaw = Mathf.Clamp(cockpitYaw + lookInput.x * mouseSensitivity, -cockpitMaxYaw, cockpitMaxYaw);
-                cockpitPitch = Mathf.Clamp(cockpitPitch - lookInput.y * mouseSensitivity, cockpitPitchRange.x, cockpitPitchRange.y);
+                // (Not while the mouse is moving the gear lever.)
+                if (dashDragged == null)
+                {
+                    cockpitYaw = Mathf.Clamp(cockpitYaw + lookInput.x * mouseSensitivity, -cockpitMaxYaw, cockpitMaxYaw);
+                    cockpitPitch = Mathf.Clamp(cockpitPitch - lookInput.y * mouseSensitivity, cockpitPitchRange.x, cockpitPitchRange.y);
+                }
                 UpdateDashSwitches();
                 return;
             }
@@ -3026,6 +3032,13 @@ public class PlayerController : NetworkBehaviour
     private DashPanel dashPanel;
     private DashPanel.Switch dashAimed;
     private Vehicle dashVehicle;
+    // The gear lever held with the left button: the view holds still and the mouse moves it, a
+    // notch per DashNotchPixels forward (toward R) or back (toward D). The drag so far (+
+    // forward), and the way it was last refused (not tried again until it eases off).
+    private DashPanel.Switch dashDragged;
+    private float dashDrag;
+    private int dashRefused;
+    private const float DashNotchPixels = 70f;
 
     private void UpdateDashSwitches()
     {
@@ -3034,14 +3047,27 @@ public class PlayerController : NetworkBehaviour
             dashPanel.Highlight(null);
         dashPanel = panel;
         dashVehicle = drivingVehicle;
+        Mouse mouse = Mouse.current;
+        if (dashDragged != null && (panel == null || mouse == null || !mouse.leftButton.isPressed))
+            EndDashDrag();
+        if (dashDragged != null)
+        {
+            DragGearLever(panel, mouse);
+            return;
+        }
         dashAimed = panel != null && cameraTransform != null ? panel.Aim(cameraTransform.position, cameraTransform.forward) : null;
         panel?.Highlight(dashAimed);
         drivingVehicle.DashScrollCaptured = dashAimed != null && dashAimed.Kind == DashPanel.Kind.Knob;
 
-        Mouse mouse = Mouse.current;
         if (dashAimed != null && mouse != null)
         {
-            if (mouse.leftButton.wasPressedThisFrame)
+            if (mouse.leftButton.wasPressedThisFrame && dashAimed.Kind == DashPanel.Kind.Shifter)
+            {
+                dashDragged = dashAimed;
+                dashDrag = 0f;
+                dashRefused = 0;
+            }
+            else if (mouse.leftButton.wasPressedThisFrame)
                 panel.Press(dashAimed, 1, true);
             float scroll = mouse.scroll.ReadValue().y;
             if (dashAimed.Kind == DashPanel.Kind.Knob && Mathf.Abs(scroll) > 0.1f && !ZoomHeld)
@@ -3055,8 +3081,45 @@ public class PlayerController : NetworkBehaviour
             interactionPromptText.text = AimHud.Style(panel.PromptFor(dashAimed));
     }
 
+    private void DragGearLever(DashPanel panel, Mouse mouse)
+    {
+        dashAimed = dashDragged;
+        panel.Highlight(dashAimed);
+        dashDrag += mouse.delta.ReadValue().y;
+        int step = dashDrag >= DashNotchPixels ? -1 : dashDrag <= -DashNotchPixels ? 1 : 0;
+        if (step != 0)
+        {
+            if (step != dashRefused && panel.Shift(dashDragged, step))
+            {
+                dashDrag += step * DashNotchPixels;
+                dashRefused = 0;
+            }
+            else
+            {
+                dashRefused = step;
+                dashDrag = Mathf.Clamp(dashDrag, -DashNotchPixels, DashNotchPixels);
+            }
+        }
+        if (Mathf.Abs(dashDrag) < DashNotchPixels * 0.5f)
+            dashRefused = 0;
+        panel.Lean(dashDragged, -dashDrag / DashNotchPixels);
+        if (interactionPromptRoot != null && !interactionPromptRoot.activeSelf)
+            interactionPromptRoot.SetActive(true);
+        if (interactionPromptText != null)
+            interactionPromptText.text = AimHud.Style(panel.PromptFor(dashAimed));
+    }
+
+    private void EndDashDrag()
+    {
+        dashPanel?.Lean(dashDragged, 0f);
+        dashDragged = null;
+        dashDrag = 0f;
+    }
+
     private void ClearDashAim()
     {
+        if (dashDragged != null)
+            EndDashDrag();
         if (dashPanel == null && dashAimed == null)
             return;
         dashPanel?.Highlight(null);
@@ -3323,6 +3386,12 @@ public class PlayerController : NetworkBehaviour
         RaycastHit[] hits = Physics.RaycastAll(origin, direction, interactRange, ~0, QueryTriggerInteraction.Collide);
         System.Array.Sort(hits, (a, b) => a.distance.CompareTo(b.distance));
 
+        // Seated passengers side by side: the ray from the aisle passes the aisle seat's one
+        // before reaching the window seat's - of those it passes through, the one whose body is
+        // nearest the line of sight is meant, not just the first.
+        PassengerTicketHolder bestPassenger = null;
+        float bestOff = float.MaxValue;
+        Interactable found = null;
         foreach (RaycastHit hit in hits)
         {
             Collider collider = hit.collider;
@@ -3332,26 +3401,45 @@ public class PlayerController : NetworkBehaviour
             if (collider.isTrigger)
             {
                 Interactable triggerInteractable = collider.GetComponent<Interactable>();
-                if (triggerInteractable != null && OnMySideOfTheShell(triggerInteractable, collider))
-                    return triggerInteractable;
-                continue; // (one on the far side of the bus's shell, seen through a window, isn't)
+                if (triggerInteractable == null || !OnMySideOfTheShell(triggerInteractable, collider))
+                    continue; // (one on the far side of the bus's shell, seen through a window, isn't)
+                if (triggerInteractable is PassengerTicketHolder seated)
+                {
+                    Vector3 body = collider.bounds.center + Vector3.up * 0.15f;
+                    float off = Vector3.Cross(direction, body - origin).magnitude;
+                    if (off < bestOff)
+                    {
+                        bestOff = off;
+                        bestPassenger = seated;
+                    }
+                    continue;
+                }
+                found = triggerInteractable;
+                break;
             }
+
+            // The seat rows' boxes (the bus's "Seats" colliders) are walked against but not aimed
+            // at: they cover the aisle seat right up to the window seat, so a passenger by the
+            // window could only be picked from the row ahead.
+            if (collider.name == "Seats" && collider.GetComponentInParent<Vehicle>() != null)
+                continue;
 
             Interactable interactable = collider.GetComponentInParent<Interactable>();
             if (interactable != null && !OnMySideOfTheShell(interactable, collider))
-                return null;
+                break;
 
             // Every bus collider (walls, seats, floor) belongs to the Vehicle, but only the
             // driver seat and the steering wheel offer driving - so it's taken from the cab,
             // never from outside.
             // (A car is got into from beside it: its whole body offers the driver's door.)
             if (interactable is Vehicle vehicle && !vehicle.IsCar && !vehicle.IsDriverSeatCollider(collider))
-                return null;
+                break;
 
-            return interactable;
+            found = interactable;
+            break;
         }
 
-        return null;
+        return bestPassenger != null ? bestPassenger : found;
     }
 
     // Never through the bus's shell (its windows and gaps have no colliders, and some trigger

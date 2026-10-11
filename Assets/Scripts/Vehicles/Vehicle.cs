@@ -22,7 +22,8 @@ public partial class Vehicle : Interactable
     [SerializeField] private VehicleDrivetrain drivetrain = new VehicleDrivetrain();
 
     [Header("Driving")]
-    [SerializeField] private float brakeForce = 60000f;    // newtons, shared by all wheels
+    [SerializeField] private float brakeForce = 60000f;    // newtons, shared by all wheels (a bus: from its mass, Awake)
+    private const float BusBrakeDeceleration = 5.5f;       // m/s², a coach's full service brake, empty
     [SerializeField] private float handbrakeForce = 40000f; // the dash's handbrake lever (DashPanel)
     // Door interlock: with the doors open the throttle is cut and this brake holds the bus,
     // like the door brake on real buses. F opens/closes the doors (driver).
@@ -49,7 +50,8 @@ public partial class Vehicle : Interactable
     // Speed-sensitive steering: the lock a held key reaches is cut so the turn it makes stays
     // under this sideways acceleration (m/s²) - full lock manoeuvring at a walk, a few degrees
     // at motorway speed, where a full turn of the old lock threw the bus (or a car) about.
-    [SerializeField] private float steerLateralAccel = 3f;
+    // (Set here, not in the prefabs: 3 m/s² cut the lock too hard at speed, then 5 - now 8.)
+    private float steerLateralAccel = 8f;
 
     [Header("Cruise control (C)")]
     [SerializeField] private float cruiseMinSpeed = 5f; // m/s, ~18 km/h
@@ -85,11 +87,12 @@ public partial class Vehicle : Interactable
     [SerializeField] private float maxSafeTilt = 20f;
 
     [Header("Staying on the ground")]
-    // Gravity multiplier while most wheels are off the ground, so a bump or crash can't
-    // leave the bus floating.
+    // Gravity multiplier once most wheels have been off the ground for 0.4 s, so a bump or crash
+    // can't leave the bus floating (KeepOnGround).
     [SerializeField] private float airborneGravityMultiplier = 3f;
-    // Upward speed cap: the suspension never needs more than this, so anything faster
-    // comes from a collision shove and gets cut off.
+    // Cap on the speed off the road (along the hull's up): the suspension never needs more
+    // than this, so anything faster comes from a collision shove and gets cut off. Climbing a
+    // grade doesn't count - that's along the road (KeepOnGround).
     [SerializeField] private float maxUpwardSpeed = 1.5f;
     // How fast the physics engine may push the hull out of something it overlaps. The
     // default is effectively unlimited, which turns a deep crash overlap into a launch.
@@ -280,6 +283,23 @@ public partial class Vehicle : Interactable
         halfWidth = Mathf.Abs(hullExtents.size.z * scale.z) * 0.5f;
         return true;
     }
+
+    // A bump from outside (a traffic car run into - TrafficManager, on the server): 'impulse'
+    // (N·s) at 'point', given to the body on the machine that drives it.
+    public void Knock(Vector3 impulse, Vector3 point)
+    {
+        if (SimulatesLocally)
+            body.AddForceAtPosition(impulse, point, ForceMode.Impulse);
+        else if (IsServer && IsSpawned)
+            KnockRpc(impulse, WorldOrigin.ToRoute(point));
+    }
+
+    [Rpc(SendTo.Owner)]
+    private void KnockRpc(Vector3 impulse, Vector3 inRoute)
+    {
+        if (SimulatesLocally)
+            body.AddForceAtPosition(impulse, WorldOrigin.ToWorld(inRoute), ForceMode.Impulse);
+    }
     // How it sounds and whether it's battery-driven: the car's own, or the bus's (BusCatalog).
     public BusCatalog.Voice Voice => car != null ? car.Spec.Voice : Spec.voice;
     public bool IsElectric => car == null && Spec.electric;
@@ -343,7 +363,7 @@ public partial class Vehicle : Interactable
         massPerBag = 0f;
         maxSpeed = 45f; // the steering's reference: at 160 km/h a fifth of the lock is left
         highSpeedSteerShare = 0.2f;
-        steerLateralAccel = 6f; // a car corners harder than a bus, but a held key at 120 km/h only bends it
+        steerLateralAccel = 14f; // a car corners harder than a bus; at speed a held key still turns it in firmly
         reverseMaxSpeed = 10f;
         dragArea = spec.DragArea;
         rollingResistance = 0.012f;
@@ -359,11 +379,19 @@ public partial class Vehicle : Interactable
         lateralGrip = 0.9f;
         differentialLock = 0f;
         suspensionFrequency = spec.SuspensionFrequency;
-        suspensionDamping = 0.45f;
-        pitchTransfer = 0.5f;
-        rollTransfer = 0.45f;
-        antiRollStiffness = 2.2f;
-        centerOfMassAboveAxles = 0.12f;
+        suspensionDamping = 0.7f; // a sports car's firm dampers: a shift or a stab of throttle settles at once, no bob
+        // The tires' forces at the ground: braking really loads the front, power the rear, a bend
+        // the outside wheels - and the load-sensitive tires feel it (the weight transfer is the
+        // handling). Along, the suspension's links take more than half of the pitch (a
+        // performance car's anti-dive and anti-squat): the load still moves, the body barely
+        // squats - with ~0.5 g of drive at 200 km/h it bobbed on every shift and throttle change.
+        pitchTransfer = 0.4f;
+        rollTransfer = 1f;
+        // A road car's roll: about 2.5-3° a g, its bars a third to a half of the roll stiffness
+        // (they were five times that, standing in for forces raised off the ground), its center
+        // of mass about 0.53 m up.
+        antiRollStiffness = 0.5f;
+        centerOfMassAboveAxles = 0.22f;
         retarderStages = 0;
         retarderMaxForce = 0f;
         // Past its peak a car's tire slides on with less grip (a drift holds) - a bus's doesn't.
@@ -505,6 +533,72 @@ public partial class Vehicle : Interactable
             return Mathf.Clamp01(Mathf.Abs(netDrivenSpin.Value - ground) / Mathf.Max(2f, Mathf.Abs(ground)));
         }
     }
+
+    // What its tires are doing, for their sound (TireSoundMixer) and marks (BusSkid): the hardest
+    // worked wheel's slip over its grip (1: the peak) and how fast its patch rubs the road, how
+    // hard that wheel is pressed down (1: its share), and how many wheels are past their grip.
+    // Worked out on the driver's machine, sent to the others packed in one value.
+    public struct TireSound
+    {
+        public float Slip, SlipSpeed, Load;
+        public int Sliding;
+        public bool Placed;     // Where is known (the driver's machine)
+        public Vector3 Where;   // that wheel, on the vehicle (its local space)
+    }
+
+    private readonly NetworkVariable<uint> netTireSound = new NetworkVariable<uint>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
+
+    public TireSound Tires
+    {
+        get
+        {
+            var sound = new TireSound();
+            if (!SimulatesLocally)
+            {
+                uint packed = netTireSound.Value;
+                sound.Slip = (packed & 0xFF) / 255f * 4f;
+                sound.SlipSpeed = ((packed >> 8) & 0xFF) / 8f;
+                sound.Load = ((packed >> 16) & 0xFF) / 100f;
+                sound.Sliding = (int)(packed >> 24);
+                return sound;
+            }
+            if (!spinModelOn || allWheels == null)
+                return sound;
+            float loudest = -1f;
+            foreach (VehicleWheel wheel in allWheels)
+            {
+                if (wheel == null)
+                    continue;
+                if (wheel.CombinedSlip > 1f)
+                    sound.Sliding++;
+                // The wheel to hear: the one rubbing hardest past its grip.
+                float worked = wheel.CombinedSlip * (0.3f + wheel.SlipSpeed);
+                if (worked > loudest)
+                {
+                    loudest = worked;
+                    sound.Slip = wheel.CombinedSlip;
+                    sound.SlipSpeed = wheel.SlipSpeed;
+                    sound.Load = wheel.LoadShare;
+                    sound.Placed = true;
+                    sound.Where = transform.InverseTransformPoint(wheel.transform.position);
+                }
+            }
+            return sound;
+        }
+    }
+
+    private static uint Pack(TireSound sound) =>
+        (uint)Mathf.Clamp(Mathf.RoundToInt(sound.Slip / 4f * 255f), 0, 255)
+        | (uint)Mathf.Clamp(Mathf.RoundToInt(sound.SlipSpeed * 8f), 0, 255) << 8
+        | (uint)Mathf.Clamp(Mathf.RoundToInt(sound.Load * 100f), 0, 255) << 16
+        | (uint)Mathf.Clamp(sound.Sliding, 0, 255) << 24;
+
+    // How hard the tires are sliding, 0-1 (the marks on the others' machines).
+    public float TireSlide => Mathf.Clamp01((Tires.Slip - 1f) / 1.5f);
+
+    // This machine works out its physics (its tires' own slides are real here).
+    public bool SimulatedHere => SimulatesLocally;
 
     [Header("ASR / ESP")]
     [SerializeField] private float espYawGain = 3f;          // 1/s: how hard it pulls a sliding bus straight
@@ -679,6 +773,24 @@ public partial class Vehicle : Interactable
                 gameObject.AddComponent<InstrumentCluster>();
             if (GetComponent<DashPanel>() == null)
                 gameObject.AddComponent<DashPanel>();
+        }
+        else if (body != null)
+        {
+            // A coach's service brake: about 0.55 g empty (less loaded - the passengers and bags
+            // add weight, not brake), against a car's ~1.3 g at the tires' grip. The prefab's
+            // fixed force gave an empty bus three quarters of a car's stop.
+            brakeForce = body.mass * BusBrakeDeceleration;
+            handbrakeForce = brakeForce * 0.6f;
+            // The front tires' extra grip propped up the old sideways model (the bus wouldn't
+            // turn); with the slip-angle tires a little more up front is all a coach needs.
+            steeredWheelGrip = 1.25f;
+            // The tires' forces at the ground, as they are: braking loads the front, a bend the
+            // outside wheels, and the body dives and leans with it (the tires stepped finely
+            // enough no longer need the forces raised toward the center of mass to stay steady).
+            // Along, a coach's air suspension links take a fifth of the pitch (anti-dive/squat).
+            pitchTransfer = 0.8f;
+            rollTransfer = 1f;
+            antiRollStiffness = 2.1f;
         }
         // The dash's switch panels and the cabin's climate, on every bus (also one spawned later).
         if (interior != null && GetComponent<DashPanel>() == null)
@@ -1006,10 +1118,24 @@ public partial class Vehicle : Interactable
         carHandbrakeHeld = car != null && keyboard.spaceKey.isPressed;
         if (keyboard.qKey.wasPressedThisFrame)
             RequestToggleRoadServerRpc();
-        if (keyboard.leftShiftKey.wasPressedThisFrame || keyboard.rightShiftKey.wasPressedThisFrame)
-            drivetrain.ShiftUp();
-        if (keyboard.leftCtrlKey.wasPressedThisFrame || keyboard.rightCtrlKey.wasPressedThisFrame)
-            drivetrain.ShiftDown();
+        // Shift/Ctrl: a car's run through neutral and reverse as well; a bus's only up and down
+        // the forward gears - its neutral and reverse are the lever's (DashPanel).
+        bool up = keyboard.leftShiftKey.wasPressedThisFrame || keyboard.rightShiftKey.wasPressedThisFrame;
+        bool down = keyboard.leftCtrlKey.wasPressedThisFrame || keyboard.rightCtrlKey.wasPressedThisFrame;
+        if (car != null)
+        {
+            if (up)
+                drivetrain.ShiftUp();
+            if (down)
+                drivetrain.ShiftDown();
+        }
+        else if (up || down)
+        {
+            if (drivetrain.Gear <= 0)
+                TripHud.Toast("Boş ve geri vites için koltuğun sağındaki vites kolunu kullan (sol tık basılı tut, sürükle).");
+            else
+                drivetrain.ShiftWithinDrive(up ? 1 : -1);
+        }
         if (keyboard.mKey.wasPressedThisFrame)
             drivetrain.SetAutomatic();
         if (keyboard.cKey.wasPressedThisFrame)
@@ -1102,6 +1228,12 @@ public partial class Vehicle : Interactable
         if (IsDrivenByLocalPlayer)
             cabin = settings;
     }
+
+    // The D/N/R lever a notch: +1 back toward D, -1 forward toward R. False when it won't go
+    // (already at the end, or reverse while still rolling).
+    public bool DriverSelectGear(int step) => IsDrivenByLocalPlayer && drivetrain.Select(step);
+
+    public bool StandingStill => drivetrain.Standing;
 
     public void DriverToggleEngine()
     {
@@ -1471,6 +1603,8 @@ public partial class Vehicle : Interactable
                 wheel.Kneel = kneelAmount;
         }
         lastPosition = transform.position;
+        stepForce = Vector3.zero;
+        stepTorque = Vector3.zero;
         UpdateLoadMass();
         bool spinModel = TireModel.Advanced;
         if (spinModel != spinModelOn)
@@ -1499,15 +1633,20 @@ public partial class Vehicle : Interactable
         steerTurnRate = Mathf.MoveTowards(steerTurnRate, wantedRate, steerRateRise * (settling ? 3f : 1f) * dt);
         steerSmoothed = Mathf.Clamp(steerSmoothed + steerTurnRate * dt, -1f, 1f);
         float lockAngle = maxSteerAngle * Mathf.Lerp(1f, highSpeedSteerShare, speedFactor);
+        // At speed a held key turns the wheels as far as a bend at steerLateralAccel takes: the
+        // path's own angle (wheelbase over radius) plus the front tires' slip angle at their peak
+        // grip - a tire only pushes sideways running at an angle to where it's going, and without
+        // that the wheels stopped at the bare geometric angle (2.5° at 100 km/h in a car) and the
+        // tires never got near their grip.
         float speedSquared = forwardSpeed * forwardSpeed;
         if (speedSquared > 1f)
-            lockAngle = Mathf.Min(lockAngle, Mathf.Atan(wheelbase * steerLateralAccel / speedSquared) * Mathf.Rad2Deg);
+            lockAngle = Mathf.Min(lockAngle, Mathf.Atan(wheelbase * steerLateralAccel / speedSquared) * Mathf.Rad2Deg + TirePeakSlipAngle);
         float targetSteer = steerSmoothed * lockAngle;
         float steerRate = steerSpeed * Mathf.Lerp(1f, 0.45f, speedFactor);
         currentSteerAngle = Mathf.SmoothDamp(currentSteerAngle, targetSteer, ref steerVelocity, steerLag, steerRate, dt);
 
         // W is the gas pedal (the way the selector says: D forward, R back, N nothing), S only the
-        // brake - it never picks reverse (that's the selector's, Ctrl standing: D -> N -> R).
+        // brake - it never picks reverse (that's the D/N/R lever's; a car's Ctrl standing too).
         // Gas against the way it's rolling (R picked while still rolling forward) brakes.
         float brake = 0f;
         accelerator = 0f;
@@ -1575,6 +1714,8 @@ public partial class Vehicle : Interactable
 
         // The wheel-speed model: the engine turns with the driven wheels (a spinning wheel revs it).
         float engineSideSpeed = spinModelOn ? DrivenTreadSpeed(forwardSpeed) : forwardSpeed;
+        // The pedal (not the hold-still brake or the doors'): the automatic box goes down early on it.
+        drivetrain.BrakeInput = driving && throttle < -0.05f ? -throttle : 0f;
         float drive = drivetrain.Step(accelerator * (engine != null ? engine.PowerShare : 1f), driving && EngineRunning,
             engineSideSpeed, forwardSpeed, DriveWheelRadius, dt);
         float engineFactor = car != null ? 1f : Spec.PowerFactor * Mods.PowerFactor;
@@ -1620,6 +1761,18 @@ public partial class Vehicle : Interactable
             float drivenSpin = spinModelOn ? DrivenTreadSpeed(ForwardSpeed) : ForwardSpeed;
             if (Mathf.Abs(netDrivenSpin.Value - drivenSpin) > 0.1f)
                 netDrivenSpin.Value = drivenSpin;
+            // The tires' sound: sent when it's changed enough to hear (a slip past the grip moving,
+            // or the rubbing speed), not every wobble of a gripping tire.
+            TireSound tires = Tires;
+            TireSound sent = new TireSound
+            {
+                Slip = (netTireSound.Value & 0xFF) / 255f * 4f,
+                SlipSpeed = ((netTireSound.Value >> 8) & 0xFF) / 8f,
+            };
+            bool audible = tires.Slip > 0.5f || sent.Slip > 0.5f;
+            if (audible && (Mathf.Abs(tires.Slip - sent.Slip) > 0.06f || Mathf.Abs(tires.SlipSpeed - sent.SlipSpeed) > 0.4f
+                            || (tires.Slip <= 0.5f && sent.Slip > 0.5f)))
+                netTireSound.Value = Pack(tires);
         }
 
         ApplyDriveResistance();
@@ -1644,7 +1797,14 @@ public partial class Vehicle : Interactable
             // The road's grip (WorldEnvironment): wet a little less, packed snow and ice far less.
             float road = WorldEnvironment.RoadGrip;
             float wheelFriction = (wheel.IsSteerable ? tireFriction * steeredWheelGrip : tireFriction) * road;
+            // The tire's character (the wheel-speed model): a car's low, stiff tire peaks early
+            // and builds its force in a short roll; a coach's tall one later and further.
+            wheel.PeakSlipRatio = IsCar ? 0.1f : 0.13f;
+            wheel.PeakSlipAngleDeg = TirePeakSlipAngle;
+            wheel.LoadSensitivity = IsCar ? 0.13f : 0.08f;
+            wheel.RelaxationLength = IsCar ? 0.35f : 0.65f;
             wheel.UpdateContact(body, hullForward, hullUp, currentSteerAngle, lateralGrip * Mathf.Lerp(0.8f, 1f, Mathf.InverseLerp(0.72f, 1f, road)), wheelFriction, massShare, dt);
+            AddedForce(wheel.SuspensionForce, wheel.SuspensionAnchor);
             if (wheel.IsGrounded)
                 groundedCount++;
         }
@@ -1682,8 +1842,18 @@ public partial class Vehicle : Interactable
             if (axle.Length == 2 && spinModelOn)
             {
                 // An open differential: the same torque to both sides - the one with less grip spins.
-                driveShare[axle[0]] = drivePerWheel;
-                driveShare[axle[1]] = drivePerWheel;
+                // A car's limited-slip one sends some of it from the faster wheel to the slower
+                // (a viscous lock on the speed difference, up to a 3:1 split) - the inside wheel
+                // doesn't just flare up out of a bend.
+                float transfer = 0f;
+                if (car != null)
+                {
+                    float faster = axle[0].SurfaceSpeedOr(forwardSpeed) - axle[1].SurfaceSpeedOr(forwardSpeed);
+                    float lock_ = BodyModel == "Car_Rally" ? 0.6f : 0.35f;
+                    transfer = Mathf.Clamp(lock_ * faster * massShare / dt * 0.1f, -Mathf.Abs(drivePerWheel) * 0.5f, Mathf.Abs(drivePerWheel) * 0.5f);
+                }
+                driveShare[axle[0]] = drivePerWheel - transfer;
+                driveShare[axle[1]] = drivePerWheel + transfer;
             }
             else if (axle.Length == 2)
             {
@@ -1718,10 +1888,8 @@ public partial class Vehicle : Interactable
             if (spinModelOn)
             {
                 bool drivenWheel = drivenSet.Contains(wheel);
-                float spinMass = SpinMass(wheel, drivenWheel);
-                if (wheel.ApplyTireForcesWithSpin(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchTransfer, rollTransfer,
-                        spinMass, drivenWheel && !cabin.AsrOff, !locked))
-                    asrUntil = Time.time + 0.4f;
+                wheel.BeginTireStep(body, hullUp, wheelDrive, wheelBrake, massShare, SpinMass(wheel, drivenWheel),
+                    drivenWheel && !cabin.AsrOff, !locked, pitchTransfer, rollTransfer);
             }
             else
             {
@@ -1729,14 +1897,89 @@ public partial class Vehicle : Interactable
                     wheel.LateralScale *= CarHandbrakeLateral;
                 wheel.ApplyTireForces(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchTransfer, rollTransfer);
             }
-            wheel.UpdateVisual(hullForward, hullUp, dt);
         }
+        if (spinModelOn && SolveTires(dt))
+            asrUntil = Time.time + 0.4f;
+        foreach (VehicleWheel wheel in allWheels)
+            wheel?.UpdateVisual(hullForward, hullUp, dt);
 
         KeepOnGround(groundedCount, wheelCount);
     }
 
+    // --- The tires, stepped finer than the physics ---
+    //
+    // A tire is far stiffer than anything else on the vehicle: a little slip and it pushes with
+    // tonnes. Worked out once per physics step and held for the whole step, its force overshoots
+    // - the slip it was answering is gone a fraction of the way in - and the next step swings it
+    // back harder: the vehicle shakes itself apart, and the old way out was capping every force
+    // to what just cancels its slip in one step (which also cut the grip short when the load
+    // moved, and let a braked bus creep down a hill until the hold let go). Real simulators step
+    // the tires at a kilohertz or so instead; so does this: TireSubsteps substeps a physics step,
+    // the hull's speed and turn carried on between them by the tires' forces and everything else
+    // pushing it this step (gravity, the springs, the anti-roll bars, the air - added up as they
+    // go on, AddedForce), and the tires' total handed to the physics engine as one force and one
+    // torque at the end - which then moves the hull just as the substeps did.
+    private const int TireSubsteps = 10;
+    private Vector3 stepForce, stepTorque; // this step's other forces on the hull (world, torque about the center of mass)
+
+    private void AddedForce(Vector3 force, Vector3 point)
+    {
+        stepForce += force;
+        stepTorque += Vector3.Cross(point - body.worldCenterOfMass, force);
+    }
+
+    // Returns whether the traction control cut the engine on any wheel.
+    private bool SolveTires(float dt)
+    {
+        float h = dt / TireSubsteps;
+        float mass = body.mass;
+        Vector3 centerOfMass = body.worldCenterOfMass;
+        Quaternion inertiaFrame = body.rotation * body.inertiaTensorRotation;
+        Quaternion toInertia = Quaternion.Inverse(inertiaFrame);
+        Vector3 inertia = body.inertiaTensor;
+        Vector3 TurnFrom(Vector3 torque)
+        {
+            Vector3 local = toInertia * torque;
+            return inertiaFrame * new Vector3(local.x / inertia.x, local.y / inertia.y, local.z / inertia.z);
+        }
+
+        Vector3 velocity = body.linearVelocity;
+        Vector3 angular = body.angularVelocity;
+        Vector3 acceleration = (body.useGravity ? Physics.gravity : Vector3.zero) + stepForce / mass;
+        Vector3 turning = TurnFrom(stepTorque);
+        Vector3 impulse = Vector3.zero, angularImpulse = Vector3.zero;
+        for (int s = 0; s < TireSubsteps; s++)
+        {
+            Vector3 force = Vector3.zero, torque = Vector3.zero;
+            foreach (VehicleWheel wheel in allWheels)
+            {
+                if (wheel == null)
+                    continue;
+                wheel.TireSubstep(velocity, angular, centerOfMass, h, out Vector3 wheelForce, out Vector3 wheelTorque);
+                force += wheelForce;
+                torque += wheelTorque;
+            }
+            velocity += (acceleration + force / mass) * h;
+            angular += (turning + TurnFrom(torque)) * h;
+            impulse += force * h;
+            angularImpulse += torque * h;
+        }
+        body.AddForce(impulse / dt, ForceMode.Force);
+        body.AddTorque(angularImpulse / dt, ForceMode.Force);
+
+        bool cut = false;
+        foreach (VehicleWheel wheel in allWheels)
+        {
+            if (wheel != null)
+                cut |= wheel.EndTireStep();
+        }
+        return cut;
+    }
+
     private float driveWheelRadius = 0.5f;
     private float DriveWheelRadius => driveWheelRadius;
+    // Where the tires' sideways grip peaks: a car's low, stiff tire early, a coach's tall one later.
+    private float TirePeakSlipAngle => IsCar ? 7f : 9f;
 
     // ASR: a driven wheel asked for more than its tire can take spins. With ASR on the engine is
     // held back to just what it can put down (and its lamp flashes); off, the spinning wheel
@@ -1894,7 +2137,18 @@ public partial class Vehicle : Interactable
 
         float aero = 0.5f * 1.225f * dragArea * speed * speed;
         float rolling = rollingResistance * body.mass * Physics.gravity.magnitude * Mathf.Clamp01(speed / 0.5f);
-        body.AddForce(-velocity / speed * (aero + rolling));
+        Vector3 resistance = -velocity / speed * (aero + rolling);
+        body.AddForce(resistance);
+        AddedForce(resistance, body.worldCenterOfMass);
+        // A car's body presses it down as it goes faster (more for the coupe's spoiler): more
+        // grip at speed, as the tires carry the extra load.
+        if (car != null)
+        {
+            float liftArea = BodyModel == "Car_Coupe" ? 0.45f : BodyModel == "Car_Rally" ? 0.35f : 0.2f;
+            Vector3 down = -transform.up * (0.5f * 1.225f * liftArea * speed * speed);
+            body.AddForce(down);
+            AddedForce(down, body.worldCenterOfMass);
+        }
     }
 
     private void MeasureDriveWheelRadius()
@@ -2157,9 +2411,15 @@ public partial class Vehicle : Interactable
             VehicleWheel b = axle[1];
             float barForce = (a.Compression - b.Compression) * barStiffness;
             if (a.IsGrounded)
+            {
                 body.AddForceAtPosition(hullUp * barForce, a.SuspensionAnchor, ForceMode.Force);
+                AddedForce(hullUp * barForce, a.SuspensionAnchor);
+            }
             if (b.IsGrounded)
+            {
                 body.AddForceAtPosition(hullUp * -barForce, b.SuspensionAnchor, ForceMode.Force);
+                AddedForce(hullUp * -barForce, b.SuspensionAnchor);
+            }
         }
     }
 
@@ -2184,14 +2444,21 @@ public partial class Vehicle : Interactable
     {
         PreventRollover();
 
-        if (groundedCount * 2 < wheelCount)
+        // Heavier only once it's really been in the air a while (a crash, off a ledge) - not the
+        // moment a crest at speed unloads the wheels, which slammed it back down and set it hopping.
+        airborneFor = groundedCount * 2 < wheelCount ? airborneFor + Time.fixedDeltaTime : 0f;
+        if (airborneFor > 0.4f)
             body.AddForce(Physics.gravity * (airborneGravityMultiplier - 1f), ForceMode.Acceleration);
 
+        // The cap is on moving off the road (along the hull's up, the springs' way), not on rising
+        // in the world: up a 3% grade at 150 km/h a car rises at 1.25 m/s, and capping the world's
+        // up held it down into the road every step - it hopped, and flat out it stuck to the road.
         Vector3 velocity = body.linearVelocity;
-        if (velocity.y > maxUpwardSpeed)
-        {
-            velocity.y = maxUpwardSpeed;
-            body.linearVelocity = velocity;
-        }
+        Vector3 hullUp = body.rotation * Vector3.up;
+        float off = Vector3.Dot(velocity, hullUp);
+        if (off > maxUpwardSpeed)
+            body.linearVelocity = velocity - hullUp * (off - maxUpwardSpeed);
     }
+
+    private float airborneFor;
 }
