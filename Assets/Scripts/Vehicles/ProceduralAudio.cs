@@ -323,6 +323,119 @@ public static class ProceduralAudio
         return ToClip(name, Thicker(samples, 1.9f), 0.95f);
     }
 
+    // --- A car's petrol engine (VehicleEngineAudio, for the cars) ---
+
+    // What makes one engine sound like itself: how many cylinders and when they fire in the
+    // four-stroke cycle (a fraction of it each), how hard each one's pulse lands (a cross-plane
+    // V8's two banks breathing unevenly is its burble; an inline five's odd count its warble),
+    // the ring of each pulse at CarEngineRpm, how much raspy noise rides on it, the engine
+    // orders (crank multiples) humming underneath, and how hard it's all driven (buzz).
+    public class CarEngineLayout
+    {
+        public int Cylinders;
+        public float[] Offsets;        // fraction of the cycle each cylinder fires at
+        public float[] Strength;       // per cylinder
+        public float PulseHz, PulseDecay;  // the engine side's ring per firing (s)
+        public float RaspHz, Rasp;     // noise per firing: its top, its level
+        public float[] Orders, OrderGains;
+        public float Drive;            // tanh drive: higher, buzzier
+        public float BoomHz, BoomDecay, ExhaustNoiseHz; // the tailpipe side
+
+        static float[] Even(int n) { var o = new float[n]; for (int i = 0; i < n; i++) o[i] = (float)i / n; return o; }
+
+        // A hot hatch's turbo four: busy, even and raspy - a high buzz.
+        public static readonly CarEngineLayout InlineFour = new CarEngineLayout
+        {
+            Cylinders = 4, Offsets = Even(4), Strength = new[] { 1f, 0.96f, 1.03f, 0.98f },
+            PulseHz = 460f, PulseDecay = 0.0035f, RaspHz = 5200f, Rasp = 0.75f,
+            Orders = new[] { 1f, 2f, 4f, 6f }, OrderGains = new[] { 0.03f, 0.26f, 0.12f, 0.07f },
+            Drive = 2.4f, BoomHz = 150f, BoomDecay = 0.016f, ExhaustNoiseHz = 1400f,
+        };
+
+        // A rally car's turbo five: the odd count fires every 144°, the cylinders a little
+        // uneven - the warble over a gruff note between a four's and a six's.
+        public static readonly CarEngineLayout InlineFive = new CarEngineLayout
+        {
+            Cylinders = 5, Offsets = Even(5), Strength = new[] { 1.1f, 0.88f, 1.02f, 1.14f, 0.86f },
+            PulseHz = 320f, PulseDecay = 0.0055f, RaspHz = 3800f, Rasp = 0.5f,
+            Orders = new[] { 0.5f, 1.5f, 2.5f, 5f, 7.5f }, OrderGains = new[] { 0.07f, 0.06f, 0.24f, 0.1f, 0.04f },
+            Drive = 1.8f, BoomHz = 108f, BoomDecay = 0.024f, ExhaustNoiseHz = 1000f,
+        };
+
+        // A grand tourer's cross-plane V8: firings evenly round the crank, but each bank's
+        // exhaust gets them unevenly (left-right-left-left-right-left-right-right) - the deep,
+        // lumpy burble.
+        public static readonly CarEngineLayout CrossPlaneV8 = new CarEngineLayout
+        {
+            Cylinders = 8,
+            Offsets = new[] { 0f, 0.127f, 0.25f, 0.372f, 0.5f, 0.627f, 0.75f, 0.872f },
+            Strength = new[] { 1.2f, 0.8f, 1.2f, 1.2f, 0.8f, 1.2f, 0.8f, 0.8f },
+            PulseHz = 230f, PulseDecay = 0.007f, RaspHz = 2600f, Rasp = 0.35f,
+            Orders = new[] { 0.5f, 1f, 2f, 4f, 8f }, OrderGains = new[] { 0.06f, 0.1f, 0.14f, 0.2f, 0.06f },
+            Drive = 1.4f, BoomHz = 68f, BoomDecay = 0.036f, ExhaustNoiseHz = 700f,
+        };
+    }
+
+    public const float CarEngineRpm = 3000f;   // the loops are "recorded" at this
+    private const float CarEngineLoopSeconds = 2f; // 50 whole four-stroke cycles at 3000 rpm
+
+    // One engine loop: the engine side (exhaust = false: the ring and rasp of each firing, the
+    // orders) or the tailpipe side (exhaust = true: a low boom and a puff of air per firing).
+    // Every part repeats within the loop: the cycles fit it whole, pulses wrap round the end,
+    // noise is filtered circularly, the orders are whole multiples of 1/loop.
+    public static AudioClip CarEngine(string name, CarEngineLayout engine, bool exhaust, int seed)
+    {
+        int length = Mathf.RoundToInt(CarEngineLoopSeconds * SampleRate);
+        float[] samples = new float[length];
+        var random = new System.Random(seed);
+        float crankHz = CarEngineRpm / 60f;
+        int cycles = Mathf.RoundToInt(crankHz / 2f * CarEngineLoopSeconds);
+        float cycleSamples = (float)length / cycles;
+
+        float[] rasp = WhiteNoise(length, random);
+        CircularLowPass(rasp, exhaust ? engine.ExhaustNoiseHz : engine.RaspHz);
+        CircularLowPass(rasp, exhaust ? engine.ExhaustNoiseHz : engine.RaspHz);
+        CircularHighPass(rasp, exhaust ? 60f : 300f);
+        Normalized(rasp);
+
+        float decay = exhaust ? engine.BoomDecay : engine.PulseDecay;
+        int pulseLength = Mathf.RoundToInt(decay * 7f * SampleRate);
+        for (int c = 0; c < cycles; c++)
+        {
+            for (int k = 0; k < engine.Cylinders; k++)
+            {
+                float strength = engine.Strength[k] * (0.93f + 0.14f * (float)random.NextDouble());
+                int start = Mathf.RoundToInt((c + engine.Offsets[k] + 0.5f / engine.Cylinders) * cycleSamples
+                                             + (float)(random.NextDouble() - 0.5) * 8f);
+                float hz = (exhaust ? engine.BoomHz : engine.PulseHz) * (0.94f + 0.12f * (float)random.NextDouble());
+                for (int i = 0; i < pulseLength; i++)
+                {
+                    float t = (float)i / SampleRate;
+                    float attack = Mathf.Clamp01(t / 0.0008f);
+                    float ring = Mathf.Sin(2f * Mathf.PI * hz * t) * Mathf.Exp(-t / decay);
+                    int index = ((start + i) % length + length) % length;
+                    float puff = rasp[index] * Mathf.Exp(-t / (decay * (exhaust ? 0.6f : 0.8f)));
+                    samples[index] += strength * attack * (ring + (exhaust ? 0.45f : engine.Rasp) * puff);
+                }
+            }
+        }
+
+        // The orders under it (the exhaust side only the low ones, deeper).
+        for (int o = 0; o < engine.Orders.Length; o++)
+        {
+            if (exhaust && engine.Orders[o] > 4f)
+                continue;
+            float hz = Mathf.Round(crankHz * engine.Orders[o] * CarEngineLoopSeconds) / CarEngineLoopSeconds;
+            float phase = (float)random.NextDouble() * Mathf.PI * 2f;
+            float gain = engine.OrderGains[o] * (exhaust ? 1.4f : 1f);
+            for (int i = 0; i < length; i++)
+                samples[i] += gain * Mathf.Sin(2f * Mathf.PI * hz * i / SampleRate + phase);
+        }
+
+        CircularHighPass(samples, exhaust ? 30f : 40f);
+        return ToClip(name, Thicker(samples, exhaust ? 1.3f : engine.Drive), 0.9f);
+    }
+
     public static AudioClip ToClip(string name, float[] samples, float peakLevel)
     {
         float mean = 0f;

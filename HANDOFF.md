@@ -1383,3 +1383,19 @@ Kullanıcının son isteği: "kalanları da yap".
 - Değişiklik (tüm arabalar): `pitchTransfer` 0,7 → 0,4 (güçlü anti-squat/anti-dive), `suspensionDamping` 0,55 → 0,7, `shiftTorqueFill` 0,5 → 0,85 (çift kavrama gibi devir).
 - Rally: vites sekmesi RMS 0,0345 → 0,0121 m/s (tepe 0,081 → 0,028), gaz bas-bırak 0,0274 → 0,0158 (tepe 0,068 → 0,040). Coupe: 0,0278 → 0,0095 / 0,0228 → 0,0137. Ayrı ayrı: yalnız sönüm 0,8 neredeyse etkisiz; dolgu 0,85 vitesleri ~%35; pitchTransfer en etkili.
 - Yan etki: boyuna yük aktarımı yaylardan daha az geçer (frenle önün yüklenmesi / gazla arkanın yüklenmesi biraz azalır).
+
+## Geliştirici ek gücüyle (+hp/+Nm) yüksek hızda sekme (2026-10-12; derlendi; batch düz pistte ölçüldü)
+
+- Kullanıcı: normal güçte sorun yok, yalnız ayarlar panelindeki "+100 hp / +100 Nm" ile güç artırınca 200 civarında gaz/viteste zıplıyor. +1000/+1000 (1620 hp) 200 km/s'de ~1 g, +2000 ~2 g çekiş: gövde her vites ve gaz değişiminde yunuslıyor, +2000'de ön teker kalkıyordu (şahlanma).
+- `Vehicle`: ek tork artık motorun o anki tork payıyla (`drivetrain.Torque / CurveTorque`) - gaz yumuşatma, turbo, vites dolgusu ve rampası üzerinden; önce ham pedalla tek adımda geliyor/gidiyordu. Ek güç varken `pitchTransfer` güç oranıyla küçülür (`pitchNow`; taban hp / toplam hp ve 1/(1 + ek tork/800)) - asıl etkili olan bu.
+- `VehicleDrivetrain`: gaz bırakınca tork da `ThrottleEaseSeconds` (0,2 sn) içinde söner (dal `easedThrottle`'a bakar, turbo da); devir sınırlayıcı son 250 devirde yumuşak (`(redline + 100 - rpm) / 250`), önce kırmızıda 0 ↔ tam saniyede ~10 kez. Yeni `CurveTorque`.
+- Ölçüm (sürücü başı dikey hız tepe, m/s): +1000 vites 0,093 → 0,012, gaz bas-bırak 0,199 → 0,031; +2000 vites 0,087 → 0,006, gaz 1,72 → 0,021 (teker kalkması yok). Normal güç değişmedi (0,029 / 0,036). İlk iki değişiklik tek başına çok az etkiliydi.
+- ASR (tekerde 1 kHz'de %30 kesme) dokunulmadı: kaymayı sabit tutuyor, gövdeye yansımıyor.
+
+## Arabaların motor sesleri birbirinden farklı (2026-10-12; derlendi; döngüler Unity dışında WAV'a çıkarılıp ölçüldü; oyunda dinlenmedi)
+
+- Önce: üç araba da otobüsün dizel V8 döngülerini (1200 devirde "kayıtlı", kayıtlı dizel rölanti, takırtı, homurtu, pnömatik vites tıslaması) kullanıyordu, yalnız perde (×1,9-2,3) farklıydı; 7000 devirde perde Unity'nin 3× sınırına dayanıp üçü aynı sesi veriyordu.
+- `ProceduralAudio.CarEngine` + `CarEngineLayout` (3000 devirde kayıtlı, 2 sn, 50 tam çevrim, dikişsiz): silindir sayısı, ateşleme zamanları, silindir güçleri (V8'de sağ/sol sıra dengesizliği → homurtu, 5 silindirde dalgalanma), darbe tınısı, hırıltı gürültüsü, motor dereceleri, tanh sürüş. Motor tarafı + egzoz tarafı iki döngü.
+  - Şimşek GTi (`Car_Hatch`): sıralı 4 turbo - tiz, vızıltılı. Kartal GT (`Car_Coupe`): cross-plane V8 - derin, homurtulu. Boran RS (`Car_Rally`): sıralı 5 turbo - dalgalı, ikisinin arası.
+  - Ölçüm (3000 devir): ateşleme tonu 100 / 200 / 125 Hz; spektral ağırlık merkezi motor 1576 / 597 / 1317 Hz; ritim V8 25 Hz, I5 25-50-75 Hz.
+- `VehicleEngineAudio`: arabada (`GetComponentInParent<Car>`) bu döngüler; kayıtlı dizel rölanti, takırtı, homurtu ve vites tıslaması yok; egzoz alçak geçireni ×2,6 (açık egzoz). `Car.cs` sesleri: perde ~1 (1,05 / 0,95 / 1), parlaklık 2,4 / 1,5 / 1,9, egzoz 0,8 / 1,7 / 1,25, turbo 1,5 / 0,35 / 1,7. Otobüs sesi değişmedi.

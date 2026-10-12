@@ -18,6 +18,10 @@ using UnityEngine;
 // within the loop - frequencies are whole multiples of 1/loopLength, pulses wrap around the
 // end, noise is filtered circularly - so the loop point is inaudible.
 //
+// A car has none of the diesel's parts: its own petrol engine instead (ProceduralAudio.CarEngine
+// - a turbo four, a turbo five or a cross-plane V8, by the car), an engine side and a tailpipe
+// side, and no air-shifted gearbox.
+//
 // An electric bus (BusCatalog.Spec.electric) has none of that: its motor's whine and the
 // inverter's high tone rising with the road speed (louder pulling or regenerating), a soft
 // hum of pumps and the air-con while it's powered, and a chime when it's switched on.
@@ -121,17 +125,35 @@ public class VehicleEngineAudio : MonoBehaviour
     private AudioSource motorSource;   // electric
     private AudioSource humSource;     // electric
     private AudioClip powerOnChime;
+    private ProceduralAudio.CarEngineLayout carEngine; // a car's (null on a bus)
+
+    // Each car its own engine.
+    private static ProceduralAudio.CarEngineLayout CarEngineOf(string id) => id switch
+    {
+        "Car_Coupe" => ProceduralAudio.CarEngineLayout.CrossPlaneV8,
+        "Car_Rally" => ProceduralAudio.CarEngineLayout.InlineFive,
+        _ => ProceduralAudio.CarEngineLayout.InlineFour,
+    };
 
     private void Awake()
     {
         if (vehicle == null)
             vehicle = GetComponentInParent<Vehicle>();
+        Car car = GetComponentInParent<Car>();
+        if (car != null)
+        {
+            carEngine = CarEngineOf(car.Id);
+            recordedRpm = ProceduralAudio.CarEngineRpm;
+            shiftHissVolume = 0f;
+        }
 
         lowPass = GetComponent<AudioLowPassFilter>();
         lowPass.lowpassResonanceQ = cutoffResonanceQ;
-        source = ProceduralAudio.AddLoopSource(gameObject, BuildLoop(), 6f, 150f);
+        int seed = car != null ? car.Id.GetHashCode() & 0xffff : 0;
+        source = ProceduralAudio.AddLoopSource(gameObject,
+            carEngine != null ? ProceduralAudio.CarEngine("CarEngineLoop", carEngine, false, seed) : BuildLoop(), 6f, 150f);
 
-        AudioClip recordedIdle = Resources.Load<AudioClip>(RecordedIdlePath);
+        AudioClip recordedIdle = carEngine != null ? null : Resources.Load<AudioClip>(RecordedIdlePath);
         if (recordedIdle != null)
         {
             GameObject recorded = new GameObject("RecordedEngineSound");
@@ -153,19 +175,20 @@ public class VehicleEngineAudio : MonoBehaviour
 
         GameObject exhaust = new GameObject("ExhaustSound");
         exhaust.transform.SetParent(transform, false);
-        exhaustSource = ProceduralAudio.AddLoopSource(exhaust, BuildExhaustLoop(), 6f, 150f);
+        exhaustSource = ProceduralAudio.AddLoopSource(exhaust,
+            carEngine != null ? ProceduralAudio.CarEngine("CarExhaustLoop", carEngine, true, seed + 1) : BuildExhaustLoop(), 6f, 150f);
         exhaustLowPass = exhaust.AddComponent<AudioLowPassFilter>();
         exhaustLowPass.lowpassResonanceQ = cutoffResonanceQ;
 
         GameObject growl = new GameObject("EngineGrowlSound");
         growl.transform.SetParent(transform, false);
-        growlSource = ProceduralAudio.AddLoopSource(growl, BuildGrowlLoop(), 6f, 150f);
+        growlSource = ProceduralAudio.AddLoopSource(growl, carEngine != null ? null : BuildGrowlLoop(), 6f, 150f);
         growlLowPass = growl.AddComponent<AudioLowPassFilter>();
         growlLowPass.lowpassResonanceQ = 1.1f; // a little body at the cutoff
 
         GameObject clatter = new GameObject("DieselClatterSound");
         clatter.transform.SetParent(transform, false);
-        clatterSource = ProceduralAudio.AddLoopSource(clatter, BuildClatterLoop(), 3f, 60f);
+        clatterSource = ProceduralAudio.AddLoopSource(clatter, carEngine != null ? null : BuildClatterLoop(), 3f, 60f);
         AudioLowPassFilter clatterLowPass = clatter.AddComponent<AudioLowPassFilter>();
         clatterLowPass.cutoffFrequency = clatterCutoffHz;
         clatterLowPass.lowpassResonanceQ = cutoffResonanceQ;
@@ -293,16 +316,17 @@ public class VehicleEngineAudio : MonoBehaviour
 
         exhaustSource.pitch = source.pitch;
         exhaustSource.volume = exhaustVolume * running * loud * voice.exhaust * Mathf.Lerp(exhaustLoad.x, exhaustLoad.y, smoothedLoad);
-        exhaustLowPass.cutoffFrequency = Mathf.Lerp(exhaustCutoffHz.x, exhaustCutoffHz.y, smoothedLoad);
+        // A car's pipe is open (a sports exhaust), not a coach's muffled stack.
+        exhaustLowPass.cutoffFrequency = Mathf.Lerp(exhaustCutoffHz.x, exhaustCutoffHz.y, smoothedLoad) * (carEngine != null ? 2.6f : 1f);
 
         growlSource.pitch = source.pitch;
         float lowRevs = 1f - 0.35f * Mathf.InverseLerp(1300f, 2000f, smoothedRpm);
-        growlSource.volume = growlVolume * running * loud * voice.growl * lowRevs * Mathf.Lerp(growlLoad.x, growlLoad.y, smoothedLoad);
+        growlSource.volume = carEngine != null ? 0f : growlVolume * running * loud * voice.growl * lowRevs * Mathf.Lerp(growlLoad.x, growlLoad.y, smoothedLoad);
         growlLowPass.cutoffFrequency = Mathf.Lerp(growlCutoffHz.x, growlCutoffHz.y, smoothedLoad);
 
         clatterSource.pitch = source.pitch;
         float clatterRpm = Mathf.Lerp(1f, clatterHighRpmLevel, Mathf.InverseLerp(clatterRpmFade.x, clatterRpmFade.y, smoothedRpm));
-        clatterSource.volume = clatterVolume * running * loud * voice.clatter * clatterRpm * Mathf.Lerp(0.85f, 1.15f, smoothedLoad);
+        clatterSource.volume = carEngine != null ? 0f : clatterVolume * running * loud * voice.clatter * clatterRpm * Mathf.Lerp(0.85f, 1.15f, smoothedLoad);
 
         // The whistle climbs over a narrower range than before - a full sweep on every throttle
         // blip read as a siren-like "viuw".

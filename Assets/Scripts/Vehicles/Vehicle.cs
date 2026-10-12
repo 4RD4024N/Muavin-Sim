@@ -1722,8 +1722,12 @@ public partial class Vehicle : Interactable
         float crank = drivetrain.Torque * engineFactor;
         if (crank > 1f && (netExtraHp.Value != 0 || netExtraTorque.Value != 0))
         {
-            // The dev tools' extra horsepower and torque, on the throttle as it's pressed.
-            float tuned = crank * Horsepower / Mathf.Max(1f, BaseHorsepower) + netExtraTorque.Value * accelerator;
+            // The dev tools' extra horsepower and torque - the extra torque in the same share as
+            // the engine's own gives now (eased throttle, boost, the dip through a shift, the
+            // ramp after it): on the raw pedal it came and went in one step, a thousand Nm at
+            // once at every shift and lift, and the body bobbed.
+            float share = Mathf.Clamp01(drivetrain.Torque / Mathf.Max(1f, drivetrain.CurveTorque));
+            float tuned = crank * Horsepower / Mathf.Max(1f, BaseHorsepower) + netExtraTorque.Value * engineFactor * share;
             drive *= engineFactor * Mathf.Max(0f, tuned) / crank;
         }
         else
@@ -1877,6 +1881,10 @@ public partial class Vehicle : Interactable
             if (wheel != null && !wheel.IsSteerable)
                 rearCount++;
         }
+        // The dev tools' extra power: the pitch the drive puts in shrinks in proportion (as if
+        // the car were built for it, all anti-squat) - two or three times the power at 200 km/h
+        // is 1-2 g of drive, and every shift and lift bobbed the body or reared the nose up.
+        float pitchNow = pitchTransfer * Mathf.Min(1f, BaseHorsepower / Mathf.Max(1f, Horsepower) * Mathf.Min(1f, 1f / (1f + netExtraTorque.Value / 800f)));
         foreach (VehicleWheel wheel in allWheels)
         {
             if (wheel == null)
@@ -1889,13 +1897,13 @@ public partial class Vehicle : Interactable
             {
                 bool drivenWheel = drivenSet.Contains(wheel);
                 wheel.BeginTireStep(body, hullUp, wheelDrive, wheelBrake, massShare, SpinMass(wheel, drivenWheel),
-                    drivenWheel && !cabin.AsrOff, !locked, pitchTransfer, rollTransfer);
+                    drivenWheel && !cabin.AsrOff, !locked, pitchNow, rollTransfer);
             }
             else
             {
                 if (locked && Mathf.Abs(wheel.ForwardSpeed) > 2f)
                     wheel.LateralScale *= CarHandbrakeLateral;
-                wheel.ApplyTireForces(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchTransfer, rollTransfer);
+                wheel.ApplyTireForces(body, hullUp, wheelDrive, wheelBrake, massShare, dt, pitchNow, rollTransfer);
             }
         }
         if (spinModelOn && SolveTires(dt))

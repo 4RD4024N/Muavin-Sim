@@ -90,6 +90,7 @@ public class VehicleDrivetrain
     public float BoostBar { get; private set; } // turbo, gauge pressure
     public float MaxBoostBar => maxBoostBar;
     public float Torque { get; private set; }   // Nm at the crank, last step
+    public float CurveTorque => torqueCurve.Evaluate(Rpm); // the most the engine gives at these revs (full throttle, full boost)
     public float PowerKw => Torque * Rpm * 2f * Mathf.PI / 60f / 1000f;
     public bool IsRunning { get; private set; }
     public float RedlineRpm => redlineRpm;
@@ -328,18 +329,22 @@ public class VehicleDrivetrain
         float targetRpm = clutchSlipping ? slipRpm : coupledRpm;
         targetRpm = Mathf.Clamp(targetRpm, idleRpm, redlineRpm + 100f);
         Rpm = Mathf.MoveTowards(Rpm, targetRpm, rpmChangeRate * dt);
-        UpdateBoost(accelerator, dt);
+        UpdateBoost(easedThrottle, dt);
 
+        // Driving on while the eased throttle is still open: off the pedal the torque fades over
+        // ThrottleEaseSeconds too (cut in one step, a powerful car's whole drive went at once
+        // and the body pitched and bobbed), then the engine braking.
         float direction = Gear == -1 ? -1f : 1f;
-        if (accelerator > 0.01f)
+        if (easedThrottle > 0.01f)
         {
             // The fuel asked for, limited by the air the boost brings in.
             float full = torqueCurve.Evaluate(Rpm);
             float needed = maxBoostBar * boostByRpm.Evaluate(Rpm);
             float air = needed > 0.01f ? Mathf.Clamp01(BoostBar / needed) : 1f;
             float torque = Mathf.Min(easedThrottle * full, full * Mathf.Lerp(torqueWithoutBoost, 1f, air)) * torqueRamp;
-            if (Rpm >= redlineRpm)
-                torque = 0f; // governor
+            // The governor, eased in over the last 250 rpm: cutting all of it at the redline and
+            // all back a step later shook a powerful car on its springs ten times a second.
+            torque *= Mathf.Clamp01((redlineRpm + 100f - Rpm) / 250f);
             Torque = torque;
             return direction * torque * ratio * efficiency / Mathf.Max(0.05f, wheelRadius);
         }

@@ -46,17 +46,17 @@ public class Car : NetworkBehaviour
             PeakTorque = 400f, TorqueBand = new Vector2(2000f, 5200f), IdleRpm = 850f, RedlineRpm = 7000f,
             Ratios = new[] { 3.46f, 2.12f, 1.48f, 1.13f, 0.90f, 0.75f }, FinalDrive = 3.90f, MaxBoostBar = 1.6f,
             Mass = 1400f, BrakeForce = 19000f, DragArea = 0.68f, MaxSteerAngle = 36f, TireFriction = 1.35f, SuspensionFrequency = 1.7f,
-            Voice = new BusCatalog.Voice { pitch = 2.3f, clatter = 0.15f, growl = 0.55f, exhaust = 1.1f, turbo = 1.4f, loudness = 0.85f, brightness = 1.5f, horn = 1.6f } },
+            Voice = new BusCatalog.Voice { pitch = 1.05f, exhaust = 0.8f, turbo = 1.5f, loudness = 0.85f, brightness = 2.4f, horn = 1.6f } },
         new Profile { Id = "Car_Coupe", Name = "Kartal GT", Drive = Drive.Rear, Horsepower = 540f, TopKmh = 310f,
             PeakTorque = 640f, TorqueBand = new Vector2(3000f, 6200f), IdleRpm = 800f, RedlineRpm = 7800f,
             Ratios = new[] { 4.71f, 3.14f, 2.11f, 1.67f, 1.29f, 1.00f, 0.84f, 0.67f }, FinalDrive = 3.15f, MaxBoostBar = 1.2f,
             Mass = 1580f, BrakeForce = 23000f, DragArea = 0.62f, MaxSteerAngle = 34f, TireFriction = 1.45f, SuspensionFrequency = 1.9f,
-            Voice = new BusCatalog.Voice { pitch = 1.9f, clatter = 0.05f, growl = 1.6f, exhaust = 1.8f, turbo = 0.5f, loudness = 1.1f, brightness = 1.25f, horn = 1.4f } },
+            Voice = new BusCatalog.Voice { pitch = 0.95f, exhaust = 1.7f, turbo = 0.35f, loudness = 1.1f, brightness = 1.5f, horn = 1.4f } },
         new Profile { Id = "Car_Rally", Name = "Boran RS", Drive = Drive.All, FrontShare = 0.4f, Horsepower = 620f, TopKmh = 300f,
             PeakTorque = 780f, TorqueBand = new Vector2(2400f, 5600f), IdleRpm = 850f, RedlineRpm = 7200f,
             Ratios = new[] { 3.90f, 2.60f, 1.82f, 1.38f, 1.08f, 0.85f, 0.66f }, FinalDrive = 3.40f, MaxBoostBar = 2.0f,
             Mass = 1700f, BrakeForce = 25000f, DragArea = 0.72f, MaxSteerAngle = 35f, TireFriction = 1.3f, SuspensionFrequency = 1.8f,
-            Voice = new BusCatalog.Voice { pitch = 2.0f, clatter = 0.1f, growl = 1.3f, exhaust = 1.5f, turbo = 1.6f, loudness = 1.05f, brightness = 1.3f, horn = 1.5f } },
+            Voice = new BusCatalog.Voice { pitch = 1f, exhaust = 1.25f, turbo = 1.7f, loudness = 1.05f, brightness = 1.9f, horn = 1.5f } },
     };
 
     [SerializeField] private string id = "Car_Hatch";
