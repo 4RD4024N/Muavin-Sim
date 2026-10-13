@@ -78,8 +78,9 @@ public static class GraphicsQuality
     private static readonly string[] Saved =
     {
         "m_RenderScale", "m_UpscalingFilter", "m_ShadowDistance", "m_ShadowCascadeCount", "m_MainLightShadowmapResolution",
-        "m_SoftShadowsSupported", "m_AdditionalLightShadowsSupported",
+        "m_SoftShadowsSupported", "m_AdditionalLightShadowsSupported", "m_Cascade2Split", "m_Cascade4Split",
     };
+    private static readonly Dictionary<string, object> originalAo = new Dictionary<string, object>();
     private static readonly Dictionary<string, object> original = new Dictionary<string, object>();
     private static bool? originalAmbientOcclusion;
 
@@ -99,12 +100,22 @@ public static class GraphicsQuality
         Level level = Current;
         asset.renderScale = level == Level.Low ? 0.75f : 1f;
         asset.upscalingFilter = level == Level.Low ? UpscalingFilterSelection.FSR : UpscalingFilterSelection.Auto;
-        asset.shadowDistance = level == Level.Low ? 30f : level == Level.Medium ? 40f : 50f;
-        asset.shadowCascadeCount = level == Level.Low ? 1 : 2;
+        // The sun's shadows out past the bus and the buildings by the road (they stopped at 50 m,
+        // and everything further lay flat), in cascades sharp around the cab: high 4 m / 15 m /
+        // 45 m / 120 m.
+        asset.shadowDistance = level == Level.Low ? 40f : level == Level.Medium ? 80f : 120f;
+        asset.shadowCascadeCount = level == Level.Low ? 1 : level == Level.Medium ? 2 : 4;
+        asset.cascade2Split = 0.2f;
+        asset.cascade4Split = new Vector3(0.035f, 0.125f, 0.375f);
         asset.mainLightShadowmapResolution = level == Level.Low ? 1024 : 2048;
         SetField(asset, "m_SoftShadowsSupported", level != Level.Low);
         SetField(asset, "m_AdditionalLightShadowsSupported", level == Level.High); // headlamps, street lamps
-        AmbientOcclusion(asset, level == Level.High);
+        AmbientOcclusion(asset, level != Level.Low);
+        // Contact shading where things meet (seats on the floor, the kerb, the bus on the road),
+        // on the ambient light only - over the direct light too it greyed the sunlit faces.
+        AmbientOcclusionSettings(asset, level == Level.High
+            ? new Dictionary<string, object> { { "Intensity", 0.85f }, { "Radius", 0.45f }, { "DirectLightingStrength", 0.15f }, { "AfterOpaque", false }, { "Downsample", false }, { "Samples", 1 }, { "BlurQuality", 0 } }
+            : new Dictionary<string, object> { { "Intensity", 0.7f }, { "Radius", 0.35f }, { "DirectLightingStrength", 0.15f }, { "AfterOpaque", false }, { "Downsample", true }, { "Samples", 2 }, { "BlurQuality", 1 } });
         // Low: every texture at half size (a quarter of the video memory), the model files' too.
         QualitySettings.globalTextureMipmapLimit = level == Level.Low ? 1 : 0;
     }
@@ -121,7 +132,15 @@ public static class GraphicsQuality
         }
         ScriptableRendererFeature ssao = FindAmbientOcclusion(asset);
         if (ssao != null)
+        {
             originalAmbientOcclusion = ssao.isActive;
+            object settings = AoSettings(ssao);
+            if (settings != null)
+            {
+                foreach (FieldInfo field in settings.GetType().GetFields(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance))
+                    originalAo[field.Name] = field.GetValue(settings);
+            }
+        }
     }
 
     // Play stopping in the editor: the asset as it was (it's the project's own file).
@@ -133,6 +152,8 @@ public static class GraphicsQuality
             typeof(UniversalRenderPipelineAsset).GetField(saved.Key, Field)?.SetValue(asset, saved.Value);
         if (originalAmbientOcclusion.HasValue)
             FindAmbientOcclusion(asset)?.SetActive(originalAmbientOcclusion.Value);
+        if (originalAo.Count > 0)
+            AmbientOcclusionSettings(asset, originalAo);
         QualitySettings.globalTextureMipmapLimit = 0;
     }
 
@@ -146,6 +167,27 @@ public static class GraphicsQuality
         ScriptableRendererFeature ssao = FindAmbientOcclusion(asset);
         if (ssao != null && ssao.isActive != on)
             ssao.SetActive(on);
+    }
+
+    // The ambient occlusion feature's settings (an internal class: by its fields' names).
+    private static object AoSettings(ScriptableRendererFeature ssao) =>
+        ssao?.GetType().GetField("m_Settings", BindingFlags.NonPublic | BindingFlags.Instance)?.GetValue(ssao);
+
+    private static void AmbientOcclusionSettings(UniversalRenderPipelineAsset asset, Dictionary<string, object> values)
+    {
+        object settings = AoSettings(FindAmbientOcclusion(asset));
+        if (settings == null)
+            return;
+        foreach (KeyValuePair<string, object> value in values)
+        {
+            FieldInfo field = settings.GetType().GetField(value.Key, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (field == null)
+                continue;
+            object v = value.Value;
+            if (field.FieldType.IsEnum && !(v is System.Enum))
+                v = System.Enum.ToObject(field.FieldType, System.Convert.ToInt32(v));
+            field.SetValue(settings, v);
+        }
     }
 
     private static ScriptableRendererFeature FindAmbientOcclusion(UniversalRenderPipelineAsset asset)

@@ -964,5 +964,89 @@
   "median_shift_m": 14.9,
   "p90_shift_m": 53.1
  },
- "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus"
+ "attribution": "Harita verisi © OpenStreetMap katkıda bulunanlar; yükseklik © Copernicus",
+ "realism_2026_10_12": {
+  "profile": "vertical alignment redesigned (crest R>=4000, sag R>=2500, city 14.5 km >=1150, grade<=5.85%), superelevation applied to all road-attached parts",
+  "new_objects": [
+   "Bridge_Parapets",
+   "Bridge_Joints",
+   "Road_Hatch",
+   "Signs",
+   "SignPosts",
+   "Industry"
+  ],
+  "signs": [
+   {
+    "kind": "distance",
+    "km": 25.0,
+    "text": "Kırıkkale 49"
+   },
+   {
+    "kind": "distance",
+    "km": 50.0,
+    "text": "Kırıkkale 24"
+   },
+   {
+    "kind": "town_giris",
+    "km": 67.75,
+    "text": "Kırıkkale"
+   },
+   {
+    "kind": "town_cikis",
+    "km": 68.25,
+    "text": "Kırıkkale / ‹ Güle güle ›"
+   },
+   {
+    "kind": "speed",
+    "km": 66.8,
+    "text": "90"
+   },
+   {
+    "kind": "speed",
+    "km": 1.5,
+    "text": "70"
+   },
+   {
+    "kind": "speed",
+    "km": 5.5,
+    "text": "70"
+   },
+   {
+    "kind": "speed",
+    "km": 9.5,
+    "text": "70"
+   },
+   {
+    "kind": "speed",
+    "km": 13.5,
+    "text": "70"
+   },
+   {
+    "kind": "speed",
+    "km": 17.5,
+    "text": "110"
+   },
+   {
+    "kind": "speed",
+    "km": 37.5,
+    "text": "110"
+   },
+   {
+    "kind": "speed",
+    "km": 57.5,
+    "text": "110"
+   },
+   {
+    "kind": "gantry",
+    "km": 15.6,
+    "text": "Samsun Kavşağı / Şehir Merkezi"
+   },
+   {
+    "kind": "gantry",
+    "km": 41.2,
+    "text": "D200 / Kırıkkale"
+   }
+  ],
+  "sections_km": 14
+ }
 }

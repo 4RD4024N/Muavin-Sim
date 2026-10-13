@@ -7,18 +7,18 @@
  "start": {
   "lat": 39.88859226629425,
   "lon": 32.66889149946697,
-  "elevation_m_abs": 892.9402040024629
+  "elevation_m_abs": 892.7704306067432
  },
  "start_heading_deg": 228.21687750861145,
  "end": {
   "lat": 39.57801535749532,
   "lon": 32.14884927730114,
-  "elevation_m_abs": 854.0405970218094,
+  "elevation_m_abs": 854.111340304892,
   "heading_deg": 241.0032907891433,
   "local_m": {
    "x": -44350.4128406282,
    "y": -34534.624292580644,
-   "z": -38.899606980653516
+   "z": -38.659090301851165
   }
  },
  "offset_from_prev_end_m": {
@@ -29,7 +29,7 @@
  "origin_in_prev_local_m": {
   "x": -12209.99927507274,
   "y": -3292.123129863225,
-  "z": 12.065431221783797
+  "z": 12.567935832114017
  },
  "length_m": 58207.979283540146,
  "section_spacing_m": 8.0,
@@ -1151,5 +1151,99 @@
    },
    "n_ways": 532
   }
+ },
+ "water_crossings": [
+  {
+   "waterway": "stream",
+   "name": "",
+   "km_local": 24.264,
+   "km": 37.907
+  },
+  {
+   "waterway": "stream",
+   "name": "",
+   "km_local": 30.688,
+   "km": 44.331
+  }
+ ],
+ "signs": [
+  {
+   "kind": "distance",
+   "km": 15.143,
+   "text": "Polatlı 57 / Sivrihisar 117"
+  },
+  {
+   "kind": "distance",
+   "km": 38.643,
+   "text": "Polatlı 33 / Sivrihisar 94"
+  },
+  {
+   "kind": "distance",
+   "km": 63.643,
+   "text": "Polatlı 8 / Sivrihisar 69"
+  },
+  {
+   "kind": "town_giris",
+   "km": 71.593,
+   "text": "Polatlı"
+  },
+  {
+   "kind": "speed",
+   "km": 70.643,
+   "text": "90"
+  },
+  {
+   "kind": "speed",
+   "km": 15.143,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 35.143,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 55.143,
+   "text": "110"
+  },
+  {
+   "kind": "gantry",
+   "km": 69.283,
+   "text": "Çıkış / D200"
+  }
+ ],
+ "facilities": {
+  "fuel_stations": {
+   "fuel_stations": 18,
+   "km_local": [
+    10.328,
+    35.08,
+    36.0,
+    56.992,
+    11.44,
+    34.952,
+    1.24,
+    41.776,
+    8.984,
+    7.168,
+    47.44,
+    47.472,
+    45.552,
+    39.96,
+    39.632,
+    34.112,
+    24.688,
+    15.544
+   ]
+  },
+  "bus_shelters": {
+   "shelters": 1
+  },
+  "billboards": {
+   "billboards": 10
+  },
+  "rail_furniture": "catenary masts + fences in Railway",
+  "industry": "Industry (silos/chimneys)"
  }
 }

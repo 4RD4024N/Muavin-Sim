@@ -7,18 +7,18 @@
  "start": {
   "lat": 39.57801535749532,
   "lon": 32.14884927730114,
-  "elevation_m_abs": 854.0405970218094
+  "elevation_m_abs": 854.111340304892
  },
  "start_heading_deg": 241.0032907891433,
  "end": {
   "lat": 39.43672179381526,
   "lon": 31.527916547285972,
-  "elevation_m_abs": 1019.4151200492895,
+  "elevation_m_abs": 1019.8331804198423,
   "heading_deg": 295.57326323528645,
   "local_m": {
    "x": -52954.59050947861,
    "y": -15711.149149886165,
-   "z": 165.3745230274801
+   "z": 165.72184011495028
   }
  },
  "offset_from_prev_end_m": {
@@ -29,7 +29,7 @@
  "origin_in_prev_local_m": {
   "x": -44350.4128406282,
   "y": -34534.624292580644,
-  "z": -38.899606980653516
+  "z": -38.659090301851165
  },
  "length_m": 60511.9280257305,
  "section_spacing_m": 8.0,
@@ -610,5 +610,108 @@
    },
    "n_ways": 320
   }
+ },
+ "water_crossings": [
+  {
+   "waterway": "river",
+   "name": "Sakarya Nehri",
+   "km_local": 17.424,
+   "km": 89.275
+  },
+  {
+   "waterway": "stream",
+   "name": "Karaboğaz Deresi",
+   "km_local": 7.872,
+   "km": 79.723
+  },
+  {
+   "waterway": "stream",
+   "name": "Karaboğaz Deresi",
+   "km_local": 7.584,
+   "km": 79.435
+  },
+  {
+   "waterway": "stream",
+   "name": "Karaboğaz Deresi",
+   "km_local": 6.92,
+   "km": 78.771
+  },
+  {
+   "waterway": "stream",
+   "name": "Karaboğaz Deresi",
+   "km_local": 6.576,
+   "km": 78.427
+  }
+ ],
+ "signs": [
+  {
+   "kind": "distance",
+   "km": 73.351,
+   "text": "Sivrihisar 59 / Eskişehir 152"
+  },
+  {
+   "kind": "distance",
+   "km": 96.851,
+   "text": "Sivrihisar 36 / Eskişehir 129"
+  },
+  {
+   "kind": "distance",
+   "km": 121.851,
+   "text": "Sivrihisar 11 / Eskişehir 104"
+  },
+  {
+   "kind": "town_giris",
+   "km": 132.113,
+   "text": "Sivrihisar"
+  },
+  {
+   "kind": "speed",
+   "km": 131.163,
+   "text": "90"
+  },
+  {
+   "kind": "speed",
+   "km": 73.351,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 93.351,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 113.351,
+   "text": "110"
+  }
+ ],
+ "facilities": {
+  "fuel_stations": {
+   "fuel_stations": 14,
+   "km_local": [
+    4.12,
+    35.328,
+    40.792,
+    43.328,
+    49.288,
+    4.288,
+    55.88,
+    57.528,
+    57.184,
+    60.384,
+    4.312,
+    56.472,
+    42.384,
+    51.752
+   ]
+  },
+  "bus_shelters": {
+   "shelters": 0
+  },
+  "billboards": {
+   "billboards": 10
+  },
+  "rail_furniture": "catenary masts + fences in Railway",
+  "industry": "Industry (silos/chimneys)"
  }
 }

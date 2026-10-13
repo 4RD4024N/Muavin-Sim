@@ -3975,6 +3975,13 @@ public static class PlayerSceneSetup
         Material leaves = FoliageMaterial("Foliage_Leaves", Linear(0.06f, 0.22f, 0.03f), 0.18f, 7f);
         Material pine = FoliageMaterial("Foliage_LeavesPine", Linear(0.02f, 0.08f, 0.03f), 0.12f, 9f);
         Material poplar = FoliageMaterial("Foliage_LeavesPoplar", Linear(0.2f, 0.28f, 0.04f), 0.3f, 12f);
+        // The 2026-10-13 trees' bark: swaying with their leaves (RouteSurfaces gives it its texture;
+        // an untextured trunk of an older route stays as it is).
+        Material bark = FoliageMaterial("Foliage_Bark", Color.white, 0.2f, 8f, m =>
+        {
+            m.SetFloat("_Translucency", 0f);
+            m.SetFloat("_Smoothness", 0.08f);
+        });
         Material clumps = FoliageMaterial("Foliage_Grass", Color.white, 0.1f, 1f, m =>
         {
             m.SetFloat("_VertexColor", 1f);
@@ -4015,6 +4022,8 @@ public static class PlayerSceneSetup
         Swap("Env_Leaves", leaves);
         Swap("Env_LeavesPine", pine);
         Swap("Env_LeavesPoplar", poplar);
+        if (bark != null)
+            swaps.Add(new RouteSurfaces.Swap { source = "Env_Bark", material = bark, texturedOnly = true });
         typeof(RouteSurfaces).GetField("swaps", PrivateInstance)?.SetValue(surfaces, swaps.ToArray());
 
         // Grass clumps: the model's six meshes, the plain grass tufts the most common.

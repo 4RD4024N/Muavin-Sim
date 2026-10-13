@@ -7,18 +7,18 @@
  "start": {
   "lat": 39.918199,
   "lon": 32.812063,
-  "elevation_m_abs": 880.8747727806791
+  "elevation_m_abs": 880.2024947746291
  },
  "start_heading_deg": 359.6725546122169,
  "end": {
   "lat": 39.88859226629425,
   "lon": 32.66889149946697,
-  "elevation_m_abs": 892.9402040024629,
+  "elevation_m_abs": 892.7704306067432,
   "heading_deg": 228.21687750861145,
   "local_m": {
    "x": -12209.99927507274,
    "y": -3292.123129863225,
-   "z": 12.065431221783797
+   "z": 12.567935832114017
   }
  },
  "offset_from_prev_end_m": {
@@ -653,5 +653,51 @@
    },
    "n_ways": 353
   }
+ },
+ "water_crossings": [],
+ "signs": [
+  {
+   "kind": "speed",
+   "km": 1.5,
+   "text": "70"
+  },
+  {
+   "kind": "speed",
+   "km": 5.5,
+   "text": "70"
+  },
+  {
+   "kind": "speed",
+   "km": 9.5,
+   "text": "70"
+  },
+  {
+   "kind": "gantry",
+   "km": 6.995,
+   "text": "Çıkış / D200"
+  },
+  {
+   "kind": "gantry",
+   "km": 10.251,
+   "text": "Dumlupınar Bulvarı / D200"
+  }
+ ],
+ "facilities": {
+  "fuel_stations": {
+   "fuel_stations": 3,
+   "km_local": [
+    12.987,
+    10.507,
+    11.611
+   ]
+  },
+  "bus_shelters": {
+   "shelters": 10
+  },
+  "billboards": {
+   "billboards": 5
+  },
+  "rail_furniture": "catenary masts + fences in Railway",
+  "industry": "Industry (silos/chimneys)"
  }
 }

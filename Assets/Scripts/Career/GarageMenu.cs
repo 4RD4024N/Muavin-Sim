@@ -171,6 +171,9 @@ public class GarageMenu : MonoBehaviour
             ModMenu.Open(bus);
         }, out _);
 
+        // The company: the fleet's wear and service, buses on lines of their own, the uniform.
+        Action(card.transform, new Vector2(520f, 300f), "Şirket", () => { Close(); CompanyMenu.Open(); }, out _).GetComponent<Image>().color = UiTheme.SurfaceRaised;
+
         root.SetActive(false);
         Fleet.Changed += () => { if (Visible) Refresh(); };
         CareerProgress.Changed += () => { if (Visible) Refresh(); };
@@ -230,7 +233,8 @@ public class GarageMenu : MonoBehaviour
         }
 
         bool owned = Fleet.Owns(selected);
-        priceText.text = owned ? $"Senin.  Satarsan: {Fleet.ResaleValue(selected):N0} TL" : spec.price == 0 ? "Başlangıç otobüsü" : $"Fiyat: {spec.price:N0} TL   ·   Seviye {spec.unlockLevel}";
+        float condition = Company.Condition(spec.id);
+        priceText.text = owned ? $"Senin.  Durum %{condition * 100f:0} ({Company.ConditionWord(condition)})  ·  Satarsan: {Fleet.ResaleValue(selected):N0} TL" : spec.price == 0 ? "Başlangıç otobüsü" : $"Fiyat: {spec.price:N0} TL   ·   Seviye {spec.unlockLevel}";
 
         bool host = IsHost;
         buyButton.gameObject.SetActive(!owned);

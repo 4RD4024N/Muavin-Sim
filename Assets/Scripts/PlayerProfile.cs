@@ -11,6 +11,20 @@ public static class PlayerProfile
     public static string Name => PlayerPrefs.GetString(NameKey, "Muavin");
     public static string Company => PlayerPrefs.GetString(CompanyKey, "Anadolu Turizm");
 
+    // The conductor's uniform (Uniforms), worn on every peer (PlayerNetInfo).
+    private const string UniformKey = "Profile.Uniform";
+    public static event System.Action UniformChanged;
+    public static int Uniform
+    {
+        get => Mathf.Clamp(PlayerPrefs.GetInt(UniformKey, 0), 0, Uniforms.All.Length - 1);
+        set
+        {
+            PlayerPrefs.SetInt(UniformKey, Mathf.Clamp(value, 0, Uniforms.All.Length - 1));
+            SaveVault.Commit();
+            UniformChanged?.Invoke();
+        }
+    }
+
     public static void Save(string name, string company)
     {
         PlayerPrefs.SetString(NameKey, Clean(name, "Muavin", 24));

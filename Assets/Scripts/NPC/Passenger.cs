@@ -464,7 +464,8 @@ public class Passenger : NetworkBehaviour
         {
             if (comfortBus == null || !comfortBus.isActiveAndEnabled) // gone, or the parked scene bus after a swap
                 comfortBus = Vehicle.ServiceBus;
-            return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort * comfortBus.Mods.ComfortFactor) : 1f; // and its suspension (BusMods)
+            return comfortBus != null ? Mathf.Max(0.3f, comfortBus.Spec.comfort * comfortBus.Mods.ComfortFactor // and its suspension (BusMods)
+                                                        * Company.ComfortFactor(comfortBus.Spec.id)) : 1f;   // and its wear (Company)
         }
     }
     private static float MoodPerSecond => comfortBus != null ? comfortBus.Spec.moodPerMinute / 60f : 0f;

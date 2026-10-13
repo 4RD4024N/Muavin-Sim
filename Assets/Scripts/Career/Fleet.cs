@@ -78,8 +78,10 @@ public static class Fleet
         return true;
     }
 
-    // Sold back for 60% of its price; not the one in service, not the last one.
-    public static int ResaleValue(int index) => Mathf.RoundToInt(BusCatalog.Get(index).price * ResaleShare / 100f) * 100;
+    // Sold back for 60% of its price - less the more worn it is (Company); not the one in
+    // service, not the last one.
+    public static int ResaleValue(int index) =>
+        Mathf.RoundToInt(BusCatalog.Get(index).price * ResaleShare * Company.ResaleFactor(BusCatalog.Get(index).id) / 100f) * 100;
 
     public static bool CanSell(int index, out string why)
     {
@@ -115,6 +117,7 @@ public static class Fleet
         owned.Remove(BusCatalog.Get(index).id);
         PlayerPrefs.SetString(OwnedKey, string.Join(",", owned));
         CareerProgress.Spend(-ResaleValue(index));
+        Company.Forget(BusCatalog.Get(index).id); // its wear and its line go with it
         SaveVault.Commit();
         Changed?.Invoke();
         return true;

@@ -63,9 +63,29 @@ public class HumanAppearance : MonoBehaviour
 
     // A passenger: styled at random from the seed. The conductor (muavin): the uniform - white
     // shirt, dark trousers, vest and tie - with only the face and hair varying.
+    // The conductor's uniform (Uniforms): set before or after Apply, it repaints at once.
+    private int uniform;
+    private bool conductorShown;
+    private Color conductorSkin, conductorHair;
+
+    public void SetUniform(int index)
+    {
+        uniform = index;
+        if (conductorShown)
+            PaintConductor();
+    }
+
+    private void PaintConductor()
+    {
+        Uniforms.Uniform u = Uniforms.Get(uniform);
+        Paint(conductorSkin, conductorHair, u.shirt, new Color(0.12f, 0.13f, 0.18f), Color.black, Color.black,
+            u.keepModelColors ? (Color?)null : u.vest, u.keepModelColors ? (Color?)null : u.tie);
+    }
+
     public void Apply(int seed, bool conductor)
     {
         Cache();
+        conductorShown = false;
         var random = new System.Random(seed);
         foreach (GameObject part in parts.Values)
             part.SetActive(false);
@@ -81,7 +101,10 @@ public class HumanAppearance : MonoBehaviour
                 Show("Mustache");
             Show("Outfit_MuavinVest");
             Show("Outfit_MuavinTie");
-            Paint(skin, hair, new Color(0.92f, 0.93f, 0.95f), new Color(0.12f, 0.13f, 0.18f), Color.black, Color.black);
+            conductorSkin = skin;
+            conductorHair = hair;
+            conductorShown = true;
+            PaintConductor();
             return;
         }
 
@@ -179,7 +202,7 @@ public class HumanAppearance : MonoBehaviour
     }
 
     // Per-renderer colors by material name, so the shared materials stay untouched.
-    private void Paint(Color skin, Color hair, Color shirt, Color pants, Color jacket, Color scarf)
+    private void Paint(Color skin, Color hair, Color shirt, Color pants, Color jacket, Color scarf, Color? vest = null, Color? tie = null)
     {
         foreach (Renderer r in renderers)
         {
@@ -197,10 +220,21 @@ public class HumanAppearance : MonoBehaviour
                     "Human_Pants" => pants,
                     "Human_Jacket" => jacket,
                     "Human_Scarf" => scarf,
+                    "Muavin_Vest" => vest,
+                    "Muavin_Tie" => tie,
                     _ => null,
                 };
                 if (color == null)
+                {
+                    // The classic uniform: the model's own vest and tie again (an earlier pick undone).
+                    if (name == "Muavin_Vest" || name == "Muavin_Tie")
+                    {
+                        r.GetPropertyBlock(block, i);
+                        block.Clear();
+                        r.SetPropertyBlock(block, i);
+                    }
                     continue;
+                }
                 r.GetPropertyBlock(block, i);
                 block.SetColor("_BaseColor", color.Value);
                 r.SetPropertyBlock(block, i);

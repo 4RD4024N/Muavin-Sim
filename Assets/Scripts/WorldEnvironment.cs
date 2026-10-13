@@ -383,8 +383,37 @@ public class WorldEnvironment : NetworkBehaviour
                 lensFlare = profile.Add<ScreenSpaceLensFlare>(true);
             lensFlare.active = true;
             lensFlare.intensity.Override(0f);
+            Grade(profile);
             return;
         }
+    }
+
+    // The game's look, between real and drawn: a little more contrast and colour than the camera
+    // gives, the shadows a touch cool and the light a touch warm (the way a photograph of a
+    // sunny Anatolian road looks), so the flat-coloured models sit together with the textured
+    // road. Over the scene's own settings, in the runtime copy.
+    private static void Grade(VolumeProfile profile)
+    {
+        T Get<T>() where T : VolumeComponent
+        {
+            if (!profile.TryGet(out T component))
+                component = profile.Add<T>(true);
+            component.active = true;
+            return component;
+        }
+        ColorAdjustments color = Get<ColorAdjustments>();
+        color.contrast.Override(16f);
+        color.saturation.Override(12f);
+        color.postExposure.Override(0.25f);
+        ShadowsMidtonesHighlights tones = Get<ShadowsMidtonesHighlights>();
+        tones.shadows.Override(new Vector4(0.96f, 0.99f, 1.06f, -0.02f));
+        tones.midtones.Override(new Vector4(1f, 1f, 1f, 0f));
+        tones.highlights.Override(new Vector4(1.04f, 1.0f, 0.95f, 0.02f));
+        WhiteBalance balance = Get<WhiteBalance>();
+        balance.temperature.Override(5f);
+        Vignette vignette = Get<Vignette>();
+        vignette.intensity.Override(0.2f);
+        vignette.smoothness.Override(0.45f);
     }
 
     // A ring of clouds over the camera, the more of them shown the cloudier, darker with rain.

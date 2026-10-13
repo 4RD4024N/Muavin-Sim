@@ -117,7 +117,10 @@ public class RouteBuildings : MonoBehaviour
 
             Renderer[] renderers = building.GetComponentsInChildren<Renderer>();
             if (facadeMaterial != null)
+            {
                 StandIn(renderers, facadeMaterial, "Bld_Wall");
+                StandIn(renderers, facadeMaterial, "Bld_Plaster"); // the 2026-10-13 models' name for it
+            }
             if (windowMaterial != null && windows)
             {
                 StandIn(renderers, windowMaterial, "Bld_Window");
@@ -164,7 +167,7 @@ public class RouteBuildings : MonoBehaviour
         }
     }
 
-    // The facade (material "Bld_Wall") in the box's color, per renderer.
+    // The facade (material "Bld_Wall", or "Bld_Plaster" in the 2026-10-13 models) in the box's color, per renderer.
     private static void Tint(Renderer[] renderers, Color color, MaterialPropertyBlock block)
     {
         foreach (Renderer renderer in renderers)
@@ -172,7 +175,7 @@ public class RouteBuildings : MonoBehaviour
             Material[] materials = renderer.sharedMaterials;
             for (int i = 0; i < materials.Length; i++)
             {
-                if (materials[i] == null || !materials[i].name.StartsWith("Bld_Wall"))
+                if (materials[i] == null || !(materials[i].name.StartsWith("Bld_Wall") || materials[i].name.StartsWith("Bld_Plaster")))
                     continue;
                 renderer.GetPropertyBlock(block, i);
                 block.SetColor(materials[i].HasProperty(GltfBaseColor) ? GltfBaseColor : UrpBaseColor, color);

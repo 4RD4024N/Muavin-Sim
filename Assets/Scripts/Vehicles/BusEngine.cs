@@ -68,7 +68,8 @@ public class BusEngine : NetworkBehaviour
         if (CurrentFault != Fault.None)
             return;
         float worn = 1f - health;
-        float perKm = Mathf.Lerp(freshFaultPerKm, wornFaultPerKm, worn * worn) * strain / Mathf.Max(0.2f, Reliability);
+        float perKm = Mathf.Lerp(freshFaultPerKm, wornFaultPerKm, worn * worn) * strain / Mathf.Max(0.2f, Reliability)
+                      * Company.FaultFactor(vehicle.Spec.id); // and a bus worn over the trips (the host's fleet) more
         if (Random.value < perKm * km)
             Break(Random.value < 0.55f ? Fault.LowPower : Fault.Stalled);
     }

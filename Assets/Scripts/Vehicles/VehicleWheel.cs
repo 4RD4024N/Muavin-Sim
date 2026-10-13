@@ -50,15 +50,13 @@ public class VehicleWheel : MonoBehaviour
     private const float BumpShare = 0.7f, ReboundShare = 1.35f; // of damperStrength, compressing / extending
     // Off the tarmac (the verge, the fields - the route's "Ground" surfaces) a tire grips this much less.
     private const float LooseSurfaceGrip = 0.75f;
-    // The route's road models climb in straight stretches with a sharp change of grade every
-    // ~240 m where a real road has a vertical curve hundreds of meters long - at 200 km/h such a
-    // crest threw a car off the ground (its springs can't drop the wheels 1.4 m/s faster in a
-    // few meters). So at speed the ground under a wheel is felt over a stretch ahead and behind
-    // as well (EnvelopeSeconds of travel each way, at most EnvelopeMax m), evenly: the grade
-    // changes over the whole stretch (28 m at 200 km/h, a crest of ~1 km radius - a light
-    // float over the top, the wheels kept down), as a built road's does. Slow, the ray alone
-    // (kerbs, ramps, the terminal are felt as they are).
-    private const float EnvelopeSeconds = 0.25f, EnvelopeMax = 16f, EnvelopeFrom = 0.5f;
+    // At speed the ground under a wheel is felt over a short stretch ahead and behind as well
+    // (EnvelopeSeconds of travel each way, at most EnvelopeMax m - 11 m at 200 km/h), evenly: a
+    // tire's footprint and the springs' give smooth out the last of a road model's facets (the
+    // routes' profiles are built with real vertical curves since the 2026-10-12 models - before,
+    // a sharp change of grade every ~240 m threw a fast car off the ground, and this window was
+    // 28 m). Slow, the ray alone (kerbs, ramps, the terminal are felt as they are).
+    private const float EnvelopeSeconds = 0.1f, EnvelopeMax = 8f, EnvelopeFrom = 0.5f;
     private static readonly float[] EnvelopeAt = { -1f, -2f / 3f, -1f / 3f, 1f / 3f, 2f / 3f, 1f }; // and the wheel's own ray
     private const float FlatDrag = 2.5f; // m/s² of this wheel's share of the mass
     public bool IsGrounded { get; private set; }

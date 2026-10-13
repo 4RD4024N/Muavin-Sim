@@ -526,7 +526,7 @@ public class TripManager : NetworkBehaviour
     {
         float baseline = line.demandBase > 0f ? line.demandBase : 6f + index * 3f;
         float perLevel = line.demandPerLevel > 0f ? line.demandPerLevel : 1f + index * 0.5f;
-        float wanted = baseline + perLevel * (CareerProgress.Level - 1);
+        float wanted = (baseline + perLevel * (CareerProgress.Level - 1)) * LineStanding.DemandFactor(line.destination);
         return Mathf.Max(1, Mathf.RoundToInt(wanted * Random.Range(0.85f, 1.15f)));
     }
     private int lastDemand;
@@ -731,7 +731,7 @@ public class TripManager : NetworkBehaviour
         tripFollowers.Clear();
         arrivedFollowers.Clear();
         bus.ResetSeats();
-        farePerTicket = Mathf.RoundToInt(CurrentLine.fare * vehicle.Spec.fareFactor / 10f) * 10;
+        farePerTicket = Mathf.RoundToInt(CurrentLine.fare * vehicle.Spec.fareFactor * LineStanding.FareFactor(CurrentLine.destination) / 10f) * 10;
         if (CurrentStop == StopKind.Terminal)
             FillTerminal();
         else
@@ -1524,7 +1524,8 @@ public class TripManager : NetworkBehaviour
         restStopDistance = line.restStopAt;
         destinationDistance = line.length - line.restStopAt;
         // The bus sets the price too: a luxury coach's tickets cost more (BusCatalog.fareFactor).
-        farePerTicket = Mathf.RoundToInt(line.fare * (vehicle != null ? vehicle.Spec.fareFactor : 1f) / 10f) * 10;
+        // ... and the line's opinion of the company (LineStanding): a well-liked one asks a little more.
+        farePerTicket = Mathf.RoundToInt(line.fare * (vehicle != null ? vehicle.Spec.fareFactor : 1f) * LineStanding.FareFactor(line.destination) / 10f) * 10;
         originCity.Value = originName;
         destinationCity.Value = line.destination;
         tripNumber.Value++;
@@ -3025,6 +3026,9 @@ public class TripManager : NetworkBehaviour
 
     private void FinishTrip()
     {
+        // The road wears the bus (the host's fleet, Company): the line's length.
+        if (vehicle != null)
+            Company.Wear(vehicle.Spec.id, CurrentLine.length / 1000f);
         phase.Value = (byte)Phase.Finished;
         phaseEndsAt.Value = 0;
         SendReport();
@@ -3062,6 +3066,8 @@ public class TripManager : NetworkBehaviour
         var report = new TripReport
         {
             tripNumber = tripNumber.Value,
+            lineIndex = lineIndex.Value,
+            checkedTickets = checkedTickets,
             fares = checkedTickets * farePerTicket,
             uncheckedTickets = uncheckedTickets,
             lostFares = uncheckedTickets * farePerTicket,
@@ -3108,6 +3114,7 @@ public class TripManager : NetworkBehaviour
                        - report.speedingFines - report.tachoFines - report.lateArrivalPenalty - report.undeliveredPenalty
                        - report.supplyCosts - report.tireCosts - report.repairCosts - report.fuelCosts - report.tollCosts;
         report.xp = CareerProgress.XpForTrip(report.total);
+        TripRating.Rate(ref report); // the passengers' marks and stars, the same on every peer
         // Taken by this report: whatever's spent from now on goes on the next.
         supplyCosts = tireCosts = fuelCosts = tollCosts = repairCosts = 0;
         ShowReportClientRpc(report);
@@ -4940,6 +4947,11 @@ public class TripManager : NetworkBehaviour
 public struct TripReport : INetworkSerializable
 {
     public int tripNumber;
+    public int lineIndex;       // TripManager.Lines
+    public int checkedTickets;
+    // The passengers' marks (0-100) and the stars they make (TripRating).
+    public int punctuality, comfort, service, rules;
+    public float stars;
     public int fares;
     public int uncheckedTickets;
     public int lostFares;
@@ -4978,6 +4990,13 @@ public struct TripReport : INetworkSerializable
     public void NetworkSerialize<T>(BufferSerializer<T> serializer) where T : IReaderWriter
     {
         serializer.SerializeValue(ref tripNumber);
+        serializer.SerializeValue(ref lineIndex);
+        serializer.SerializeValue(ref checkedTickets);
+        serializer.SerializeValue(ref punctuality);
+        serializer.SerializeValue(ref comfort);
+        serializer.SerializeValue(ref service);
+        serializer.SerializeValue(ref rules);
+        serializer.SerializeValue(ref stars);
         serializer.SerializeValue(ref fares);
         serializer.SerializeValue(ref uncheckedTickets);
         serializer.SerializeValue(ref lostFares);

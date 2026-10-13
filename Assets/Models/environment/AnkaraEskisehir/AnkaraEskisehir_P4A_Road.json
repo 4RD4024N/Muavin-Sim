@@ -7,18 +7,18 @@
  "start": {
   "lat": 39.43672179381526,
   "lon": 31.527916547285972,
-  "elevation_m_abs": 1019.4151200492895
+  "elevation_m_abs": 1019.8331804198423
  },
  "start_heading_deg": 295.57326323528645,
  "end": {
   "lat": 39.55635047608174,
   "lon": 31.006705762347806,
-  "elevation_m_abs": 905.2215726132653,
+  "elevation_m_abs": 905.2566947207085,
   "heading_deg": 288.57797781436454,
   "local_m": {
    "x": -44450.0705975835,
    "y": 13302.120922853115,
-   "z": -114.19354743602423
+   "z": -114.57648569913374
   }
  },
  "offset_from_prev_end_m": {
@@ -29,7 +29,7 @@
  "origin_in_prev_local_m": {
   "x": -52954.59050947861,
   "y": -15711.149149886165,
-  "z": 165.3745230274801
+  "z": 165.72184011495028
  },
  "length_m": 46503.996036234,
  "section_spacing_m": 8.0,
@@ -233,12 +233,78 @@
    "shift_median_m": 0.1,
    "shift_p90_m": 0.5,
    "ramp_skips": {
-    "far": 66,
+    "far": 15,
     "median": 0,
     "short": 1,
     "end": 0
    },
-   "n_ways": 410
+   "n_ways": 125
   }
+ },
+ "water_crossings": [
+  {
+   "waterway": "stream",
+   "name": "",
+   "km_local": 2.08,
+   "km": 134.443
+  },
+  {
+   "waterway": "stream",
+   "name": "Sarısu Deresi",
+   "km_local": 44.864,
+   "km": 177.227
+  }
+ ],
+ "signs": [
+  {
+   "kind": "distance",
+   "km": 133.863,
+   "text": "Eskişehir 92"
+  },
+  {
+   "kind": "distance",
+   "km": 157.363,
+   "text": "Eskişehir 68"
+  },
+  {
+   "kind": "town_cikis",
+   "km": 132.613,
+   "text": "Sivrihisar / ‹ Güle güle ›"
+  },
+  {
+   "kind": "speed",
+   "km": 133.863,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 153.863,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 173.863,
+   "text": "110"
+  }
+ ],
+ "facilities": {
+  "fuel_stations": {
+   "fuel_stations": 5,
+   "km_local": [
+    6.544,
+    11.656,
+    18.112,
+    1.32,
+    31.2
+   ]
+  },
+  "bus_shelters": {
+   "shelters": 0
+  },
+  "billboards": {
+   "billboards": 8
+  },
+  "rail_furniture": "catenary masts + fences in Railway",
+  "industry": "Industry (silos/chimneys)"
  }
 }

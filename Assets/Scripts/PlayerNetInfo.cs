@@ -27,6 +27,9 @@ public class PlayerNetInfo : NetworkBehaviour
     private readonly NetworkVariable<FixedString64Bytes> playerName = new NetworkVariable<FixedString64Bytes>(
         default, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
     private readonly NetworkVariable<ushort> ping = new NetworkVariable<ushort>();
+    // The uniform this player wears (Uniforms, their own profile's).
+    private readonly NetworkVariable<byte> uniform = new NetworkVariable<byte>(
+        0, NetworkVariableReadPermission.Everyone, NetworkVariableWritePermission.Owner);
 
     private Transform nameTag;
     private TextMesh tagText, tagShadow;
@@ -43,6 +46,8 @@ public class PlayerNetInfo : NetworkBehaviour
         {
             localSpawnTime = Time.unscaledTime;
             playerName.Value = Fit(PlayerProfile.Name);
+            uniform.Value = (byte)PlayerProfile.Uniform;
+            PlayerProfile.UniformChanged += SendUniform;
         }
         else
         {
@@ -53,12 +58,29 @@ public class PlayerNetInfo : NetworkBehaviour
         }
         playerName.OnValueChanged += OnNameChanged;
         OnNameChanged(default, playerName.Value);
+        uniform.OnValueChanged += OnUniformChanged;
+        OnUniformChanged(0, uniform.Value);
+    }
+
+    private void SendUniform()
+    {
+        if (IsOwner && IsSpawned)
+            uniform.Value = (byte)PlayerProfile.Uniform;
+    }
+
+    private void OnUniformChanged(byte previous, byte current)
+    {
+        HumanAppearance appearance = GetComponentInChildren<HumanAppearance>(true);
+        if (appearance != null)
+            appearance.SetUniform(current);
     }
 
     public override void OnNetworkDespawn()
     {
         All.Remove(this);
         playerName.OnValueChanged -= OnNameChanged;
+        uniform.OnValueChanged -= OnUniformChanged;
+        PlayerProfile.UniformChanged -= SendUniform;
         if (IsOwner)
         {
             localSpawnTime = -1f;

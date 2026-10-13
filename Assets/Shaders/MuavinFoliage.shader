@@ -2,6 +2,10 @@
 // How much a vertex moves: with _VERTEX_COLOR its color's alpha (GrassClumps.glb: 0 at the
 // root, 1 at the tip) and its color as albedo; without, its height over the object's origin
 // against _WindHeight (the trees' crowns). Every copy sways out of step, by where it stands.
+// With _WIND_RED its color's red is the weight instead, and the color isn't albedo (the
+// 2026-10-13 trees: 0 at the trunk's foot, 1 at the twigs and leaves - the bark sways with them).
+// _BaseMap textures it; with _ALPHATEST_ON its alpha cuts the leaf cards' outlines, in the
+// shadows too.
 // Thin blades light from both sides, with a little sunlight shining through from behind
 // (_Translucency). With _FadeEnd set, copies shrink into the ground toward that distance
 // instead of popping out (the scattered grass).
@@ -10,6 +14,10 @@ Shader "MuavinSim/Foliage"
     Properties
     {
         _BaseColor("Color", Color) = (1, 1, 1, 1)
+        _BaseMap("Texture (rgb, a cut)", 2D) = "white" {}
+        _Cutoff("Alpha Cut", Range(0, 1)) = 0.5
+        [Toggle(_ALPHATEST_ON)] _AlphaClip("Alpha Clip", Float) = 0
+        [Toggle(_WIND_RED)] _WindRed("Wind From Vertex Red", Float) = 0
         [Toggle(_VERTEX_COLOR)] _VertexColor("Vertex Color (rgb albedo, a wind)", Float) = 0
         _Smoothness("Smoothness", Range(0, 1)) = 0.15
         _WindStrength("Wind Sway (m)", Float) = 0.2
@@ -28,8 +36,13 @@ Shader "MuavinSim/Foliage"
         HLSLINCLUDE
         #include "MuavinCommon.hlsl"
 
+        TEXTURE2D(_BaseMap);
+        SAMPLER(sampler_BaseMap);
+
         CBUFFER_START(UnityPerMaterial)
             half4 _BaseColor;
+            float4 _BaseMap_ST;
+            half _Cutoff;
             half _Smoothness;
             float _WindStrength;
             float _WindHeight;
@@ -45,6 +58,7 @@ Shader "MuavinSim/Foliage"
             float4 positionOS : POSITION;
             float3 normalOS : NORMAL;
             half4 color : COLOR;
+            float2 uv : TEXCOORD0;
             UNITY_VERTEX_INPUT_INSTANCE_ID
         };
 
@@ -55,6 +69,7 @@ Shader "MuavinSim/Foliage"
             half3 normalWS : TEXCOORD1;
             half3 color : TEXCOORD2;
             half fogFactor : TEXCOORD3;
+            float2 uv : TEXCOORD4;
             UNITY_VERTEX_INPUT_INSTANCE_ID
             UNITY_VERTEX_OUTPUT_STEREO
         };
@@ -67,6 +82,8 @@ Shader "MuavinSim/Foliage"
 
         #if defined(_VERTEX_COLOR)
             float weight = input.color.a;
+        #elif defined(_WIND_RED)
+            float weight = input.color.r;
         #else
             float weight = saturate(input.positionOS.y / max(_WindHeight, 0.01));
             weight *= weight;
@@ -108,7 +125,18 @@ Shader "MuavinSim/Foliage"
             output.color = half3(1.0, 1.0, 1.0);
         #endif
             output.fogFactor = ComputeFogFactor(output.positionCS.z);
+            output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
             return output;
+        }
+
+        // The texture at this point; a leaf card's cut-away part discarded.
+        half4 FoliageTexture(float2 uv)
+        {
+            half4 texel = SAMPLE_TEXTURE2D(_BaseMap, sampler_BaseMap, uv);
+        #if defined(_ALPHATEST_ON)
+            clip(texel.a - _Cutoff);
+        #endif
+            return texel;
         }
 
         half3 FoliageNormal(Varyings input, bool front)
@@ -142,6 +170,8 @@ Shader "MuavinSim/Foliage"
             #include_with_pragmas "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Fog.hlsl"
             #pragma multi_compile_instancing
             #pragma shader_feature_local _VERTEX_COLOR
+            #pragma shader_feature_local _WIND_RED
+            #pragma shader_feature_local _ALPHATEST_ON
 
             half4 FoliageFragment(Varyings input, FRONT_FACE_TYPE face : FRONT_FACE_SEMANTIC) : SV_Target
             {
@@ -149,7 +179,7 @@ Shader "MuavinSim/Foliage"
                 UNITY_SETUP_STEREO_EYE_INDEX_POST_VERTEX(input);
 
                 half3 normalWS = FoliageNormal(input, IS_FRONT_VFACE(face, true, false));
-                half3 albedo = _BaseColor.rgb * input.color;
+                half3 albedo = _BaseColor.rgb * input.color * FoliageTexture(input.uv).rgb;
 
                 // Sun through the leaves, toward the viewer.
                 Light sun = GetMainLight(TransformWorldToShadowCoord(input.positionWS));
@@ -186,12 +216,20 @@ Shader "MuavinSim/Foliage"
             #pragma multi_compile_vertex _ _CASTING_PUNCTUAL_LIGHT_SHADOW
             #pragma multi_compile_instancing
             #pragma shader_feature_local _VERTEX_COLOR
+            #pragma shader_feature_local _WIND_RED
+            #pragma shader_feature_local _ALPHATEST_ON
             #include "Packages/com.unity.render-pipelines.universal/ShaderLibrary/Shadows.hlsl"
 
             float3 _LightDirection;
             float3 _LightPosition;
 
-            float4 ShadowVertex(Attributes input) : SV_POSITION
+            struct ShadowVaryings
+            {
+                float4 positionCS : SV_POSITION;
+                float2 uv : TEXCOORD0;
+            };
+
+            ShadowVaryings ShadowVertex(Attributes input)
             {
                 UNITY_SETUP_INSTANCE_ID(input);
                 float3 positionWS = FoliagePosition(input);
@@ -201,11 +239,17 @@ Shader "MuavinSim/Foliage"
             #else
                 float3 lightDirectionWS = _LightDirection;
             #endif
-                float4 positionCS = TransformWorldToHClip(ApplyShadowBias(positionWS, normalWS, lightDirectionWS));
-                return ApplyShadowClamping(positionCS);
+                ShadowVaryings output;
+                output.positionCS = ApplyShadowClamping(TransformWorldToHClip(ApplyShadowBias(positionWS, normalWS, lightDirectionWS)));
+                output.uv = TRANSFORM_TEX(input.uv, _BaseMap);
+                return output;
             }
 
-            half4 ShadowFragment() : SV_Target { return 0; }
+            half4 ShadowFragment(ShadowVaryings input) : SV_Target
+            {
+                FoliageTexture(input.uv);
+                return 0;
+            }
             ENDHLSL
         }
 
@@ -223,8 +267,14 @@ Shader "MuavinSim/Foliage"
             #pragma fragment DepthFragment
             #pragma multi_compile_instancing
             #pragma shader_feature_local _VERTEX_COLOR
+            #pragma shader_feature_local _WIND_RED
+            #pragma shader_feature_local _ALPHATEST_ON
 
-            half DepthFragment(Varyings input) : SV_Target { return input.positionCS.z; }
+            half DepthFragment(Varyings input) : SV_Target
+            {
+                FoliageTexture(input.uv);
+                return input.positionCS.z;
+            }
             ENDHLSL
         }
 
@@ -241,9 +291,12 @@ Shader "MuavinSim/Foliage"
             #pragma fragment DepthNormalsFragment
             #pragma multi_compile_instancing
             #pragma shader_feature_local _VERTEX_COLOR
+            #pragma shader_feature_local _WIND_RED
+            #pragma shader_feature_local _ALPHATEST_ON
 
             half4 DepthNormalsFragment(Varyings input, FRONT_FACE_TYPE face : FRONT_FACE_SEMANTIC) : SV_Target
             {
+                FoliageTexture(input.uv);
                 return half4(NormalizeNormalPerPixel(FoliageNormal(input, IS_FRONT_VFACE(face, true, false))), 0.0);
             }
             ENDHLSL

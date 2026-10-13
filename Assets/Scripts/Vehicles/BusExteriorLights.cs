@@ -35,6 +35,11 @@ public class BusExteriorLights : MonoBehaviour
     [SerializeField] private Light clusterLight;
     [SerializeField] private float cabinIntensity = 0.9f;
     [SerializeField] private float cabinDarkness = 0.4f;
+    // By day the windows light the cabin from all round, which the sun and the sky alone don't
+    // reach far inside (the hull shades it): the cabin's lamps as a soft cool fill instead,
+    // fading out toward evening as the lamps themselves come on.
+    [SerializeField] private float daylightFill = 0.3f;
+    private static readonly Color DaylightColor = new Color(0.9f, 0.95f, 1f), LampColor = new Color(1f, 0.95f, 0.88f);
 
     private Vehicle vehicle;
     private Material lens;
@@ -372,16 +377,22 @@ public class BusExteriorLights : MonoBehaviour
                 material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * (stripOff ? 0.03f : Mathf.Lerp(0.15f, 2.2f, Mathf.Max(0f, cabin))));
         }
         stripWasOff = stripOff;
-        if (Mathf.Approximately(cabin, cabinTarget))
-            return;
-        cabin = Mathf.MoveTowards(Mathf.Max(0f, cabin), cabinTarget, Time.deltaTime * 2f);
+        float fill = world != null ? daylightFill * (1f - world.Darkness) * (1f - Mathf.Clamp01(cabin)) : 0f;
         foreach (Light light in cabinLights)
         {
             if (light == null)
                 continue;
-            light.enabled = cabin > 0.01f;
-            light.intensity = cabinIntensity * cabin;
+            float lamp = cabinIntensity * Mathf.Max(0f, cabin);
+            // Not over the cab: by day a lamp there only shone on the gauges' glass and the windscreen.
+            float near = vehicle != null ? Vector3.Distance(light.transform.position, vehicle.DriverEyePosition) : 99f;
+            float fillHere = fill * Mathf.InverseLerp(2.5f, 4.5f, near);
+            light.enabled = lamp + fillHere > 0.01f;
+            light.intensity = lamp + fillHere;
+            light.color = Color.Lerp(DaylightColor, LampColor, lamp / Mathf.Max(0.001f, lamp + fillHere));
         }
+        if (Mathf.Approximately(cabin, cabinTarget))
+            return;
+        cabin = Mathf.MoveTowards(Mathf.Max(0f, cabin), cabinTarget, Time.deltaTime * 2f);
         foreach (Material material in ceilingGlass)
             material.SetColor("_EmissionColor", new Color(1f, 0.96f, 0.9f) * Mathf.Lerp(0.15f, 2.2f, cabin));
         if (!ambient.HasValue)

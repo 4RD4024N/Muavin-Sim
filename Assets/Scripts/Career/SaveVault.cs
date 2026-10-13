@@ -22,6 +22,7 @@ public static class SaveVault
         ("Settings.HeadBob", 'i'), ("Settings.GraphicsQuality", 'i'), ("Fleet.Owned", 's'), ("Fleet.Active", 's'),
         ("Livery.CustomPaint", 'i'), ("Livery.Paint", 's'), ("Livery.Shape", 'i'), ("Livery.LogoColor", 's'),
         ("Livery.LogoBack", 's'), ("Livery.Letters", 's'),
+        ("Lines.Standing", 's'), ("Company.Fleet", 's'), ("Company.Assign", 's'), ("Profile.Uniform", 'i'),
     };
 
     // ... and every bus's modifications (BusMods: what's fitted, and what's been bought).

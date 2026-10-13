@@ -23,6 +23,15 @@ public class TripHud : MonoBehaviour
     private Text reportButtonLabel;
     // The host's pick of line for the next trip (cycled through the open ones).
     private GameObject lineButton;
+    // The passengers' rating beside the report (TripRating): the stars, the four marks, the line's
+    // reputation and record (LineStanding), a few reviews, and the company's lines (Company).
+    private Image[] ratingStars;
+    private Text ratingVerdict, standingText, recordText, companyText;
+    private readonly Image[] markFills = new Image[4];
+    private readonly Text[] markValues = new Text[4];
+    private readonly Image[][] reviewStars = new Image[3][];
+    private readonly Text[] reviewNames = new Text[3], reviewTexts = new Text[3];
+    private Coroutine starReveal;
     private Text lineButtonLabel;
     private int chosenLine = -1;
     // Notices waiting (with when they came), and the few on screen at once.
@@ -160,6 +169,7 @@ public class TripHud : MonoBehaviour
         RectTransform rect = (RectTransform)reportPanel.transform;
         rect.anchorMin = rect.anchorMax = rect.pivot = new Vector2(0.5f, 0.5f);
         rect.sizeDelta = new Vector2(660f, 940f);
+        rect.anchoredPosition = new Vector2(-290f, 0f);
         UiTheme.ApplyPanelStyle(reportPanel.GetComponent<Image>(), new Color(0.08f, 0.09f, 0.12f, 0.95f));
 
         reportText = CreateText(reportPanel.transform, 24, TextAnchor.UpperLeft, new Vector2(0.5f, 1f), new Vector2(0f, -24f), new Vector2(600f, 700f));
@@ -196,13 +206,174 @@ public class TripHud : MonoBehaviour
         garage.GetComponent<Button>().onClick.AddListener(GarageMenu.Open);
         CreateText(garage.transform, 24, TextAnchor.MiddleCenter, new Vector2(0.5f, 0.5f), Vector2.zero, new Vector2(150f, 54f)).text = "Garaj";
 
+        BuildRatingPanel();
         reportPanel.SetActive(false);
+    }
+
+    private void BuildRatingPanel()
+    {
+        GameObject panel = new GameObject("TripRating", typeof(RectTransform), typeof(Image));
+        panel.transform.SetParent(reportPanel.transform, false);
+        RectTransform rect = (RectTransform)panel.transform;
+        rect.anchorMin = rect.anchorMax = new Vector2(1f, 0.5f);
+        rect.pivot = new Vector2(0f, 0.5f);
+        rect.anchoredPosition = new Vector2(20f, 0f);
+        rect.sizeDelta = new Vector2(560f, 940f);
+        UiTheme.ApplyPanelStyle(panel.GetComponent<Image>(), new Color(0.08f, 0.09f, 0.12f, 0.95f));
+        Transform t = panel.transform;
+        Vector2 middle = new Vector2(0.5f, 0.5f);
+
+        CreateText(t, 30, TextAnchor.MiddleCenter, middle, new Vector2(0f, 430f), new Vector2(520f, 44f)).text = "<b>Yolcu değerlendirmesi</b>";
+        ratingStars = UiStars.Build(t, new Vector2(-171f, 365f), 62f, 8f);
+        ratingVerdict = CreateText(t, 26, TextAnchor.MiddleCenter, middle, new Vector2(0f, 306f), new Vector2(520f, 36f));
+        for (int i = 0; i < 4; i++)
+        {
+            float y = 255f - i * 40f;
+            CreateText(t, 21, TextAnchor.MiddleLeft, middle, new Vector2(-150f, y), new Vector2(220f, 30f)).text = TripRating.CategoryNames[i];
+            GameObject track = new GameObject($"Mark{i}", typeof(RectTransform), typeof(Image));
+            track.transform.SetParent(t, false);
+            RectTransform trackRect = (RectTransform)track.transform;
+            trackRect.anchorMin = trackRect.anchorMax = trackRect.pivot = middle;
+            trackRect.anchoredPosition = new Vector2(70f, y);
+            trackRect.sizeDelta = new Vector2(240f, 12f);
+            track.GetComponent<Image>().color = new Color(1f, 1f, 1f, 0.12f);
+            GameObject fill = new GameObject("Fill", typeof(RectTransform), typeof(Image));
+            fill.transform.SetParent(track.transform, false);
+            RectTransform fillRect = (RectTransform)fill.transform;
+            fillRect.anchorMin = fillRect.anchorMax = fillRect.pivot = new Vector2(0f, 0.5f);
+            fillRect.anchoredPosition = Vector2.zero;
+            fillRect.sizeDelta = new Vector2(0f, 12f);
+            markFills[i] = fill.GetComponent<Image>();
+            markValues[i] = CreateText(t, 21, TextAnchor.MiddleRight, middle, new Vector2(232f, y), new Vector2(60f, 30f));
+        }
+        standingText = CreateText(t, 20, TextAnchor.UpperLeft, middle, new Vector2(0f, 62f), new Vector2(520f, 64f));
+        standingText.horizontalOverflow = HorizontalWrapMode.Wrap;
+        recordText = CreateText(t, 24, TextAnchor.MiddleCenter, middle, new Vector2(0f, 12f), new Vector2(520f, 32f));
+        CreateText(t, 21, TextAnchor.MiddleLeft, middle, new Vector2(0f, -26f), new Vector2(520f, 30f)).text = "<b>Yolcular ne dedi?</b>";
+        for (int i = 0; i < 3; i++)
+        {
+            float y = -66f - i * 84f;
+            reviewStars[i] = UiStars.Build(t, new Vector2(-260f, y), 17f, 2f);
+            reviewNames[i] = CreateText(t, 18, TextAnchor.MiddleLeft, middle, new Vector2(70f, y), new Vector2(400f, 24f));
+            reviewTexts[i] = CreateText(t, 19, TextAnchor.UpperLeft, middle, new Vector2(0f, y - 36f), new Vector2(520f, 50f));
+            reviewTexts[i].horizontalOverflow = HorizontalWrapMode.Wrap;
+        }
+        companyText = CreateText(t, 19, TextAnchor.UpperLeft, middle, new Vector2(0f, -360f), new Vector2(520f, 110f));
+        companyText.horizontalOverflow = HorizontalWrapMode.Wrap;
+
+        GameObject company = new GameObject("Company", typeof(RectTransform), typeof(Image), typeof(Button));
+        company.transform.SetParent(t, false);
+        RectTransform companyRect = (RectTransform)company.transform;
+        companyRect.anchorMin = companyRect.anchorMax = companyRect.pivot = new Vector2(0.5f, 0f);
+        companyRect.anchoredPosition = new Vector2(0f, 24f);
+        companyRect.sizeDelta = new Vector2(260f, 54f);
+        UiTheme.ApplyButtonStyle(company.GetComponent<Button>(), company.GetComponent<Image>()).GetComponent<Image>().color = UiTheme.SurfaceRaised;
+        company.GetComponent<Button>().onClick.AddListener(CompanyMenu.Open);
+        CreateText(company.transform, 24, TextAnchor.MiddleCenter, middle, Vector2.zero, new Vector2(260f, 54f)).text = "Şirket";
+    }
+
+    // The rating filled in for this trip: the marks at once, the stars counted up after a moment.
+    private void ShowRating(TripReport r, string line, float reputationChange, bool starRecord, bool moneyRecord, Company.Round round, bool hosting)
+    {
+        UiStars.Set(ratingStars, 0f);
+        ratingVerdict.text = $"<b>{r.stars:0.#} / 5</b>  ·  {TripRating.Verdict(r.stars)}";
+        for (int i = 0; i < 4; i++)
+        {
+            int mark = TripRating.Mark(r, i);
+            ((RectTransform)markFills[i].transform).sizeDelta = new Vector2(240f * mark / 100f, 12f);
+            markFills[i].color = mark >= 75 ? UiTheme.Success : mark >= 50 ? UiTheme.Warning : UiTheme.Danger;
+            markValues[i].text = mark.ToString();
+        }
+
+        if (line != null)
+        {
+            LineStanding.Entry standing = LineStanding.Get(line);
+            string change = Mathf.Abs(reputationChange) < 0.05f ? "değişmedi"
+                : reputationChange > 0f ? $"<color=#7CE07C>+{reputationChange:0.#}</color>" : $"<color=#F07070>{reputationChange:0.#}</color>";
+            standingText.text = $"<b>{line}</b> hattında itibar: <b>{standing.reputation:0}</b> ({LineStanding.ReputationWord(standing.reputation)}), {change}\n" +
+                                $"<size=17><color=#A6ADBA>Talep %{LineStanding.DemandFactor(line) * 100f:0}  ·  bilet %{LineStanding.FareFactor(line) * 100f:0}  ·  " +
+                                $"en iyi {standing.bestStars:0.#} yıldız, {standing.bestTotal:N0} TL  ·  {standing.trips} sefer</color></size>";
+        }
+        else
+            standingText.text = "";
+        recordText.text = starRecord && moneyRecord ? "<color=#FFC94A><b>YENİ HAT REKORU! (yıldız ve kazanç)</b></color>"
+            : starRecord ? "<color=#FFC94A><b>YENİ HAT REKORU! (yıldız)</b></color>"
+            : moneyRecord ? "<color=#FFC94A><b>YENİ HAT REKORU! (kazanç)</b></color>" : "";
+
+        System.Collections.Generic.List<TripRating.Review> reviews = TripRating.Reviews(r);
+        for (int i = 0; i < 3; i++)
+        {
+            bool shown = i < reviews.Count;
+            UiStars.Set(reviewStars[i], shown ? reviews[i].stars : 0f);
+            foreach (Image star in reviewStars[i])
+                star.transform.parent.gameObject.SetActive(shown);
+            reviewNames[i].text = shown ? $"<b>{reviews[i].name}</b>" : "";
+            reviewTexts[i].text = shown ? $"<i>\"{reviews[i].text}\"</i>" : "";
+        }
+
+        if (!hosting)
+            companyText.text = "<color=#A6ADBA>Şirketin hatları oyunu kuran oyuncunun.</color>";
+        else if (round.runs == null || round.runs.Count == 0)
+            companyText.text = Company.AssignedCount > 0 ? "<b>Şirket hatları</b>: bu arada biten sefer yok."
+                : "<color=#A6ADBA>Filondaki diğer otobüsleri ekipleriyle hatlara koy, sen sürerken onlar da kazansın (Şirket).</color>";
+        else
+        {
+            string Money(int amount) => amount >= 0 ? $"<color=#7CE07C>+{amount:N0} TL</color>" : $"<color=#F07070>{amount:N0} TL</color>";
+            var text = new System.Text.StringBuilder($"<b>Şirket hatları</b>: {Money(round.total)}\n");
+            int shownRuns = 0;
+            foreach (Company.LineRun run in round.runs)
+            {
+                if (shownRuns++ >= 3)
+                    break;
+                text.Append($"<size=17>{run.bus} · {run.line}: ");
+                text.Append(run.trips > 0 ? $"{run.trips} sefer, {Money(run.net)}" : "");
+                if (run.note != null)
+                    text.Append(run.trips > 0 ? $" ({run.note})" : run.note);
+                text.Append("</size>\n");
+            }
+            companyText.text = text.ToString();
+        }
+
+        if (starReveal != null)
+            StopCoroutine(starReveal);
+        starReveal = StartCoroutine(RevealStars(r.stars));
+    }
+
+    private System.Collections.IEnumerator RevealStars(float stars)
+    {
+        yield return new WaitForSecondsRealtime(0.5f);
+        float shown = 0f;
+        float lastHalf = 0f;
+        while (shown < stars)
+        {
+            yield return null;
+            shown = Mathf.Min(stars, shown + Time.unscaledDeltaTime * 3.2f);
+            UiStars.Set(ratingStars, shown);
+            if (shown - lastHalf >= 0.5f)
+            {
+                lastHalf += 0.5f;
+                GameAudio.Tick();
+            }
+        }
+        if (stars >= 4.5f)
+            GameAudio.Coin();
+        starReveal = null;
     }
 
     private void OpenReport(TripReport r)
     {
         // Into the career on every peer (the crew shares the takings).
         int levelsGained = CareerProgress.AddTrip(r);
+        // The line's opinion of the company (each peer's own career), and - on the host, whose
+        // company it is - what the buses on the other lines have done meanwhile.
+        TripManager tripNow = TripManager.Instance;
+        string ratedLine = tripNow != null && r.lineIndex >= 0 && r.lineIndex < tripNow.Lines.Length ? tripNow.Lines[r.lineIndex].destination : null;
+        float reputationChange = 0f;
+        bool starRecord = false, moneyRecord = false;
+        if (ratedLine != null)
+            LineStanding.RecordTrip(ratedLine, r.stars, r.total, out reputationChange, out starRecord, out moneyRecord);
+        bool hosting = NetworkManager.Singleton == null || !NetworkManager.Singleton.IsListening || NetworkManager.Singleton.IsServer;
+        Company.Round round = hosting ? Company.Settle() : default;
         GameAudio.TripEnd();
         if (levelsGained > 0)
             Invoke(nameof(PlayLevelUp), 1.4f);
@@ -255,6 +426,7 @@ public class TripHud : MonoBehaviour
             after += LinesSummary(trip);
         }
         reportPanel.SetActive(true);
+        ShowRating(r, ratedLine, reputationChange, starRecord, moneyRecord, round, hosting);
         if (reveal != null)
             StopCoroutine(reveal);
         reveal = StartCoroutine(RevealReport(header, body.TrimEnd('\n').Split('\n'), r.total, after));
@@ -356,7 +528,8 @@ public class TripHud : MonoBehaviour
                 text += $"<i>{TripManager.RouteTitle(line)}</i>\n";
             }
             text += TripManager.LineUnlocked(line)
-                ? $"<color=#7CE07C>{line.destination}</color> - {line.length / 1000f:0} km, bilet {line.fare} TL" + (line.restStopAt > 0f ? ", molalı" : "") + "\n"
+                ? $"<color=#7CE07C>{line.destination}</color> - {line.length / 1000f:0} km, bilet {line.fare} TL" + (line.restStopAt > 0f ? ", molalı" : "")
+                  + $", itibar {LineStanding.Get(line.destination).reputation:0}\n"
                 : $"<color=#888888>{line.destination} - {line.length / 1000f:0} km (Seviye {line.unlockLevel})</color>\n";
         }
         return text;

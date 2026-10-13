@@ -80,6 +80,9 @@ public static class CareerProgress
         PlayerPrefs.DeleteKey(XpKey);
         PlayerPrefs.DeleteKey(TripsKey);
         Skills.Save(new string[0]); // a fresh career has no skills
+        LineStanding.Reset();
+        Company.Reset();
+        PlayerProfile.Uniform = 0;
         SaveVault.Commit();
         Changed?.Invoke();
     }

@@ -7,18 +7,18 @@
  "start": {
   "lat": 39.55635047608174,
   "lon": 31.006705762347806,
-  "elevation_m_abs": 905.2215726132653
+  "elevation_m_abs": 905.2566947207085
  },
  "start_heading_deg": 288.57797781436454,
  "end": {
   "lat": 39.77570244333783,
   "lon": 30.552242706453395,
-  "elevation_m_abs": 787.4124522028337,
+  "elevation_m_abs": 787.1461148111515,
   "heading_deg": 1.9762509912423465,
   "local_m": {
    "x": -38757.66868656941,
    "y": 24390.859598424355,
-   "z": -117.80912041043155
+   "z": -118.11057990955703
   }
  },
  "offset_from_prev_end_m": {
@@ -29,7 +29,7 @@
  "origin_in_prev_local_m": {
   "x": -44450.0705975835,
   "y": 13302.120922853115,
-  "z": -114.19354743602423
+  "z": -114.57648569913374
  },
  "length_m": 46504.229534075486,
  "section_spacing_m": 8.0,
@@ -515,12 +515,88 @@
    "shift_median_m": 0.2,
    "shift_p90_m": 0.6,
    "ramp_skips": {
-    "far": 40,
+    "far": 10,
     "median": 3,
     "short": 3,
     "end": 0
    },
-   "n_ways": 410
+   "n_ways": 291
   }
+ },
+ "water_crossings": [
+  {
+   "waterway": "river",
+   "name": "Porsuk Çayı",
+   "km_local": 45.6,
+   "km": 224.467
+  },
+  {
+   "waterway": "canal",
+   "name": "Porsuk Çayı",
+   "km_local": 42.704,
+   "km": 221.571
+  }
+ ],
+ "signs": [
+  {
+   "kind": "distance",
+   "km": 203.867,
+   "text": "Eskişehir 22"
+  },
+  {
+   "kind": "speed",
+   "km": 180.367,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 200.367,
+   "text": "110"
+  },
+  {
+   "kind": "speed",
+   "km": 220.367,
+   "text": "110"
+  },
+  {
+   "kind": "gantry",
+   "km": 224.139,
+   "text": "Çıkış / D200"
+  },
+  {
+   "kind": "gantry",
+   "km": 224.547,
+   "text": "Çıkış / D200"
+  }
+ ],
+ "facilities": {
+  "fuel_stations": {
+   "fuel_stations": 15,
+   "km_local": [
+    18.128,
+    8.08,
+    40.544,
+    38.608,
+    44.104,
+    40.256,
+    25.408,
+    17.192,
+    9.936,
+    9.576,
+    44.576,
+    25.096,
+    20.208,
+    17.84,
+    43.688
+   ]
+  },
+  "bus_shelters": {
+   "shelters": 0
+  },
+  "billboards": {
+   "billboards": 7
+  },
+  "rail_furniture": "catenary masts + fences in Railway",
+  "industry": "Industry (silos/chimneys)"
  }
 }
