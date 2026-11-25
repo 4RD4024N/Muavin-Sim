@@ -3739,7 +3739,9 @@ public class TripManager : NetworkBehaviour
         }
         if (min > max)
             return;
-        float length = Mathf.Clamp(max - min, 6f, 120f);
+        // 8 m past both ends: a bus standing at the stop is longer than the stop's own model, and
+        // its front wheels were left over the bare shoulder.
+        float length = Mathf.Clamp(max - min + 16f, 6f, 140f);
         Vector3 door = stopDoorLocal;
         GameObject apron = RuntimeMaterials.Primitive(PrimitiveType.Cube);
         apron.name = "CurbApron";
@@ -3753,6 +3755,55 @@ public class TripManager : NetworkBehaviour
         var block = new MaterialPropertyBlock();
         block.SetColor("_BaseColor", new Color(0.46f, 0.46f, 0.47f));
         renderer.SetPropertyBlock(block);
+        StartCoroutine(SettleCurbApron(apron.transform, stop, door.z));
+    }
+
+    // The apron's height from the road itself, not from the stop's origin: at the terminal that
+    // origin sits lower than the road, which left the strip ~0.7 m down - a trench the parked
+    // bus's right wheels dropped into. Waits for the road's collider cells if they aren't in yet.
+    private System.Collections.IEnumerator SettleCurbApron(Transform apron, Transform stop, float doorZ)
+    {
+        for (int attempt = 0; attempt < 40 && apron != null; attempt++)
+        {
+            Physics.SyncTransforms();
+            float half = apron.localScale.x * 0.5f;
+            var xs = new System.Collections.Generic.List<float>();
+            var ys = new System.Collections.Generic.List<float>();
+            for (int i = 0; i <= 6; i++)
+            {
+                float x = Mathf.Lerp(-half, half, i / 6f) * 0.9f;
+                Vector3 local = apron.localPosition + new Vector3(x, 0f, 0f);
+                local.z = doorZ - 1.2f; // on the road, just beside the strip
+                Vector3 from = stop.TransformPoint(local) + Vector3.up * 6f;
+                foreach (RaycastHit hit in Physics.RaycastAll(from, Vector3.down, 14f, ~0, QueryTriggerInteraction.Ignore))
+                {
+                    if (hit.collider.name == "RoadSurface")
+                    {
+                        // the road height in the stop's own frame, so the strip can follow its slope
+                        xs.Add(x);
+                        ys.Add(stop.InverseTransformPoint(hit.point).y);
+                        break;
+                    }
+                }
+            }
+            if (xs.Count >= 2)
+            {
+                // least-squares line through the road heights along the strip
+                float mx = 0f, my = 0f;
+                for (int i = 0; i < xs.Count; i++) { mx += xs[i]; my += ys[i]; }
+                mx /= xs.Count; my /= ys.Count;
+                float sxy = 0f, sxx = 0f;
+                for (int i = 0; i < xs.Count; i++) { sxy += (xs[i] - mx) * (ys[i] - my); sxx += (xs[i] - mx) * (xs[i] - mx); }
+                float slope = sxx > 1e-4f ? sxy / sxx : 0f;
+                float centreRoadY = my - slope * mx; // road height at the strip's centre
+                apron.localRotation = Quaternion.Euler(0f, 0f, Mathf.Atan(slope) * Mathf.Rad2Deg);
+                Vector3 p = apron.localPosition;
+                p.y = centreRoadY - 0.02f - apron.localScale.y * 0.5f;
+                apron.localPosition = p;
+                yield break;
+            }
+            yield return new WaitForSeconds(0.25f);
+        }
     }
 
     // The rest stop's market counter, by the building's door (or beside the placeholder stop's
